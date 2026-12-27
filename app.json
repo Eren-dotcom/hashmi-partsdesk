@@ -1,0 +1,68 @@
+{
+  "expo": {
+    "name": "Hashmi",
+    "slug": "hashmi-inventory",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "scheme": "hashmi",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0D1015"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.hashmi.inventory",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Hashmi needs camera access to scan QR codes and barcodes for stock IN/OUT and invoices.",
+        "NSPhotoLibraryUsageDescription": "Hashmi needs photo library access to attach item photos and scan codes from gallery.",
+        "NSMicrophoneUsageDescription": "Optional voice features."
+      }
+    },
+    "android": {
+      "package": "com.hashmi.inventory",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0D1015",
+        "foregroundImage": "./assets/adaptive-icon.png"
+      },
+      "permissions": [
+        "CAMERA",
+        "INTERNET",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "VIBRATE"
+      ],
+      "softwareKeyboardLayoutMode": "resize"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Hashmi to scan QR and barcodes for inventory.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Hashmi to attach item and invoice photos."
+        }
+      ],
+      "expo-secure-store",
+      "expo-sqlite"
+    ],
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ]
+  }
+}
