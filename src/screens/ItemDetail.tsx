@@ -12,7 +12,7 @@ import { useStore } from '../store';
 import { adjustStock, deleteItem, getCrossReferencesForEntry, getItem, getItemLedger, getSupplier, getSupplierPricesForPart, restoreItem, searchCatalog, updateItem } from '../db';
 import { dateFmt, dateTimeFmt, inr, num } from '../format';
 import { locationPath, type Item, type LedgerEntry } from '../types';
-import { searchInternet, speakOrNotify, type InternetSuggestion } from '../services';
+import { searchInternet, type InternetSuggestion } from '../services';
 
 export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
   const store = useStore();
@@ -180,7 +180,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
     : 0;
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Part Detail"
         onBack={store.goBack}
@@ -202,7 +202,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
         {/* Photo */}
         <View style={{
           borderWidth: 3, borderColor: COLORS.black, borderRadius: 18, backgroundColor: COLORS.lime,
-          minHeight: 230, alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+          alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
           shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
         }}>
           {item.photoUri ? (
@@ -213,13 +213,12 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>NO PHOTO — EDIT TO ADD ONE</Text>
             </View>
           )}
-          <View style={{ position: 'absolute', top: 10, left: 10, gap: 6 }}>
-            {soldQty >= 20 ? <Sticker text="★ BEST SELLER" variant="black" /> : null}
-            {item.qty <= 0 ? <Sticker text="OUT OF STOCK" variant="red" /> : null}
-          </View>
-          <View style={{ position: 'absolute', top: 10, right: 10 }}>
-            <Sticker text={`${item.qty} PCS`} variant="lime" />
-          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+          {soldQty >= 20 ? <Sticker text="★ BEST SELLER" variant="black" /> : null}
+          {item.qty <= 0 ? <Sticker text="OUT OF STOCK" variant="red" /> : null}
+          <Sticker text={`${item.qty} PCS`} variant="lime" />
         </View>
 
         {/* Name / price */}
@@ -323,7 +322,6 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
         </View>
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <NBButton title="QR Label" variant="white" onPress={() => store.navigate('Labels', { itemId: item.id })} style={{ flex: 1 }} />
-          <NBButton title="🔊 Hear summary" variant="white" onPress={() => speakOrNotify(`${item.name}. ${item.sku}. ${item.qty} pieces in stock. Price ${inr(item.sellingPrice)}.`, store.lang, (m) => store.toast(m))} style={{ flex: 1 }} />
         </View>
         <NBButton title="🌐 Internet search by SKU/OEM" variant="white" onPress={() => void runWebSearch()} />
         {crossRefs.length > 0 ? (
@@ -425,7 +423,7 @@ function SpecCard({ label, value, sub, flex }: { label: string; value: string; s
       flex, borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 10,
       shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
     }}>
-      <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.6 }}>{label.toUpperCase()}</Text>
+      <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.6 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}>{label.toUpperCase()}</Text>
       <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black, marginTop: 3 }} numberOfLines={2}>{value}</Text>
       {sub ? <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }} numberOfLines={1}>{sub}</Text> : null}
     </View>

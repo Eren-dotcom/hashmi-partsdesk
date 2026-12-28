@@ -15,7 +15,6 @@ import { F, HLogo, Sticker } from './src/components';
 import { Halftone } from './src/art';
 import Constants from 'expo-constants';
 import { COLORS } from './src/constants';
-import { PinSetupScreen, UnlockScreen } from './src/screens/PinGate';
 import { OnboardingScreen } from './src/screens/Onboarding';
 import { ScannerScreen } from './src/screens/ScannerScreen';
 import { DashboardScreen } from './src/screens/Dashboard';
@@ -52,7 +51,7 @@ const SPLASH_MIN_MS = 1400;
 const SPLASH_MIN_REDUCE_MS = 1200;
 const SPLASH_HARD_CAP_MS = 1650;
 const SPLASH_EXIT_MS = 250;
-const APP_VERSION_LABEL = `v${Constants.expoConfig?.version ?? '1.1.0'}`;
+const APP_VERSION_LABEL = `v${Constants.expoConfig?.version ?? '1.1.3'}`;
 
 function SplashHalftoneCorners() {
   return (
@@ -99,7 +98,7 @@ function SplashStatic() {
         <Sticker text="TIP" variant="purple" />
         <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{SPLASH_TIPS[0]}</Text>
       </View>
-      <Text style={{ position: 'absolute', bottom: insets.bottom + 12, fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, opacity: 0.75 }}>
+      <Text numberOfLines={1} style={{ position: 'absolute', bottom: insets.bottom + 12, left: 0, right: 0, textAlign: 'center', fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, opacity: 0.75 }}>
         {APP_VERSION_LABEL}
       </Text>
     </View>
@@ -261,7 +260,7 @@ function AnimatedSplash({ ready, onDone }: { ready: boolean; onDone: () => void 
           </Animated.View>
         </View>
       </Animated.View>
-      <Text style={{ position: 'absolute', bottom: insets.bottom + 12, alignSelf: 'center', fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, opacity: 0.75 }}>
+      <Text numberOfLines={1} style={{ position: 'absolute', bottom: insets.bottom + 12, left: 0, right: 0, textAlign: 'center', fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, opacity: 0.75 }}>
         {APP_VERSION_LABEL}
       </Text>
     </View>
@@ -291,7 +290,7 @@ function RouteRenderer() {
     case 'BulkScan': return <BulkScanScreen params={params} />;
     case 'CodeLookup': return <CodeLookupScreen params={params} />;
     case 'LinkImport': return <LinkImportScreen />;
-    case 'Catalog': return <CatalogScreen />;
+    case 'Catalog': return <CatalogScreen params={params} />;
     case 'BulkImport': return <BulkImportScreen />;
     case 'Movements': return <MovementsScreen />;
     case 'Earnings': return <EarningsScreen />;
@@ -315,8 +314,8 @@ function BottomNav() {
         const item = await getItemByCode(code);
         if (!item) {
           store.closeScanner();
-          store.navigate('AddPart', { prefillCode: code });
-          store.toast('New code — add the part, we kept the scan');
+          store.navigate('CodeLookup', { code });
+          store.toast('New code — fetching real details…');
           return;
         }
         // Global scan = find mode: open the part. IN/OUT applied from its detail.
@@ -439,7 +438,7 @@ function Shell({ fontsReady }: { fontsReady: boolean }) {
   // Animated splash plays first (native splash hides on its mount). It exits
   // on real readiness or at the hard time cap; if data is somehow still
   // loading afterwards, the static composed splash shows (never blank) until
-  // the onboarding/PIN/app gates below can take over.
+  // the onboarding/app gates below can take over.
   if (!splashDone) {
     return <AnimatedSplash ready={dataReady} onDone={handleSplashDone} />;
   }
@@ -449,12 +448,9 @@ function Shell({ fontsReady }: { fontsReady: boolean }) {
   if (!store.onboardingSeen) {
     return <OnboardingScreen />;
   }
-  if (!store.hasOwnerPin) {
-    return <PinSetupScreen />;
-  }
-  if (!store.user) {
-    return <UnlockScreen />;
-  }
+  // v1.1.3: no PIN gate on launch — the app opens straight to the dashboard.
+  // Any PIN stored by older versions is ignored; Owner/Staff is only a view
+  // switch inside More / Settings (see store.switchToOwner).
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>

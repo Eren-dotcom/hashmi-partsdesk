@@ -72,14 +72,14 @@ export function StaffScreen() {
           <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted, textAlign: 'center' }}>
             Staff PINs, earnings visibility and purchase prices are owner-controlled.
           </Text>
-          <NBButton title="🔒 Lock & switch user" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
+          <NBButton title="Switch to Owner view ✓" variant="lime" onPress={() => { store.switchToOwner(); store.toast('Owner view ✓'); }} />
         </View>
       </ScrollView>
     );
   }
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Staff & PINs" subtitle="Staff work the shop — owner sees the money" onBack={store.goBack} badge={<Sticker text="OWNER" variant="black" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBCard style={{ backgroundColor: COLORS.purple }}>

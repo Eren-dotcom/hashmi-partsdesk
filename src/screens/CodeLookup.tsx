@@ -1,7 +1,7 @@
 // Unknown-code fetch waterfall sheet — local → payload → barcode APIs → web
 // → label OCR → manual. Nothing saves without an explicit tap in Review.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
@@ -15,7 +15,7 @@ import {
   runWaterfall, saveCandidateToCatalog, searchLinks,
   type LookupCandidate, type LookupOutcome, type LookupStepResult, type StepKey,
 } from '../lookup';
-import { dateFmt, inr, parseMoney, parseQty } from '../format';
+import { dateFmt, inr, parseMoney, parseQty, splitCodeTokens, tokenKindLabel, type CodeTokenKind } from '../format';
 import type { Item } from '../types';
 
 const STEP_LABELS: Record<StepKey, string> = {
@@ -53,6 +53,18 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const [review, setReview] = useState<ReviewState | null>(null);
   const [qtyStr, setQtyStr] = useState('1');
   const [saving, setSaving] = useState(false);
+  // Multi-code scans ("29932596 28860010690") split into labelled,
+  // separately-searchable token fields. The raw combined string is NEVER
+  // searched as one code and NEVER saved into SKU/OEM/barcode as one value.
+  const [tokenText, setTokenText] = useState(code);
+  const [tokenKinds, setTokenKinds] = useState<Record<string, CodeTokenKind>>({});
+  const tokens = useMemo(() => splitCodeTokens(tokenText), [tokenText]);
+  const kindOf = useCallback((t: string): CodeTokenKind => tokenKinds[t] || splitCodeTokens(t)[0]?.kind || 'sku', [tokenKinds]);
+  const oemToken = tokens.find((t) => kindOf(t.token) === 'oem')?.token || '';
+  const barcodeToken = tokens.find((t) => kindOf(t.token) === 'barcode')?.token || '';
+  const skuToken = tokens.find((t) => kindOf(t.token) === 'sku')?.token || '';
+  const [searchCode, setSearchCode] = useState(() => splitCodeTokens(code)[0]?.token || code);
+  const searchKind = kindOf(searchCode);
 
   const cancelledRef = useRef(false);
   const outcomeRef = useRef<LookupOutcome | null>(null);
@@ -77,7 +89,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   }, []);
 
   const run = useCallback(async (ignoreCache = false) => {
-    if (!code) return;
+    if (!searchCode) return;
     cancelledRef.current = false;
     setRunning(true);
     setRanOnce(true);
@@ -85,7 +97,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     setCandidates([]);
     setLocalItem(null);
     setFromCacheAt(null);
-    const outcome = await runWaterfall(code, {
+    const outcome = await runWaterfall(searchCode, {
       ignoreCache,
       isCancelled: () => cancelledRef.current,
       onStep: upsertStep,
@@ -102,7 +114,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         if (!cancelledRef.current) store.navigate('ItemDetail', { itemId: outcome.localItem!.id });
       }, 750);
     }
-  }, [code, store, upsertStep]);
+  }, [searchCode, store, upsertStep]);
 
   useEffect(() => { void run(false); }, [run]);
 
@@ -134,9 +146,9 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       brand: c.brand || '',
       category: c.category || '',
       fitment: c.fitment || '',
-      oem: c.oem || '',
-      sku: c.sku || code,
-      barcode: c.gtin || code,
+      oem: c.oem || oemToken,
+      sku: c.sku || skuToken || searchCode,
+      barcode: c.gtin || barcodeToken || (searchKind === 'barcode' ? searchCode : ''),
       price: c.price ? String(c.price) : '',
       notes: notesFor(c),
       imageUrl: c.imageUrl,
@@ -156,31 +168,39 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     // so the next scan/search of this code/OEM hits offline (source kept).
     if (c.source !== 'Catalog') {
       await saveCandidateToCatalog(c, {
-        fallbackCode: code,
+        fallbackCode: searchCode,
         user: store.user?.name || 'Owner',
         imageLocal: downloadedLocal,
       }).catch(() => undefined);
     }
-  }, [code, store]);
+  }, [searchCode, searchKind, oemToken, skuToken, barcodeToken, code, store]);
 
   const editCandidate = useCallback((c: LookupCandidate) => {
     cancelledRef.current = true;
     const draft = buildManualDraft(outcomeRef.current, c);
     if (!draft.notes) draft.notes = notesFor(c);
-    store.navigate('AddPart', { lookupDraft: draft, lookupCode: code });
-  }, [code, store]);
+    // Tokens land in their OWN fields — never one combined string.
+    draft.oem = draft.oem || oemToken || undefined;
+    draft.barcode = draft.barcode || barcodeToken || undefined;
+    draft.sku = skuToken || draft.sku || searchCode || undefined;
+    store.navigate('AddPart', { lookupDraft: draft, lookupCode: searchCode });
+  }, [searchCode, oemToken, barcodeToken, skuToken, code, store]);
 
   const manualEntry = useCallback(() => {
     cancelledRef.current = true;
     const draft = buildManualDraft(outcomeRef.current);
-    store.navigate('AddPart', { lookupDraft: draft, lookupCode: code });
-  }, [code, store]);
+    // Manual fallback prefilled with tokens in CORRECT separate fields.
+    draft.oem = draft.oem || oemToken || undefined;
+    draft.barcode = draft.barcode || barcodeToken || undefined;
+    draft.sku = skuToken || draft.sku || searchCode || undefined;
+    store.navigate('AddPart', { lookupDraft: draft, lookupCode: searchCode });
+  }, [searchCode, oemToken, barcodeToken, skuToken, code, store]);
 
   const runOcr = useCallback(async (source: 'camera' | 'gallery') => {
     setOcrBusy(true);
     setOcrError('');
     try {
-      const { candidate, rawText } = await ocrLabelPhoto(source, code);
+      const { candidate, rawText } = await ocrLabelPhoto(source, searchCode);
       if (cancelledRef.current) return;
       setOcrRaw(rawText);
       setCandidates((prev) => [...prev, candidate]);
@@ -209,9 +229,9 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       }
       const item = await addItem({
         name: review.name.trim(),
-        sku: review.sku.trim() || code,
-        oem: review.oem.trim(),
-        barcode: review.barcode.trim() || code,
+        sku: review.sku.trim() || skuToken || searchCode,
+        oem: review.oem.trim() || oemToken,
+        barcode: review.barcode.trim() || barcodeToken || (searchKind === 'barcode' ? searchCode : ''),
         brand: review.brand.trim(),
         category: review.category.trim(),
         carFitment: review.fitment.trim(),
@@ -226,18 +246,18 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         photoUri,
         notes: review.notes,
       }, qty, store.user?.name || 'Owner');
-      await recordCodeMapping(code, item.id).catch(() => undefined);
+      await recordCodeMapping(searchCode, item.id).catch(() => undefined);
       if (review.sku.trim()) await recordCodeMapping(review.sku.trim(), item.id).catch(() => undefined);
       if (review.barcode.trim()) await recordCodeMapping(review.barcode.trim(), item.id).catch(() => undefined);
-      await dequeueLookupCode(code).catch(() => undefined);
+      await dequeueLookupCode(searchCode).catch(() => undefined);
       // Keep the catalog in sync with what the user just confirmed/edited.
       await upsertCatalogEntry({
-        code: review.barcode.trim() || code,
-        oem: review.oem.trim(), sku: review.sku.trim() || code,
+        code: review.barcode.trim() || barcodeToken || searchCode,
+        oem: review.oem.trim() || oemToken, sku: review.sku.trim() || skuToken || searchCode,
         name: item.name, brand: review.brand.trim(), category: review.category.trim(),
         fitment: review.fitment.trim(), imageUrl: review.imageUrl || '', imageLocal: photoUri,
         price: parseMoney(review.price), source: `lookup:${review.sourceLabel.split('·')[0].trim()}`,
-        sourceUrl: code, fetchedAt: Date.now(),
+        sourceUrl: searchCode, fetchedAt: Date.now(),
       }, store.user?.name || 'Owner').catch(() => undefined);
       store.bump();
       cancelledRef.current = true;
@@ -248,7 +268,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     } finally {
       setSaving(false);
     }
-  }, [review, qtyStr, code, store]);
+  }, [review, qtyStr, searchCode, searchKind, oemToken, barcodeToken, skuToken, code, store]);
 
   const retryQueued = useCallback(async () => {
     const res = await processLookupQueue().catch(() => ({ resolved: 0, remaining: 0 }));
@@ -263,20 +283,64 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const wentOffline = steps.some((s) => s.status === 'offline');
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Fetching details…"
-        subtitle={code ? `Code: ${code.length > 42 ? `${code.slice(0, 42)}…` : code}` : 'No code given'}
+        subtitle={searchCode ? `Searching: ${searchCode.length > 42 ? `${searchCode.slice(0, 42)}…` : searchCode}${tokens.length > 1 ? ` · ${tokens.length} codes in this scan — pick one below` : ''}` : 'No code given'}
         onBack={() => { cancelledRef.current = true; store.goBack(); }}
         badge={<Sticker text={running ? 'SEARCHING' : fromCacheAt ? 'CACHED' : 'LOOKUP'} variant={running ? 'purple' : 'lime'} />}
       />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
-        {!code ? (
+        {!searchCode ? (
           <NBCard>
             <Text style={{ fontFamily: F.bodyBold, fontSize: 14, color: COLORS.black }}>
               No code was passed to this lookup. Scan a barcode/QR or type a code in the scanner.
             </Text>
             <NBButton title="← Back to scanner flows" variant="white" onPress={() => store.goBack()} style={{ marginTop: 10 }} />
+          </NBCard>
+        ) : null}
+
+        {/* Token fields — split, labelled, separately searchable */}
+        {tokens.length > 1 ? (
+          <NBCard>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>That scan has {tokens.length} codes — search each one separately</Text>
+            <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted, marginTop: 4 }}>
+              💡 <Text style={{ fontFamily: F.bodyBlack }}>Part Number / OEM</Text> (e.g. 29932596) is the manufacturer&apos;s own number for this exact part.
+              <Text style={{ fontFamily: F.bodyBlack }}> Barcode / EAN-UPC</Text> (e.g. 28860010690) is the retail code printed on the box. SKU is your shop&apos;s own code.
+              We guessed each type from its length — tap a type if we guessed wrong, then search that code.
+            </Text>
+            {tokens.map((t) => {
+              const k = kindOf(t.token);
+              const active = searchCode === t.token;
+              return (
+                <View key={t.token} style={{ marginTop: 12, borderWidth: active ? 3 : 0, borderColor: COLORS.black, borderRadius: 12, padding: active ? 8 : 0 }}>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.6 }}>
+                    {tokenKindLabel(k)}{active ? ' · SEARCHING THIS ONE NOW' : ''}
+                  </Text>
+                  <NBInput value={t.token} onChangeText={(v) => setTokenText(tokens.map((x) => (x.token === t.token ? v : x.token)).join(' '))} autoCapitalize="characters" />
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                    {(['oem', 'barcode', 'sku'] as CodeTokenKind[]).map((kk) => (
+                      <Pressable
+                        key={kk}
+                        onPress={() => setTokenKinds((prev) => ({ ...prev, [t.token]: kk }))}
+                        style={{
+                          paddingHorizontal: 10, paddingVertical: 8, borderWidth: 3, borderColor: COLORS.black, borderRadius: 10,
+                          backgroundColor: k === kk ? COLORS.lime : COLORS.white,
+                        }}
+                      >
+                        <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>{tokenKindLabel(kk)}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  {!active ? (
+                    <NBButton title="Search this code →" variant="lime" onPress={() => setSearchCode(t.token)} style={{ marginTop: 8, paddingVertical: 9, minHeight: 44 }} />
+                  ) : null}
+                </View>
+              );
+            })}
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 10 }}>
+              When you save, each code goes into its OWN field (OEM vs barcode vs SKU) — the combined scan string is never stored as one code.
+            </Text>
           </NBCard>
         ) : null}
 
@@ -341,7 +405,13 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         {/* Candidates */}
         {ranOnce && !running && !candidates.length && !localItem ? (
           <NBCard>
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black }}>No source returned a usable candidate.</Text>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black }}>No source returned a usable candidate for {searchCode}.</Text>
+            {tokens.length > 1 ? (
+              <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted, marginTop: 4 }}>
+                Each code is searched separately: {tokens.map((t) => `${t.token} (${tokenKindLabel(kindOf(t.token))})`).join(' · ')}.
+                Tap “Search this code” on any other token above to try it too.
+              </Text>
+            ) : null}
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted, marginTop: 4 }}>
               That happens for unlisted codes. Try a label photo below, search the exact code in your browser, or type the details — everything you already gathered (code, GTIN, batch/expiry/serial) carries into the form.
             </Text>
@@ -437,14 +507,14 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         </NBCard>
 
         {/* Browser link-outs */}
-        {ranOnce && !running && code ? (
+        {ranOnce && !running && searchCode ? (
           <NBCard style={{ gap: 8 }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>SEARCH THIS EXACT CODE IN YOUR BROWSER</Text>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-              Opens "{code}" + OEM spare-part terms. Hashmi never scrapes these engines — results stay in your browser; copy anything real back via Manual.
+              Opens "{searchCode}" + OEM spare-part terms. Hashmi never scrapes these engines — results stay in your browser; copy anything real back via Manual.
             </Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              {searchLinks(code).map((l) => (
+              {searchLinks(searchCode).map((l) => (
                 <NBButton key={l.label} title={l.label} variant="white" onPress={() => void Linking.openURL(l.url)} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
               ))}
             </View>

@@ -1,7 +1,7 @@
 // (3) Inventory list — big photos, SKU/fitment/price, stock sticker, search.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, EmptyState, F, ItemPhoto, NBButton, NBCard, NBInput, PriceText, ScreenHeader, Skeleton, Sticker, stockSticker } from '../components';
 import { COLORS } from '../constants';
@@ -9,7 +9,6 @@ import { useStore } from '../store';
 import { getItemByCode, listBrandOptions, listCategories, listItems, normalizeCatalogKey, searchCatalog, type CatalogEntry } from '../db';
 import { inr, num } from '../format';
 import { locationPath, type Item } from '../types';
-import { voiceSearchInfo } from '../services';
 
 type SortKey = 'name' | 'qtyAsc' | 'priceAsc' | 'priceDesc' | 'newest';
 
@@ -133,16 +132,6 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
               returnKeyType="search"
             />
           </View>
-          <Pressable
-            onPress={() => Alert.alert('Voice search', voiceSearchInfo())}
-            style={{
-              width: 52, height: 52, borderRadius: 14, borderWidth: 3, borderColor: COLORS.black,
-              backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
-          >
-            <Text style={{ fontSize: 20 }}>🎤</Text>
-          </Pressable>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
@@ -154,10 +143,11 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
             <Sticker text="IN CATALOG — NOT IN STOCK" variant="purple" />
             {catalogHits.map((h) => {
               const code = h.code || h.oem || h.sku;
+              const isSeed = h.source === 'seed';
               return (
                 <Pressable
                   key={h.id}
-                  onPress={() => { if (code) store.navigate('CodeLookup', { code }); }}
+                  onPress={() => { if (code) store.navigate('CodeLookup', { code }); else store.navigate('Catalog', { query: h.name }); }}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
                   accessibilityLabel={`Catalog hit ${h.name}`}
                 >
@@ -165,10 +155,10 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{h.name || code}</Text>
                     <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
-                      {[h.oem && `OEM ${h.oem}`, h.sku && `SKU ${h.sku}`, h.brand, h.source].filter(Boolean).join(' · ')}
+                      {[h.oem && `OEM ${h.oem}`, h.sku && `SKU ${h.sku}`, h.brand, isSeed ? 'SEED · REFERENCE' : h.source].filter(Boolean).join(' · ')}
                     </Text>
                   </View>
-                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>Add →</Text>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>{code ? 'Add →' : 'View →'}</Text>
                 </Pressable>
               );
             })}

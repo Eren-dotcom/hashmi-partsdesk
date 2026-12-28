@@ -141,7 +141,7 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, selectedLine, invoice, type, reason, refundStr, restock, replacement, store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Returns / Warranty"
         subtitle="Refund · restock · exchange"

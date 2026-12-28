@@ -8,13 +8,14 @@ import { BRAND_ACCENTS, COLORS } from '../constants';
 import { useStore } from '../store';
 import {
   adjustStock,
+  countCatalog,
+  countSeedCatalog,
   getBrandCounts,
   getDashboardStats,
   getItemByCode,
   type DashboardStats,
 } from '../db';
 import { inr, num, timeFmt } from '../format';
-import { speakOrNotify } from '../services';
 import { BrandMark, CategoryArt, Halftone } from '../art';
 import { Item } from '../types';
 
@@ -26,12 +27,16 @@ export function DashboardScreen() {
   const [showAllBrands, setShowAllBrands] = useState(false);
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [catalogCount, setCatalogCount] = useState<number | null>(null);
+  const [seedCount, setSeedCount] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [s, b] = await Promise.all([getDashboardStats(), getBrandCounts()]);
+      const [s, b, cc, sc] = await Promise.all([getDashboardStats(), getBrandCounts(), countCatalog().catch(() => 0), countSeedCatalog().catch(() => 0)]);
       setStats(s);
       setBrands(b);
+      setCatalogCount(cc);
+      setSeedCount(sc);
     } catch (e:any) {
       store.toast(`Could not load dashboard — ${e?.message || 'pull to retry'}`);
     }
@@ -83,7 +88,7 @@ export function DashboardScreen() {
     : store.syncStatus.state === 'not-configured' ? 'not-configured'
     : 'pending';
 
-  const ownerName = store.settings?.ownerName || 'Hashmi';
+  const ownerName = store.settings?.shopName || (store.settings?.ownerName && !store.settings.ownerName.includes('@') ? store.settings.ownerName : 'Hashmi');
   const visibleBrands = showAllBrands ? brands : brands.slice(0, 8);
 
   return (
@@ -102,18 +107,8 @@ export function DashboardScreen() {
           <HLogo size={44} />
           <View style={{ flex: 1 }}>
             <Text style={{ fontFamily: F.black, fontSize: 21, color: COLORS.black }}>Hey, {ownerName}! 👋</Text>
-            <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>Let&apos;s run the shop.</Text>
+            <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>{badgeState === 'not-configured' || badgeState === 'auth-required' ? 'Local only — tap the badge to connect backup' : "Let's run the shop."}</Text>
           </View>
-          <Pressable
-            onPress={() => stats && speakOrNotify(`Total stock ${stats.partCount} parts. Today sale ${inr(stats.todaySales)}. ${stats.lowCount} parts running low. Total udhaar ${inr(store.lang === 'hi' ? stats.totalUdhaar : stats.totalUdhaar)}.`, store.lang, (m) => store.toast(m))}
-            style={{
-              width: 44, height: 44, borderRadius: 12, borderWidth: 3, borderColor: COLORS.black,
-              backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
-          >
-            <Text style={{ fontSize: 19 }}>🔊</Text>
-          </Pressable>
         </View>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10, gap: 8 }}>
@@ -121,6 +116,7 @@ export function DashboardScreen() {
             state={badgeState}
             pending={store.syncStatus.pending}
             onPress={() => {
+              if (badgeState === 'not-configured' || badgeState === 'auth-required') { store.navigate('Settings', {}); return; }
               void (async () => {
                 const report = await store.runSync(false, true);
                 store.toast(report?.message || 'Sync checked');
@@ -141,19 +137,9 @@ export function DashboardScreen() {
 
         {/* Search */}
         <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-          <Pressable
-            onPress={() => store.navigate('Inventory', { query: search })}
-            style={{
-              flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: COLORS.white,
-              borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, paddingHorizontal: 12, minHeight: 52,
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
-          >
-            <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>⌕</Text>
-            <Text style={{ flex: 1, fontFamily: F.body, fontSize: 14, color: COLORS.muted }} numberOfLines={1}>
-              {search || 'Search parts, numbers, cars, racks…'}
-            </Text>
-          </Pressable>
+          <View style={{ flex: 1 }}>
+            <SearchInline value={search} onChange={setSearch} onSubmit={() => store.navigate('Inventory', { query: search })} />
+          </View>
           <Pressable
             onPress={() => openScanStock('IN')}
             style={{
@@ -165,7 +151,6 @@ export function DashboardScreen() {
             <Text style={{ fontFamily: F.black, fontSize: 11, color: COLORS.black }}>SCAN</Text>
           </Pressable>
         </View>
-        <SearchInline value={search} onChange={setSearch} onSubmit={() => store.navigate('Inventory', { query: search })} />
       </View>
 
       {/* Bento tiles */}
@@ -221,6 +206,27 @@ export function DashboardScreen() {
       ) : (
         <View style={{ padding: 16, gap: 10 }}><Skeleton height={104} /><Skeleton height={104} /></View>
       )}
+
+      {/* Catalog knowledge card — live counts, tap to open */}
+      <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
+        <Pressable
+          onPress={() => store.navigate('Catalog', {})}
+          style={{
+            flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: COLORS.white,
+            borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 12,
+            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
+          }}
+        >
+          <Text style={{ fontSize: 22 }}>📚</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>Catalog: {catalogCount !== null ? `${num(catalogCount)} parts` : '…'}</Text>
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+              {seedCount !== null ? `${num(seedCount)} seed reference · ` : ''}scraped/imported knowledge — searchable offline
+            </Text>
+          </View>
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.purple }}>Open →</Text>
+        </Pressable>
+      </View>
 
       {/* Quick actions */}
       <View style={{ paddingHorizontal: 16, marginTop: 16 }}>
@@ -425,7 +431,7 @@ export function DashboardScreen() {
 
       <View style={{ paddingHorizontal: 16, marginTop: 20, alignItems: 'center' }}>
         <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 1 }}>
-          MADE FOR SHOPS THAT MOVE FAST · v1.1.0
+          MADE FOR SHOPS THAT MOVE FAST · v1.1.3
         </Text>
       </View>
     </ScrollView>

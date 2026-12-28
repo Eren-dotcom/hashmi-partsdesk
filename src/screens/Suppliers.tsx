@@ -291,7 +291,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
   const openCount = pos.filter((p) => p.status === 'Open' || p.status === 'Partially Received').length;
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Suppliers & PO"
         subtitle={`${suppliers.length} supplier(s) · ${openCount} open PO(s)`}

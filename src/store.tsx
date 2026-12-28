@@ -81,6 +81,7 @@ interface StoreValue {
   unlockStaff: (staffId: string, pin: string) => Promise<boolean>;
   lock: () => void;
   changeOwnerPin: (current: string, next: string) => Promise<boolean>;
+  switchToOwner: () => void;
   settings: ShopSettings | null;
   reloadSettings: () => Promise<void>;
   setLanguage: (lang: Lang) => Promise<void>;
@@ -188,12 +189,14 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
           setSettings(s);
           setCartState(c);
           setHasOwnerPin(!!salt);
+          // v1.1.3: no launch PIN gate — open straight into Owner view.
+          setUser({ id: 'owner', name: s.shopName || (s.ownerName && !s.ownerName.includes('@') ? s.ownerName : '') || 'Hashmi', role: 'owner' });
           setOnboardingSeen(obSeen === '1');
         }
       } catch {
         // DB init failure: still open the gate (onboarding/PIN will surface
         // per-action errors) instead of trapping the user on the splash.
-        if (!cancelled) { setOnboardingSeen(false); setHasOwnerPin(false); }
+        if (!cancelled) { setOnboardingSeen(false); setHasOwnerPin(false); setUser({ id: 'owner', name: 'Hashmi', role: 'owner' }); }
       } finally {
         if (!cancelled) setReady(true);
       }
@@ -267,7 +270,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     if (!salt || !hash) return false;
     if (hashPin(pin, salt) !== hash) return false;
     const s = await getShopSettings().catch(() => null);
-    setUser({ id: 'owner', name: s?.ownerName || 'Hashmi', role: 'owner' });
+    setUser({ id: 'owner', name: s?.shopName || (s?.ownerName && !s.ownerName.includes('@') ? s.ownerName : '') || 'Hashmi', role: 'owner' });
     return true;
   }, []);
 
@@ -283,6 +286,15 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   const lock = useCallback(() => {
     setUser(null);
     setStack([{ name: 'Home', params: {} }]);
+  }, []);
+
+  // Role switch only (no launch PIN gate since v1.1.3). Staff PINs still
+  // verify in the Staff screen; returning to Owner view is one tap here.
+  const switchToOwner = useCallback(() => {
+    void getShopSettings().then((s) => {
+      const name = s.shopName || (s.ownerName && !s.ownerName.includes('@') ? s.ownerName : '') || 'Hashmi';
+      setUser({ id: 'owner', name, role: 'owner' });
+    }).catch(() => setUser({ id: 'owner', name: 'Hashmi', role: 'owner' }));
   }, []);
 
   const changeOwnerPin = useCallback(async (current: string, next: string) => {
@@ -361,7 +373,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   const value: StoreValue = {
     ready, onboardingSeen, completeOnboarding, route, navDepth: stack.length, navigate, goBack, resetTo,
     user, isOwner: user?.role === 'owner', hasOwnerPin,
-    setupOwner, unlockOwner, unlockStaff, lock, changeOwnerPin,
+    setupOwner, unlockOwner, unlockStaff, lock, changeOwnerPin, switchToOwner,
     settings, reloadSettings, setLanguage, lang, t,
     cart, addToCart, setCartQty, setCartRate, removeFromCart, clearCart,
     version, bump, toast,

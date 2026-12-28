@@ -9,11 +9,12 @@ const root = path.join(__dirname, '..');
 const buildDir = path.join(__dirname, '.build-fixtures');
 fs.rmSync(buildDir, { recursive: true, force: true });
 execSync(
-  `npx tsc src/linkparse.ts src/bulkparse.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck`,
+  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck`,
   { cwd: root, stdio: 'pipe' },
 );
 const lp = require(path.join(buildDir, 'linkparse.js'));
 const bp = require(path.join(buildDir, 'bulkparse.js'));
+const fmt = require(path.join(buildDir, 'format.js'));
 const fixture = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
 let pass = 0, fail = 0;
@@ -130,6 +131,23 @@ console.log('== malformed files: honest errors, no silent wrong data ==');
   const dup = fixture('supplier.csv');
   const t = bp.parseCsvText(dup);
   ok(t.rows.filter((r) => r[0] === '8901234567890').length === 2, 'duplicate CSV rows preserved for dedupe layer (no silent drop/merge here)');
+}
+
+console.log('== scanned-code token splitting (v1.1.3) ==');
+{
+  const t = fmt.splitCodeTokens('29932596 28860010690');
+  ok(t.length === 2, `user example splits into 2 tokens (${t.length})`);
+  ok(t[0].token === '29932596' && t[0].kind === 'oem', '8-digit token = OEM part number');
+  ok(t[1].token === '28860010690' && t[1].kind === 'barcode', '11-digit token = barcode');
+  ok(fmt.classifyCodeToken('8901234567890') === 'barcode', '13-digit EAN = barcode');
+  ok(fmt.classifyCodeToken('123456789') === 'oem', '9-digit = OEM');
+  ok(fmt.classifyCodeToken('1234') === 'sku', 'short digit code = SKU');
+  ok(fmt.classifyCodeToken('HM-BPS-1029') === 'sku', 'alphanumeric code = SKU');
+  ok(fmt.splitCodeTokens('https://example.com/p?a=1 b=2').length === 1, 'URL payload stays one token');
+  ok(fmt.splitCodeTokens('{"sku":"X Y"}').length === 1, 'JSON payload stays one token');
+  ok(fmt.splitCodeTokens('').length === 0, 'empty scan = no tokens');
+  ok(fmt.splitCodeTokens('  A-1   B-2  C-3 ').length === 3, 'extra whitespace collapses');
+  ok(fmt.tokenKindLabel('oem') === 'PART NUMBER / OEM' && fmt.tokenKindLabel('barcode') === 'BARCODE / EAN-UPC' && fmt.tokenKindLabel('sku') === 'SKU', 'kind labels explain OEM vs barcode');
 }
 
 console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`);

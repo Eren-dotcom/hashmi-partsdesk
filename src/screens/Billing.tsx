@@ -13,7 +13,6 @@ import {
   createCustomer, createInvoice, getItem, getItemByCode, listCustomers, searchItemsSimple,
 } from '../db';
 import { amountInWordsEn, amountInWordsHi, gstSplit, inr, parseMoney, round2 } from '../format';
-import { speakOrNotify, voiceSearchInfo } from '../services';
 import type { Customer, Item } from '../types';
 import { CUSTOMER_TYPES } from '../constants';
 
@@ -103,11 +102,8 @@ export function BillingScreen() {
         const item = await getItemByCode(code);
         if (!item) {
           store.closeScanner();
-          Alert.alert('New part code', `${code} is not in inventory yet. Fetch its real details, or add it manually — then bill it.`, [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Add manually', onPress: () => store.navigate('AddPart', { prefillCode: code }) },
-            { text: 'Fetch details', onPress: () => store.navigate('CodeLookup', { code }) },
-          ]);
+          store.navigate('CodeLookup', { code });
+          store.toast('New code — fetching real details before billing…');
           return;
         }
         if (qty > item.qty) {
@@ -199,18 +195,6 @@ export function BillingScreen() {
         title="Fast Billing"
         subtitle={store.t('billIn10')}
         badge={<Sticker text={`CART (${lines.reduce((s, l) => s + l.qty, 0)})`} variant="black" />}
-        right={
-          <Pressable
-            onPress={() => speakOrNotify(`Total ${inr(calc.total)}. ${store.lang === 'hi' ? amountInWordsHi(calc.total) : amountInWordsEn(calc.total)}`, store.lang, (m) => store.toast(m))}
-            style={{
-              width: 48, height: 48, borderRadius: 13, borderWidth: 3, borderColor: COLORS.black,
-              backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
-          >
-            <Text style={{ fontSize: 20 }}>🔊</Text>
-          </Pressable>
-        }
       />
 
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
@@ -218,7 +202,7 @@ export function BillingScreen() {
         <NBCard style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 }}>
           <AvatarTile name={customer?.name || 'Walk-in Customer'} />
           <View style={{ flex: 1 }}>
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.black }} numberOfLines={1}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.black }} adjustsFontSizeToFit minimumFontScale={0.8}>
               {customer ? customer.name : 'Walk-in Customer'}
             </Text>
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
@@ -469,16 +453,6 @@ export function BillingScreen() {
             <View style={{ flex: 1 }}>
               <NBInput value={itemSearch} onChangeText={(v) => void searchItems(v)} placeholder="Search name, SKU, OEM, car…" autoFocus />
             </View>
-            <Pressable
-              onPress={() => Alert.alert('Voice search', voiceSearchInfo())}
-              style={{
-                width: 52, height: 52, borderRadius: 14, borderWidth: 3, borderColor: COLORS.black,
-                backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-                shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-              }}
-            >
-              <Text style={{ fontSize: 20 }}>🎤</Text>
-            </Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }}>
             {itemResults.map((it) => (

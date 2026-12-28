@@ -125,8 +125,10 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
         const { getItemByCode } = await import('../db');
         const item = await getItemByCode(code);
         if (!item) {
-          store.toast('That code is not in inventory');
-          throw new Error('Part not found for code ' + code);
+          store.closeScanner();
+          store.navigate('CodeLookup', { code });
+          store.toast('Not in inventory — fetching real details first…');
+          return;
         }
         toggle(item);
         store.toast(`${item.name} added to labels`);
@@ -135,7 +137,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
   }, [store, toggle]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="QR Labels"
         subtitle="Shelf labels staff can scan back instantly"

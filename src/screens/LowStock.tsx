@@ -105,13 +105,13 @@ export function LowStockScreen() {
         const item = await getItemByCode(code);
         store.closeScanner();
         if (item) store.navigate('ItemDetail', { itemId: item.id });
-        else store.toast('That code is not in inventory');
+        else { store.navigate('CodeLookup', { code }); store.toast('Not in inventory — fetching real details…'); }
       },
     });
   }, [store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Low Stock"
         subtitle="DON'T LOSE SALES"

@@ -343,6 +343,9 @@ function freshModules() {
     ok((await db.searchCatalog('Widgetset', 3)).length > 0, 'user catalog entries survive clear-seed');
     await db.installSeedCatalog(true);
     ok((await db.countSeedCatalog()) >= 1000, 'explicit re-seed restores reference rows');
+    // v1.1.3: seed rows are local-only reference — never pending user changes
+    const seedPending = (await db.listOutbox(100000)).filter((r) => r.tableName === 'part_catalog' && String(r.recordId).startsWith('seed-'));
+    ok(seedPending.length === 0, `re-seeded rows are NOT queued as pending sync (${seedPending.length})`);
   }
 
   console.log(`\nTOTAL: ${passes} passed, ${failures} failed`);

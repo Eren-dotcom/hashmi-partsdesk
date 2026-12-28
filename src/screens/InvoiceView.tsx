@@ -155,7 +155,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
 
   return (
     <View style={{ flex: 1 }}>
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title={inv.invoiceNo}
         subtitle={dateTimeFmt(inv.createdAt)}

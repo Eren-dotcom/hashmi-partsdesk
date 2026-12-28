@@ -7,6 +7,7 @@
 
 import { findCatalogByAnyCode, getItem, getItemByCode, getSetting, getShopSettings, searchItemsSimple, setSetting, upsertCatalogEntry, type CatalogEntry } from './db';
 import { isOnline, ocrImageFile, pickPhoto } from './services';
+import { splitCodeTokens } from './format';
 import { DEFAULT_BRANDS } from './constants';
 import type { Item } from './types';
 
@@ -59,7 +60,7 @@ export interface LookupOutcome {
 
 export interface LookupDraft {
   name?: string; brand?: string; category?: string; fitment?: string;
-  oem?: string; sku?: string; price?: number; imageUrl?: string; notes?: string;
+  oem?: string; sku?: string; barcode?: string; price?: number; imageUrl?: string; notes?: string;
 }
 
 const CACHE_KEY = 'lookup_cache_v1';
@@ -694,7 +695,10 @@ export async function runWaterfall(
   codeInput: string,
   opts: { ignoreCache?: boolean } & WaterfallCallbacks = {},
 ): Promise<LookupOutcome> {
-  const code = (codeInput || '').trim();
+  const rawCode = (codeInput || '').trim();
+  // Multi-code scans are searched ONE token at a time (the lookup sheet lets
+  // the user switch tokens) — never the raw combined string.
+  const code = splitCodeTokens(rawCode)[0]?.token || rawCode;
   const normalized = normalizeCode(code);
   const parsed = parsePayload(code);
   const steps: LookupStepResult[] = [];
@@ -870,6 +874,7 @@ export function buildManualDraft(outcome: LookupOutcome | null, extra?: Partial<
     fitment: extra?.fitment || p?.fitment || firstNamed?.fitment || '',
     oem: extra?.oem || p?.oem || firstNamed?.oem || '',
     sku: extra?.sku || p?.sku || firstNamed?.sku || outcome?.code || '',
+    barcode: extra?.gtin || p?.gtin || firstNamed?.gtin || '',
     price: extra?.price ?? p?.price ?? firstNamed?.price,
     imageUrl: extra?.imageUrl || p?.imageUrl || firstNamed?.imageUrl,
     notes: notesParts.join(' · '),

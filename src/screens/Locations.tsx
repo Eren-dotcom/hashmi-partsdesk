@@ -63,7 +63,7 @@ export function LocationsScreen() {
   }, [store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Locations" subtitle="Warehouse › Rack › Shelf › Bin" onBack={store.goBack} badge={<Sticker text={`${rows.length} NODES`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 10 }}>
         {!loaded ? (

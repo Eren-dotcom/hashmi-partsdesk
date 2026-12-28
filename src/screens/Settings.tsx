@@ -17,9 +17,7 @@ import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLook
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
-import {
-  pickBackupJson, pickCsvRows, shareFile, speakOrNotify, writeExportFile,
-} from '../services';
+import { pickBackupJson, pickCsvRows, shareFile, writeExportFile } from '../services';
 import type { Lang } from '../i18n';
 
 type CsvTable = 'items' | 'customers' | 'suppliers';
@@ -50,9 +48,6 @@ export function SettingsScreen() {
   const [backendBusy, setBackendBusy] = useState('');
   const [backendMsg, setBackendMsg] = useState('');
 
-  const [curPin, setCurPin] = useState('');
-  const [newPin, setNewPin] = useState('');
-  const [newPin2, setNewPin2] = useState('');
   const [clearText, setClearText] = useState('');
   const [csvTable, setCsvTable] = useState<CsvTable>('items');
   const [busy, setBusy] = useState('');
@@ -247,15 +242,6 @@ export function SettingsScreen() {
     } finally { setBusy(''); }
   }, [csvTable, store]);
 
-  const changePin = useCallback(async () => {
-    if (!store.isOwner) { store.toast('Owner PIN only'); return; }
-    if (!/^\d{4,6}$/.test(newPin)) { store.toast('New PIN must be 4–6 digits'); return; }
-    if (newPin !== newPin2) { store.toast('New PINs do not match'); return; }
-    const ok = await store.changeOwnerPin(curPin, newPin);
-    if (!ok) { store.toast('Current PIN is wrong'); return; }
-    setCurPin(''); setNewPin(''); setNewPin2('');
-    store.toast('Owner PIN changed ✓');
-  }, [curPin, newPin, newPin2, store]);
 
   const [upcKey, setUpcKeyState] = useState('');
   const [ogtKey, setOgtKeyState] = useState('');
@@ -348,17 +334,17 @@ export function SettingsScreen() {
 
   const syncStateLabel = (() => {
     const st = store.syncStatus;
-    if (st.state === 'synced') return `✓ Synced · ${st.pending} pending · last ${st.lastSyncAt ? dateTimeFmt(st.lastSyncAt) : '—'}`;
-    if (st.state === 'syncing') return 'Syncing…';
-    if (st.state === 'offline') return `Offline — ${st.pending} change(s) queued on this phone`;
-    if (st.state === 'error') return `Sync error — ${st.pending} pending. ${st.message}`;
-    if (st.state === 'auth-required') return 'Backend configured — sign in below to sync.';
-    if (st.state === 'not-configured') return 'Backend not connected — app is running 100% local-only (honest offline mode).';
-    return `${st.pending} change(s) pending sync`;
+    if (st.state === 'synced') return `✓ Connected — signed in as ${shopName.trim() || 'your shop'} · backup is on`;
+    if (st.state === 'syncing') return 'Syncing now — please wait…';
+    if (st.state === 'offline') return `Offline — ${st.pending} change(s) are safe on this phone and will upload when internet returns`;
+    if (st.state === 'error') return `Sync error — ${st.message || 'check the Supabase URL / key in this card, then tap Sync Now'}`;
+    if (st.state === 'auth-required') return 'Backend is set up — sign in below to turn on backup';
+    if (st.state === 'not-configured') return 'Not connected — Hashmi is running fully on this phone (local mode). Add your Supabase URL + key below to turn on cloud backup.';
+    return st.pending > 0 ? `${st.pending} change(s) waiting to upload — safe on this phone meanwhile` : 'No changes waiting to upload';
   })();
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Settings" subtitle="Shop · GST · Backend · Backup" onBack={store.goBack} badge={<Sticker text={`v${APP_VERSION}`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 14 }}>
 
@@ -390,22 +376,13 @@ export function SettingsScreen() {
             value={store.lang}
             onChange={(v) => void store.setLanguage(v as Lang).then(() => store.toast(v === 'hi' ? 'भाषा हिंदी कर दी गई ✓' : 'Language set to English ✓'))}
           />
-          <NBButton
-            title="🔊 Voice test — hear totals"
-            variant="white"
-            onPress={() => speakOrNotify(
-              store.lang === 'hi'
-                ? 'नमस्ते! कुल राशि है पाँच सौ रुपये। स्टॉक स्कैन बिक्री तय।'
-                : 'Hello! Total amount is five hundred rupees. Stock, scan, sell, sorted.', store.lang, (m) => store.toast(m)
-            )}
-          />
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            The Hindi toggle translates navigation, buttons and totals, and spoken amounts switch to Hindi voice.
+            The Hindi toggle translates navigation, buttons and totals across the whole app.
           </Text>
         </Section>
 
         {/* Backend */}
-        <Section title="BACKEND · SUPABASE (OFFLINE-FIRST SYNC)">
+        <Section title="BACKEND — CLOUD BACKUP (SUPABASE)">
           <View style={{
             borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 11,
             backgroundColor: store.syncStatus.state === 'not-configured' ? COLORS.white : COLORS.lime,
@@ -424,7 +401,7 @@ export function SettingsScreen() {
           </View>
           {signedEmail ? (
             <View style={{ gap: 8 }}>
-              <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>✓ Signed in: {signedEmail}</Text>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>✓ Signed in as {shopName.trim() || signedEmail} — cloud backup is on for this shop</Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <NBButton title="Sync Now" loading={backendBusy === 'sync'} onPress={() => void doSync(false)} style={{ flex: 1 }} />
                 <NBButton title="Sign out" variant="black" onPress={() => void (async () => { await signOut(); setSignedEmail(null); store.toast('Signed out — sync paused, local data untouched'); })} style={{ flex: 1 }} textStyle={{ color: COLORS.lime }} />
@@ -451,7 +428,8 @@ export function SettingsScreen() {
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>{backendMsg}</Text>
           ) : null}
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            Pending changes: {store.syncStatus.pending}. Nothing is marked synced until Supabase confirms it — errors stay queued with retry.
+            Pending = changes made on this phone that have not uploaded yet: {store.syncStatus.pending}. They are safe here even offline.
+            Last sync: {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'}. Nothing is marked synced until Supabase confirms it — errors stay queued with retry.
           </Text>
         </Section>
 
@@ -481,21 +459,18 @@ export function SettingsScreen() {
           </View>
         </Section>
 
-        {/* Security */}
-        <Section title="SECURITY">
-          {store.isOwner ? (
-            <View style={{ gap: 10 }}>
-              <NBInput label="Current owner PIN" value={curPin} onChangeText={setCurPin} secureTextEntry keyboardType="number-pad" />
-              <NBInput label="New owner PIN (4–6 digits)" value={newPin} onChangeText={setNewPin} secureTextEntry keyboardType="number-pad" />
-              <NBInput label="Repeat new PIN" value={newPin2} onChangeText={setNewPin2} secureTextEntry keyboardType="number-pad" />
-              <NBButton title="Change owner PIN ✓" onPress={() => void changePin()} />
-            </View>
-          ) : (
-            <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted }}>
-              Owner PIN changes are owner-only. Staff PINs are managed in Staff & PINs by the owner.
-            </Text>
-          )}
-          <NBButton title="🔒 Lock app now" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
+        {/* App role — no PIN gate on launch since v1.1.3 */}
+        <Section title="APP ROLE">
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+            {store.isOwner
+              ? 'Owner view — purchase prices and earnings visible on this phone.'
+              : `Staff view (${store.user?.name || 'Staff'}) — purchase prices hidden.`}
+            {' '}There is no PIN when opening the app. Staff PINs only switch this phone between Owner and Staff views (owner manages them in More → Staff & PINs).
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <NBButton title="Owner view" variant="lime" onPress={() => { store.switchToOwner(); store.toast('Owner view ✓'); }} style={{ flex: 1 }} />
+            <NBButton title="Staff view →" variant="white" onPress={() => store.navigate('Staff', {})} style={{ flex: 1 }} />
+          </View>
         </Section>
 
         {/* Barcode lookups — API keys, cache, offline queue */}

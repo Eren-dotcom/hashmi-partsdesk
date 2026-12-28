@@ -1899,7 +1899,7 @@ export async function exportAllData(): Promise<Record<string, any>> {
   return {
     app: 'Hashmi',
     format: 'hashmi-backup-v1',
-    version: '1.1.0',
+    version: '1.1.3',
     exportedAt: Date.now(),
     tables,
     settings,
@@ -2356,6 +2356,11 @@ export async function dedupeCatalogLocal(): Promise<number> {
 
 // ── Seed reference catalog (source='seed'; see seedcatalog.ts honesty rules) ──
 export async function installSeedCatalog(force = false): Promise<number> {
+  // Seed rows are device-local reference data and must NEVER sit in the sync
+  // outbox (v1.1.2 queued 1,305 of them, inflating the pending count on every
+  // install). Purge any leftovers — including on upgrade from v1.1.2 — and
+  // never enqueue seeds again; every device installs its own local seed copy.
+  await run("DELETE FROM outbox WHERE table_name='part_catalog' AND record_id LIKE 'seed-%'").catch(() => undefined);
   if (!force) {
     const flag = await getSetting(SEED_CATALOG_FLAG, '');
     if (flag === '1') return 0;
@@ -2370,8 +2375,7 @@ export async function installSeedCatalog(force = false): Promise<number> {
       if (existing) {
         if (!force) continue; // tombstones (user deletions) are respected
         await run('UPDATE part_catalog SET deleted_at=0, updated_at=? WHERE id=?', [now, r.id]);
-        const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [r.id]);
-        if (row) await enqueueInTx('part_catalog', r.id, 'upsert', row);
+        // No outbox enqueue: seed rows are local-only reference (see above).
         restored++;
         continue;
       }
@@ -2382,8 +2386,7 @@ export async function installSeedCatalog(force = false): Promise<number> {
         [r.id, '', '', '', '', '', '', r.name, r.brand, r.category, r.fitment,
           '', '', 0, '', r.description, 'seed', '', now, now, LOCAL_SHOP_ID, now, 'seed', 0],
       );
-      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [r.id]);
-      if (row) await enqueueInTx('part_catalog', r.id, 'upsert', row);
+      // No outbox enqueue: seed rows are local-only reference (see above).
       inserted++;
     }
   });
@@ -2402,8 +2405,8 @@ export async function clearSeedCatalog(): Promise<number> {
     const now = Date.now();
     for (const r of rows) {
       await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, String(r.id)]);
-      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [String(r.id)]);
-      if (row) await enqueueInTx('part_catalog', String(r.id), 'upsert', row);
+      // No outbox enqueue: clearing the local seed must not queue 1,305
+      // tombstones for upload either.
     }
   });
   return n;

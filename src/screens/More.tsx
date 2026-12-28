@@ -2,7 +2,7 @@
 
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { F, NBButton, ScreenHeader, Sticker, SyncBadge } from '../components';
+import { F, NBButton, NBCard, ScreenHeader, Sticker, SyncBadge } from '../components';
 import { COLORS } from '../constants';
 import { useStore, type RouteName } from '../store';
 import { timeFmt } from '../format';
@@ -20,6 +20,7 @@ const TILES: Tile[] = [
   { route: 'Transfer', icon: '⇄', title: 'Stock Transfer', sub: 'Shop ⇄ godown moves', bg: COLORS.lime },
   { route: 'BulkScan', icon: '▤', title: 'Bulk Scan', sub: 'Stack of boxes in seconds', bg: COLORS.white },
   { route: 'Labels', icon: '▦', title: 'QR Labels', sub: 'Print shelf labels + PDF', bg: COLORS.white },
+  { route: 'Catalog', icon: '📚', title: 'Catalog', sub: 'Seed + imported parts · offline knowledge', bg: COLORS.white },
   { route: 'Movements', icon: '≡', title: 'Stock Ledger', sub: 'Every IN / OUT recorded', bg: COLORS.white },
   { route: 'Earnings', icon: '▲', title: 'Earnings', sub: 'Profit · GST · daily closing', bg: COLORS.lime, ownerOnly: true },
   { route: 'Staff', icon: '🔐', title: 'Staff & PINs', sub: 'Roles hide purchase prices', bg: COLORS.white, ownerOnly: true },
@@ -53,6 +54,28 @@ export function MoreScreen() {
           </Text>
         </View>
 
+        {/* Backend in plain words — tap through to Settings to connect/sign in */}
+        <NBCard style={{ gap: 6 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>BACKEND · CLOUD BACKUP</Text>
+            <Pressable onPress={() => store.navigate('Settings', {})}><Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>Open →</Text></Pressable>
+          </View>
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
+            {store.syncStatus.state === 'synced' ? '✓ Connected — backup is on'
+              : store.syncStatus.state === 'syncing' ? 'Syncing now…'
+              : store.syncStatus.state === 'error' ? `Sync error — ${store.syncStatus.message || 'open Settings to check the connection'}`
+              : store.syncStatus.state === 'auth-required' ? 'Backend set up — sign in to turn on backup'
+              : 'Not connected — everything is saved on this phone only'}
+          </Text>
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            {store.syncStatus.pending > 0
+              ? `${store.syncStatus.pending} change(s) waiting to upload — safe on this phone meanwhile.`
+              : 'No changes waiting to upload.'}
+            {store.syncStatus.lastSyncAt ? ` Last sync ${timeFmt(store.syncStatus.lastSyncAt)}.` : ' No sync yet.'}
+            {' '}Tap Open to connect, sign in, or sync now.
+          </Text>
+        </NBCard>
+
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
           {TILES.map((t) => (
             <Pressable
@@ -82,9 +105,21 @@ export function MoreScreen() {
           ))}
         </View>
 
-        <NBButton title="🔒 Lock app" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
+        <NBCard style={{ gap: 8 }}>
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>APP ROLE — NO PIN NEEDED TO OPEN</Text>
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+            {store.isOwner
+              ? 'Owner view: purchase prices and earnings are visible. Switch to Staff view to hide purchase prices on this phone.'
+              : `Staff view (${store.user?.name || 'Staff'}): purchase prices are hidden. Staff PINs are set in Staff & PINs above.`}
+          </Text>
+          {store.isOwner ? (
+            <NBButton title="Switch to Staff view →" variant="white" onPress={() => store.navigate('Staff', {})} />
+          ) : (
+            <NBButton title="Back to Owner view" variant="lime" onPress={() => { store.switchToOwner(); store.toast('Owner view ✓'); }} />
+          )}
+        </NBCard>
         <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, textAlign: 'center', letterSpacing: 1 }}>
-          HASHMI · STOCK. SCAN. SELL. SORTED. · v1.1.0
+          HASHMI · STOCK. SCAN. SELL. SORTED. · v1.1.3
         </Text>
       </View>
     </ScrollView>

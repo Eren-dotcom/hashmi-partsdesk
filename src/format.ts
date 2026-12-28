@@ -54,6 +54,36 @@ export function normalizeDigits(v: string): string {
   });
 }
 
+// ── Scanned-code tokens ────────────────────────────────────────────────────────
+// A single scan can carry several codes at once (e.g. a label printed as
+// "29932596 28860010690"): an 8-digit manufacturer PART NUMBER (OEM) plus an
+// 11-digit retail BARCODE (EAN/GTIN). They must never be merged into one
+// field. Heuristic kinds (user can reassign in the lookup sheet):
+//   barcode — 11–14 pure digits (EAN-13 / UPC-A / GTIN-14 style)
+//   oem     — 5–10 pure digits (typical manufacturer part numbers)
+//   sku     — anything else (letters, hyphens, short codes)
+export type CodeTokenKind = 'oem' | 'barcode' | 'sku';
+export interface CodeToken { token: string; kind: CodeTokenKind }
+
+export function classifyCodeToken(token: string): CodeTokenKind {
+  const t = (token || '').trim();
+  if (/^\d{11,14}$/.test(t)) return 'barcode';
+  if (/^\d{5,10}$/.test(t)) return 'oem';
+  return 'sku';
+}
+
+export function splitCodeTokens(rawInput: string): CodeToken[] {
+  const raw = (rawInput || '').trim();
+  if (!raw) return [];
+  // JSON / URL payloads stay intact as a single token.
+  if (raw.startsWith('{') || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return [{ token: raw, kind: 'sku' }];
+  return raw.split(/\s+/).filter(Boolean).map((token) => ({ token, kind: classifyCodeToken(token) }));
+}
+
+export function tokenKindLabel(kind: CodeTokenKind): string {
+  return kind === 'oem' ? 'PART NUMBER / OEM' : kind === 'barcode' ? 'BARCODE / EAN-UPC' : 'SKU';
+}
+
 export function parseMoney(v: string): number {
   const cleaned = normalizeDigits(v || '').replace(/[^0-9.\-]/g, '');
   const n = parseFloat(cleaned);

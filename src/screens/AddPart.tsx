@@ -17,14 +17,14 @@ import {
   listSuppliers,
   updateItem,
 } from '../db';
-import { parseMoney, parseQty, inr } from '../format';
+import { parseMoney, parseQty, inr, splitCodeTokens } from '../format';
 import { fetchImageToFile, parseScannedCode, persistPhoto, pickPhoto, searchInternet, type InternetSuggestion } from '../services';
 import { recordCodeMapping, type LookupDraft } from '../lookup';
-import { upsertCatalogEntry } from '../db';
+import { getItemByCode, upsertCatalogEntry } from '../db';
 import type { Item, LocationNode, Supplier } from '../types';
 
 interface FormState {
-  name: string; sku: string; oem: string; brand: string; category: string;
+  name: string; sku: string; barcode: string; oem: string; brand: string; category: string;
   subCategory: string; unit: string; mrp: string; supplierId: string;
   make: string; model: string; year: string; variantEngine: string;
   purchase: string; selling: string; gstRate: number; hsn: string; warranty: string;
@@ -35,7 +35,7 @@ interface FormState {
 const UNITS = ['pcs', 'set', 'pair', 'litre', 'kg', 'box', 'roll'];
 
 const EMPTY: FormState = {
-  name: '', sku: '', oem: '', brand: '', category: '',
+  name: '', sku: '', barcode: '', oem: '', brand: '', category: '',
   subCategory: '', unit: 'pcs', mrp: '', supplierId: '',
   make: '', model: '', year: '', variantEngine: '',
   purchase: '', selling: '',
@@ -76,7 +76,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         const item = await getItem(params.itemId);
         if (item) {
           setF({
-            name: item.name, sku: item.sku, oem: item.oem, brand: item.brand, category: item.category,
+            name: item.name, sku: item.sku, barcode: item.barcode || '', oem: item.oem, brand: item.brand, category: item.category,
             subCategory: item.subCategory || '', unit: item.unit || 'pcs',
             mrp: item.mrp ? String(item.mrp) : '', supplierId: item.supplierId || '',
             make: item.make || '', model: item.model || '', year: item.year || '', variantEngine: item.variantEngine || '',
@@ -108,6 +108,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         category: draft.category || prev.category,
         oem: draft.oem || prev.oem,
         sku: draft.sku || prev.sku,
+        barcode: draft.barcode || prev.barcode,
         selling: draft.price ? String(draft.price) : prev.selling,
         notes: draft.notes || prev.notes,
       }));
@@ -174,15 +175,37 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
       defaultDirection: 'IN',
       onCode: async (code) => {
         const parsed = parseScannedCode(code);
+        // QR/URL payloads carry their own fields — fill the form directly.
+        if (parsed.kind === 'json' || parsed.kind === 'url') {
+          setF((prev) => ({
+            ...prev,
+            sku: parsed.sku || prev.sku,
+            oem: parsed.oem || prev.oem,
+            name: parsed.name || prev.name,
+            brand: parsed.brand || prev.brand,
+            selling: parsed.price > 0 ? String(parsed.price) : prev.selling,
+          }));
+          store.toast(parsed.name ? 'QR details filled in — review & save' : 'Code filled — add name & price');
+          return;
+        }
+        // Plain/multi-token codes: known locally → fill split fields; unknown
+        // → ALWAYS the fetching sheet (tokens split there), never a combined
+        // dump into the SKU box.
+        const toks = splitCodeTokens(code);
+        const known = await getItemByCode(toks[0]?.token || code).catch(() => null);
+        if (!known) {
+          store.closeScanner();
+          store.navigate('CodeLookup', { code });
+          store.toast('Fetching real details for that code…');
+          return;
+        }
         setF((prev) => ({
           ...prev,
-          sku: parsed.sku || code,
+          sku: parsed.sku || prev.sku,
+          barcode: toks.find((t) => t.kind === 'barcode')?.token || prev.barcode,
           oem: parsed.oem || prev.oem,
-          name: parsed.name || prev.name,
-          brand: parsed.brand || prev.brand,
-          selling: parsed.price > 0 ? String(parsed.price) : prev.selling,
         }));
-        store.toast(parsed.name ? 'QR details filled in' : 'Code filled — add name & price');
+        store.toast(`${known.name} found — name/price kept, review & save`);
       },
     });
   }, [store]);
@@ -272,7 +295,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         store.goBack();
       } else {
         const item = await addItem({
-          name: f.name.trim(), sku: f.sku.trim(), oem: f.oem.trim(), barcode: f.sku.trim(),
+          name: f.name.trim(), sku: f.sku.trim(), oem: f.oem.trim(), barcode: f.barcode.trim() || f.sku.trim(),
           brand: f.brand, category: f.category, carFitment,
           purchasePrice: purchase, sellingPrice: selling, gstRate: f.gstRate, hsn: f.hsn.trim(),
           warrantyMonths: parseQty(f.warranty), warehouse: f.warehouse.trim(), rack: f.rack.trim(),
@@ -305,7 +328,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
   }, [f, fitments, openingQty, isEdit, isOwner, params.itemId, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title={isEdit ? 'Edit Part' : 'Add New Part'}
         onBack={store.goBack}
@@ -334,7 +357,8 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         <NBInput label="Part name *" value={f.name} onChangeText={(v) => set({ name: v })} placeholder="e.g. Brake Pad Set – Front" />
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-end' }}>
           <View style={{ flex: 1 }}>
-            <NBInput label="SKU / Barcode *" value={f.sku} onChangeText={(v) => set({ sku: v })} placeholder="HM-BPS-1029" autoCapitalize="characters" />
+            <NBInput label="SKU *" value={f.sku} onChangeText={(v) => set({ sku: v })} placeholder="e.g. HM-BPS-1029" autoCapitalize="characters" />
+            <NBInput label="Barcode / GTIN (scannable retail code)" value={f.barcode} onChangeText={(v) => set({ barcode: v })} placeholder="e.g. 8901234567890" autoCapitalize="characters" />
           </View>
           <NBButton title="⌗ Scan" variant="black" onPress={scanSku} style={{ minWidth: 104 }} />
         </View>
@@ -426,7 +450,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1 }}>
             {isOwner ? (
-              <NBInput label="Purchase price ₹" value={f.purchase} onChangeText={(v) => set({ purchase: v })} placeholder="850" keyboardType="decimal-pad" />
+              <NBInput label="Purchase price ₹" value={f.purchase} onChangeText={(v) => set({ purchase: v })} placeholder="e.g. 850" keyboardType="decimal-pad" />
             ) : (
               <View style={{ gap: 4 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>PURCHASE PRICE ₹</Text>
@@ -440,7 +464,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             )}
           </View>
           <View style={{ flex: 1 }}>
-            <NBInput label="Selling price ₹ (ex-GST)" value={f.selling} onChangeText={(v) => set({ selling: v })} placeholder="1,299" keyboardType="decimal-pad" boxStyle={{}} />
+            <NBInput label="Selling price ₹ (ex-GST)" value={f.selling} onChangeText={(v) => set({ selling: v })} placeholder="e.g. 1,299" keyboardType="decimal-pad" boxStyle={{}} />
           </View>
         </View>
         {f.selling && isOwner && parseMoney(f.purchase) > 0 ? (
@@ -451,13 +475,13 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
 
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1 }}>
-            <NBInput label="HSN code" value={f.hsn} onChangeText={(v) => set({ hsn: v })} placeholder="8708" keyboardType="number-pad" />
+            <NBInput label="HSN code" value={f.hsn} onChangeText={(v) => set({ hsn: v })} placeholder="e.g. 8708" keyboardType="number-pad" />
           </View>
           <View style={{ flex: 1 }}>
-            <NBInput label="Warranty (months)" value={f.warranty} onChangeText={(v) => set({ warranty: v })} placeholder="6" keyboardType="number-pad" />
+            <NBInput label="Warranty (months)" value={f.warranty} onChangeText={(v) => set({ warranty: v })} placeholder="e.g. 6" keyboardType="number-pad" />
           </View>
           <View style={{ flex: 1 }}>
-            <NBInput label="Min stock level" value={f.minLevel} onChangeText={(v) => set({ minLevel: v })} placeholder="5" keyboardType="number-pad" />
+            <NBInput label="Min stock level" value={f.minLevel} onChangeText={(v) => set({ minLevel: v })} placeholder="e.g. 5" keyboardType="number-pad" />
           </View>
         </View>
 
@@ -503,12 +527,12 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             </ScrollView>
           ) : null}
           <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1 }}><NBInput label="Warehouse" value={f.warehouse} onChangeText={(v) => set({ warehouse: v })} placeholder="Main Shop" /></View>
-            <View style={{ flex: 1 }}><NBInput label="Rack" value={f.rack} onChangeText={(v) => set({ rack: v })} placeholder="A-04" /></View>
+            <View style={{ flex: 1 }}><NBInput label="Warehouse" value={f.warehouse} onChangeText={(v) => set({ warehouse: v })} placeholder="e.g. Main Shop" /></View>
+            <View style={{ flex: 1 }}><NBInput label="Rack" value={f.rack} onChangeText={(v) => set({ rack: v })} placeholder="e.g. A-04" /></View>
           </View>
           <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1 }}><NBInput label="Shelf" value={f.shelf} onChangeText={(v) => set({ shelf: v })} placeholder="Shelf 2" /></View>
-            <View style={{ flex: 1 }}><NBInput label="Bin" value={f.bin} onChangeText={(v) => set({ bin: v })} placeholder="Bin 1" /></View>
+            <View style={{ flex: 1 }}><NBInput label="Shelf" value={f.shelf} onChangeText={(v) => set({ shelf: v })} placeholder="e.g. Shelf 2" /></View>
+            <View style={{ flex: 1 }}><NBInput label="Bin" value={f.bin} onChangeText={(v) => set({ bin: v })} placeholder="e.g. Bin 1" /></View>
           </View>
         </View>
 
@@ -523,7 +547,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             <View style={{ flex: 1 }}><NBInput label="Year" value={f.year} onChangeText={(v) => set({ year: v })} placeholder="2018–2024" /></View>
             <View style={{ flex: 1 }}><NBInput label="Variant / Engine" value={f.variantEngine} onChangeText={(v) => set({ variantEngine: v })} placeholder="1.2L petrol · VDi" /></View>
           </View>
-          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>Structured fitment is searchable ({'{{make}} / {{model}} / {{year}}'}) and also saved into the fitment chips automatically.</Text>
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>Structured fitment is searchable by make, model and year, and is also saved into the fitment chips automatically.</Text>
           {fitments.length ? (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {fitments.map((c) => (

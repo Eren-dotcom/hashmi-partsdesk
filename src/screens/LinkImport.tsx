@@ -149,7 +149,8 @@ export function LinkImportScreen() {
     try {
       const photoLocal = meta.image ? (await fetchImageToFile(meta.image).catch(() => null)) || '' : '';
       await catalogInput(photoLocal);
-      store.toast('Saved to catalog — scans & search will find it offline');
+      store.bump();
+      store.toast('✓ Saved to catalog — open Catalog or search Inventory to see it');
       setMeta(null);
       setReview(emptyReview());
       setPhase('idle');
@@ -182,7 +183,7 @@ export function LinkImportScreen() {
   }, [url, meta, review, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Import from link"
         subtitle="Paste any supplier product URL — public metadata only"

@@ -95,7 +95,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, warehouse, rack, shelf, bin, note, store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Stock Transfer" subtitle="Shop ⇄ godown ⇄ rack" onBack={store.goBack} badge={<Sticker text="MOVE" variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -148,7 +148,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
               ) : null}
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <View style={{ flex: 1 }}><NBInput label="Warehouse" value={warehouse} onChangeText={setWarehouse} placeholder="Main Shop" /></View>
-                <View style={{ flex: 1 }}><NBInput label="Rack" value={rack} onChangeText={setRack} placeholder="A-04" /></View>
+                <View style={{ flex: 1 }}><NBInput label="Rack" value={rack} onChangeText={setRack} placeholder="e.g. A-04" /></View>
               </View>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <View style={{ flex: 1 }}><NBInput label="Shelf" value={shelf} onChangeText={setShelf} placeholder="Shelf 2" /></View>

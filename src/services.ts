@@ -9,13 +9,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import * as Speech from 'expo-speech';
 import { CameraView } from 'expo-camera';
 import NetInfo from '@react-native-community/netinfo';
 import QRCode from 'qrcode';
 import { Linking } from 'react-native';
 import { Invoice, InvoiceLine, Item, ShopSettings, locationPath } from './types';
-import { inr, uid } from './format';
+import { inr, splitCodeTokens, uid } from './format';
 import { parseCsv } from './format';
 
 // ── File helpers (SDK 58 File/Directory API) ───────────────────────────────────
@@ -185,9 +184,15 @@ export interface ParsedCode {
 
 export function parseScannedCode(rawInput: string): ParsedCode {
   const raw = (rawInput || '').trim();
+  const toks = splitCodeTokens(raw);
+  const firstByKind = (k: string) => (toks.find((t) => t.kind === k)?.token || '').toUpperCase();
   const base: ParsedCode = {
-    raw, kind: 'sku', sku: raw.toUpperCase().slice(0, 64), name: '', price: 0, brand: '',
-    oem: '', customerId: '', phone: '', poNo: '', invoiceNo: '', type: '',
+    // NEVER dump a combined "29932596 28860010690" into one field: assign the
+    // SKU-kind token (or the first token) to sku, digit tokens by kind.
+    raw, kind: 'sku',
+    sku: (toks.find((t) => t.kind === 'sku')?.token || toks[0]?.token || raw).toUpperCase().slice(0, 64),
+    name: '', price: 0, brand: '',
+    oem: firstByKind('oem'), customerId: '', phone: '', poNo: '', invoiceNo: '', type: '',
   };
   if (!raw) return base;
   if (raw.startsWith('{')) {
@@ -624,62 +629,6 @@ export async function openUpi(upiId: string, amount: number, note: string): Prom
   } catch {
     return false;
   }
-}
-
-/** Voice search: no speech-recognition module is bundled in this build, so
- *  mic buttons explain honestly and fall back to typing/scanning (never fake
- *  a transcript). If a future build adds STT, swap this text for real listening. */
-export function voiceSearchInfo(): string {
-  return 'Voice search is not available in this build (no speech-recognition engine is bundled with Hashmi). Type the name, SKU or OEM — or tap SCAN and use the camera. Search works fully offline either way.';
-}
-
-let voicesCache: Promise<Set<string>> | null = null;
-function availableVoices(): Promise<Set<string>> {
-  if (!voicesCache) {
-    voicesCache = Speech.getAvailableVoicesAsync()
-      .then((voices) => new Set((voices || []).map((v: { language?: string }) => String(v.language || '').toLowerCase()).filter(Boolean)))
-      .catch(() => new Set<string>());
-  }
-  return voicesCache as Promise<Set<string>>;
-}
-
-/**
- * Speaks text in the requested language when the device actually has that
- * voice. Returns true when speech was queued; false when this phone has no
- * usable TTS voice (callers MUST toast instead of failing silently — on
- * phones without a Hindi voice, Hindi text would otherwise vanish).
- */
-export async function speak(text: string, lang: 'en' | 'hi'): Promise<boolean> {
-  try {
-    const avail = await availableVoices();
-    if (!avail.size) return false; // no TTS engine/voices on this device
-    const wanted = lang === 'hi' ? 'hi-in' : 'en-in';
-    if (!avail.has(wanted)) {
-      // Hindi text in an English voice is unintelligible — say so honestly.
-      if (lang === 'hi') return false;
-      if (!avail.has('en-us') && !avail.has('en-gb')) return false;
-    }
-    Speech.stop();
-    Speech.speak(text, {
-      language: wanted === 'hi-in' ? 'hi-IN' : 'en-IN',
-      rate: 0.95,
-      pitch: 1,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Fire-and-forget speak with a visible fallback (no silent failures). */
-export function speakOrNotify(text: string, lang: 'en' | 'hi', notify: (msg: string) => void): void {
-  void speak(text, lang).then((ok) => {
-    if (!ok) notify('🔇 Voice not available on this phone — amounts are shown on screen');
-  });
-}
-
-export function speakStop(): void {
-  try { Speech.stop(); } catch { /* noop */ }
 }
 
 // Location path text for labels / sharing.

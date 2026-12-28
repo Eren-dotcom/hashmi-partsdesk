@@ -16,7 +16,7 @@ export const COLORS = {
 export const APP_TAGLINE = 'Stock. Scan. Sell. Sorted.';
 export const APP_NAME = 'Hashmi';
 export const APP_SUBTITLE = 'Mechanical & Car Spare Parts';
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.3';
 export const PACKAGE_ID = 'com.hashmi.inventory';
 export const LOCAL_SHOP_ID = 'local-shop';
 

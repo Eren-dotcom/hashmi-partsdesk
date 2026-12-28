@@ -37,7 +37,7 @@ export function MovementsScreen() {
       <FlatList
         data={rows}
         keyExtractor={(r) => r.id}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 30, gap: 8 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 120, gap: 8 }}
         ListEmptyComponent={loaded ? (
           <EmptyState stickerText="NO MOVEMENTS" art="movements" title="Ledger is empty" message="Every stock IN/OUT, sale, return and transfer lands here automatically. Add a part to start the trail." />
         ) : <View style={{ paddingTop: 2 }}><View style={{ gap: 10, padding: 4 }}><Skeleton height={92} /><Skeleton height={92} /><Skeleton height={92} /></View></View>}

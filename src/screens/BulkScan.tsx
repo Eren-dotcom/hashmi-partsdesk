@@ -67,6 +67,11 @@ export function BulkScanScreen({ params }: { params: Record<string, any> }) {
           setResult({ applied: cartAdds.length, pcs: cartAdds.reduce((s, a) => s + a.qty, 0), unknowns, mode });
           store.bump();
           store.toast(`Bulk scan: ${cartAdds.length} part(s) added to the bill`);
+          if (unknowns.length) {
+            store.closeScanner();
+            store.navigate('CodeLookup', { code: unknowns.join(' ') });
+            store.toast(`${unknowns.length} unknown code(s) — fetching real details…`);
+          }
         } else {
           if (ops.length) {
             // ONE transaction: all-or-nothing (oversell on any line aborts all).
@@ -78,13 +83,18 @@ export function BulkScanScreen({ params }: { params: Record<string, any> }) {
           setResult({ applied: ops.length, pcs: ops.reduce((s, o) => s + o.qty, 0), unknowns, mode });
           store.bump();
           store.toast(`Bulk ${mode === 'stock-in' ? 'IN' : 'OUT'} applied: ${ops.length} part(s)`);
+          if (unknowns.length) {
+            store.closeScanner();
+            store.navigate('CodeLookup', { code: unknowns.join(' ') });
+            store.toast(`${unknowns.length} unknown code(s) — fetching real details…`);
+          }
         }
       },
     });
   }, [mode, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Bulk Scan" subtitle="Scan a stack of boxes in seconds" onBack={store.goBack} badge={<Sticker text="QUEUE" variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted }}>

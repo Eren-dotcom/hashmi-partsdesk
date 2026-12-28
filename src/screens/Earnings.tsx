@@ -2,7 +2,7 @@
 // top categories/parts, PDF/CSV export, daily closing. Staff never reach here.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Skeleton, StatTile, Sticker } from '../components';
 import { COLORS } from '../constants';
@@ -10,7 +10,7 @@ import { useStore } from '../store';
 import { getEarnings, listClosings, saveDailyClosing, type EarningsResult } from '../db';
 import type { DailyClosing } from '../types';
 import { dateFmt, inr, num, pctChange, rangeFor, rowsToCsv, todayKey } from '../format';
-import { esc, printHtmlToPdf, shareFile, speakOrNotify, writeExportFile } from '../services';
+import { esc, printHtmlToPdf, shareFile, writeExportFile } from '../services';
 
 type Preset = 'today' | 'yesterday' | 'last7' | 'lastMonth' | 'month' | 'year' | 'custom';
 
@@ -158,9 +158,9 @@ export function EarningsScreen() {
           <Sticker text="OWNER ONLY" variant="black" />
           <Text style={{ fontFamily: F.black, fontSize: 22, color: COLORS.black, textAlign: 'center' }}>Earnings are locked for staff</Text>
           <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted, textAlign: 'center' }}>
-            Sales profit, purchase prices and collections are visible only to the owner PIN. Lock and unlock as Owner to view this report.
+            Sales profit, purchase prices and collections are visible only in Owner view. Switch views below — the app itself has no PIN lock.
           </Text>
-          <NBButton title="🔒 Lock & switch user" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
+          <NBButton title="Switch to Owner view ✓" variant="lime" onPress={() => { store.switchToOwner(); store.toast('Owner view ✓'); }} />
         </View>
       </ScrollView>
     );
@@ -170,7 +170,7 @@ export function EarningsScreen() {
   const maxCat = Math.max(1, ...(data?.byCategory.map((c) => c.revenue) || [1]));
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="Earnings" subtitle={rangeLabel} onBack={store.goBack} badge={<Sticker text="OWNER" variant="black" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <Segmented
@@ -239,9 +239,6 @@ export function EarningsScreen() {
             <NBCard>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>DAILY SALES</Text>
-                <Pressable onPress={() => speakOrNotify(`Total billed ${inr(data.totalBilled)}. Net earning ${inr(data.netEarning)}. Collected ${inr(data.collected)}. Pending udhaar ${inr(data.pendingUdhaar)}.`, store.lang, (m) => store.toast(m))}>
-                  <Text style={{ fontSize: 18 }}>🔊</Text>
-                </Pressable>
               </View>
               {data.invoiceCount === 0 ? (
                 <Text style={{ fontFamily: F.body, color: COLORS.muted, paddingVertical: 12 }}>

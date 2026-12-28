@@ -23,7 +23,7 @@ const SLIDES = [
   {
     sticker: 'STEP 3 · HISAB',
     title: 'Khata, handled.',
-    body: 'Udhaar stays customer-wise, low stock raises purchase orders, and earnings hide behind your owner PIN. Everything works offline first.',
+    body: 'Udhaar stays customer-wise, low stock raises purchase orders, and earnings stay in Owner view (Staff view hides purchase prices). Everything works offline first.',
   },
 ];
 

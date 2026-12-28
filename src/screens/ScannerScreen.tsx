@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBInput, QtyStepper, Segmented, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore, type BulkEntry } from '../store';
-import { extractCodeFromImage, parseScannedCode, pickPhoto, speak } from '../services';
+import { extractCodeFromImage, parseScannedCode, pickPhoto } from '../services';
 
 const BARCODE_TYPES = [
   'qr', 'ean13', 'ean8', 'upc_a', 'upc_e', 'code128', 'code39', 'code93',
@@ -80,7 +80,6 @@ export function ScannerScreen() {
         }
         return [...prev, { code, qty, direction }];
       });
-      speak(`${code} added`, store.lang);
       return;
     }
     inFlightRef.current = true;
@@ -181,7 +180,7 @@ export function ScannerScreen() {
     <View style={{ flex: 1, backgroundColor: direction === 'OUT' ? COLORS.red : COLORS.lime, paddingTop: topPadding }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
         <View style={{ flex: 1 }}>
-          <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black }} numberOfLines={1}>{req.title}</Text>
+          <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black, flex: 1 }}>{req.title}</Text>
           <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>
             QR · EAN-13 · UPC · Code128/39 · DataMatrix
           </Text>
@@ -315,7 +314,7 @@ export function ScannerScreen() {
           </Text>
         ) : null}
         <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted, textAlign: 'center' }}>
-          Tip: talkable totals — press 🔊 on billing to hear amounts in {store.lang === 'hi' ? 'Hindi' : 'English'}.
+          Tip: every total is shown on screen in your chosen language — scan, type qty, done.
         </Text>
       </View>
     </View>

@@ -10,18 +10,19 @@ import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../co
 import { CategoryBadge } from '../art';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { countCatalog, deleteCatalogEntry, getCatalogEntry, getCatalogPriceHistory, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry, type CatalogPricePoint } from '../db';
+import { countCatalog, deleteCatalogEntry, getCatalogEntry, getCatalogPriceHistory, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry, type CatalogPricePoint, countSeedCatalog } from '../db';
 import { fetchProductLink, LinkFetchError } from '../linkfetch';
 import { dateFmt, inr} from '../format';
 
 const STALE_MS = 90 * 24 * 60 * 60 * 1000;
 
-export function CatalogScreen() {
+export function CatalogScreen({ params }: { params?: { query?: string } }) {
   const store = useStore();
   const insets = useSafeAreaInsets();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(params?.query || '');
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
   const [total, setTotal] = useState(0);
+  const [seedTotal, setSeedTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
   const [selected, setSelected] = useState<CatalogEntry | null>(null);
@@ -32,12 +33,14 @@ export function CatalogScreen() {
     setLoading(true);
     setLoadErr('');
     try {
-      const [list, count] = await Promise.all([
+      const [list, count, seedCount] = await Promise.all([
         q.trim() ? searchCatalog(q.trim(), 150) : listCatalog(150),
         countCatalog().catch(() => 0),
+        countSeedCatalog().catch(() => 0),
       ]);
       setEntries(list);
       setTotal(count);
+      setSeedTotal(seedCount);
     } catch (e:any) {
       setEntries([]);
       setLoadErr(e?.message || 'Could not load the catalog');
@@ -106,10 +109,10 @@ export function CatalogScreen() {
   const now = Date.now();
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Part Catalog"
-        subtitle={`${total} saved entr${total === 1 ? 'y' : 'ies'} · works offline · syncs when configured`}
+        subtitle={`${total} parts · ${seedTotal} seed reference · ${Math.max(0, total - seedTotal)} imported/scraped · works offline`}
         onBack={() => store.goBack()}
         badge={<Sticker text={`${total}`} variant="purple" />}
       />
