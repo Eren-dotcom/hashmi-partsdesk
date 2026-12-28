@@ -3,10 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Chip, EmptyState, F, ItemPhoto, NBInput, PriceText, ScreenHeader, Skeleton, Sticker, stockSticker } from '../components';
+import { Chip, EmptyState, F, ItemPhoto, NBButton, NBCard, NBInput, PriceText, ScreenHeader, Skeleton, Sticker, stockSticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { getItemByCode, listBrandOptions, listCategories, listItems } from '../db';
+import { getItemByCode, listBrandOptions, listCategories, listItems, normalizeCatalogKey, searchCatalog, type CatalogEntry } from '../db';
 import { inr, num } from '../format';
 import { locationPath, type Item } from '../types';
 import { voiceSearchInfo } from '../services';
@@ -26,6 +26,26 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
   const [cats, setCats] = useState<string[]>(['All']);
   const [brands, setBrands] = useState<string[]>(['All']);
   const [refreshing, setRefreshing] = useState(false);
+  const [catalogHits, setCatalogHits] = useState<CatalogEntry[]>([]);
+
+  // Catalog hits for the current search (offline knowledge cache) — shown
+  // under the search box, excluding anything already in stock.
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) { setCatalogHits([]); return; }
+    let alive = true;
+    const t = setTimeout(() => {
+      void searchCatalog(q, 8).then((hits) => {
+        if (!alive) return;
+        const stockKeys = new Set<string>();
+        items.forEach((it) => {
+          [it.sku, it.oem, it.barcode].forEach((v) => { const n = normalizeCatalogKey(v); if (n) stockKeys.add(n); });
+        });
+        setCatalogHits(hits.filter((h) => ![h.code, h.oem, h.sku].map(normalizeCatalogKey).filter(Boolean).some((n) => stockKeys.has(n))));
+      }).catch(() => undefined);
+    }, 300);
+    return () => { alive = false; clearTimeout(t); };
+  }, [query, items]);
 
   const load = useCallback(async () => {
     const [list, c, b] = await Promise.all([
@@ -117,6 +137,36 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
             <Text style={{ fontSize: 20 }}>🎤</Text>
           </Pressable>
         </View>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
+          <NBButton title="▦ Bulk import" variant="white" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
+          <NBButton title="▤ Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
+        </View>
+        {catalogHits.length > 0 ? (
+          <NBCard style={{ gap: 6 }}>
+            <Sticker text="IN CATALOG — NOT IN STOCK" variant="purple" />
+            {catalogHits.map((h) => {
+              const code = h.code || h.oem || h.sku;
+              return (
+                <Pressable
+                  key={h.id}
+                  onPress={() => { if (code) store.navigate('CodeLookup', { code }); }}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+                  accessibilityLabel={`Catalog hit ${h.name}`}
+                >
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>▦</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{h.name || code}</Text>
+                    <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
+                      {[h.oem && `OEM ${h.oem}`, h.sku && `SKU ${h.sku}`, h.brand, h.source].filter(Boolean).join(' · ')}
+                    </Text>
+                  </View>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>Add →</Text>
+                </Pressable>
+              );
+            })}
+          </NBCard>
+        ) : null}
         {params.locationPathPrefix ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Sticker text={`LOC: ${String(params.locationPathPrefix)}`} variant="purple" />

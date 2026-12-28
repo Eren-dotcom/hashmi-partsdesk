@@ -8,7 +8,7 @@ import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Sticker } 
 import { APP_VERSION, COLORS } from '../constants';
 import { useStore } from '../store';
 import {
-  BACKUP_TABLES, clearBusinessData, exportAllData, getSetting, importAllData,
+  BACKUP_TABLES, clearBusinessData, countCatalog, clearCatalog, exportAllData, getSetting, importAllData,
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
 } from '../db';
 import { dateTimeFmt, rowsToCsv, todayKey } from '../format';
@@ -262,6 +262,33 @@ export function SettingsScreen() {
     store.toast('Barcode API keys cleared — free/trial limits apply');
   }, [store]);
 
+  const [catalogSyncOn, setCatalogSyncOn] = useState(true);
+  useEffect(() => {
+    void getSetting('catalog_sync_enabled', '1').then((v) => setCatalogSyncOn(v !== '0')).catch(() => undefined);
+  }, []);
+  const toggleCatalogSync = useCallback(async () => {
+    const next = !catalogSyncOn;
+    await setSetting('catalog_sync_enabled', next ? '1' : '0');
+    setCatalogSyncOn(next);
+    setQueueTick((t) => t + 1);
+    store.toast(next ? 'Catalog sync enabled — next sync shares the catalog' : 'Catalog sync paused on this device (entries stay local)');
+  }, [catalogSyncOn, store]);
+
+  const confirmClearCatalog = useCallback(() => {
+    Alert.alert('Clear the whole catalog?', 'Every saved catalog entry on this device is deleted (and the deletions sync to the other phone). Stock parts and bills are NOT touched.', [
+      { text: 'Keep catalog', style: 'cancel' },
+      {
+        text: 'Clear catalog', style: 'destructive',
+        onPress: () => void (async () => {
+          const n = await clearCatalog().catch(() => 0);
+          setQueueTick((t) => t + 1);
+          store.bump();
+          store.toast(`Catalog cleared (${n} entries)`);
+        })(),
+      },
+    ]);
+  }, [store]);
+
   const doClearLookupCache = useCallback(async () => {
     await clearLookupCache();
     setCacheText('');
@@ -486,6 +513,30 @@ export function SettingsScreen() {
           </Text>
         </Section>
 
+        {/* Part catalog (Addendum 5) */}
+        <Section title="PART CATALOG">
+          <CatalogStatus tick={queueTick} />
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+            {store.syncStatus.state === 'not-configured'
+              ? 'Catalog is LOCAL-ONLY right now — configure Supabase (Backend section above, run supabase/catalog-migration.sql once) to share it between both phones.'
+              : 'Catalog syncs with Supabase when online (last-write-wins by updated_at, deduped by code/OEM/SKU). Local catalog always works offline.'}
+          </Text>
+          <NBButton
+            title={catalogSyncOn ? 'Catalog sync: ON — tap to make this device local-only' : 'Catalog sync: OFF (this device only) — tap to enable'}
+            variant={catalogSyncOn ? 'lime' : 'white'}
+            onPress={() => void toggleCatalogSync()}
+          />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <NBButton title="▦ Open catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1 }} />
+            <NBButton title="🗑 Clear catalog" variant="black" textStyle={{ color: COLORS.lime }} onPress={confirmClearCatalog} style={{ flex: 1 }} />
+          </View>
+          <LinkRateStatus tick={queueTick} />
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            Clearing removes catalog entries (and syncs the deletions) — stock parts, bills and mappings are untouched.
+            Link-fetch limits: at least 3s between fetches, 30s per site.
+          </Text>
+        </Section>
+
         {/* Danger zone */}
         <Section title="DANGER ZONE">
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
@@ -527,6 +578,59 @@ function LookupCacheStatus({ tick }: { tick: number }) {
         setText(`Queued (offline): ${q.length} (${qText}) · Remembered code→part mappings: ${mapCount}. Cached entries appear as “CACHED · date” in the lookup sheet.`); void getCachedCandidates;
       } catch {
         setText('Lookup cache unavailable on this device.');
+      }
+    })();
+  }, [tick]);
+  return (
+    <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+      {text}
+    </Text>
+  );
+}
+
+function CatalogStatus({ tick }: { tick: number }) {
+  const [text, setText] = useState('Loading catalog…');
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [count, lastSync, enabled] = await Promise.all([
+          countCatalog().catch(() => 0),
+          getSetting('catalog_last_sync_at', ''),
+          getSetting('catalog_sync_enabled', '1'),
+        ]);
+        const last = lastSync ? dateTimeFmt(+lastSync) : 'never';
+        setText(`Catalog entries on this device: ${count} · Catalog sync ${enabled === '0' ? 'OFF' : 'ON'} · Last catalog sync: ${last}`);
+      } catch {
+        setText('Catalog status unavailable on this device.');
+      }
+    })();
+  }, [tick]);
+  return (
+    <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+      {text}
+    </Text>
+  );
+}
+
+function LinkRateStatus({ tick }: { tick: number }) {
+  const [text, setText] = useState('Link-fetch rate limit: —');
+  useEffect(() => {
+    void (async () => {
+      try {
+        const raw = await getSetting('link_fetch_state_v1', '{}');
+        const parsed = JSON.parse(raw || '{}');
+        const lastGlobal = +parsed.lastGlobalAt || 0;
+        const domains = parsed.domains && typeof parsed.domains === 'object' ? Object.keys(parsed.domains) : [];
+        const now = Date.now();
+        const globalReadyIn = lastGlobal ? Math.max(0, lastGlobal + 3000 - now) : 0;
+        const cooling = domains.filter((d) => (+parsed.domains[d] || 0) + 30000 > now);
+        setText(
+          `Link fetches: last ${lastGlobal ? dateTimeFmt(lastGlobal) : 'never'}` +
+          (globalReadyIn > 0 ? ` · next allowed in ${Math.ceil(globalReadyIn / 1000)}s` : ' · ready') +
+          (cooling.length ? ` · cooling down: ${cooling.join(', ')}` : ''),
+        );
+      } catch {
+        setText('Link-fetch rate limit: unknown on this device.');
       }
     })();
   }, [tick]);

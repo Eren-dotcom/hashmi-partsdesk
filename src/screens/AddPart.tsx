@@ -20,6 +20,7 @@ import {
 import { parseMoney, parseQty, inr } from '../format';
 import { fetchImageToFile, parseScannedCode, persistPhoto, pickPhoto, searchInternet, type InternetSuggestion } from '../services';
 import { recordCodeMapping, type LookupDraft } from '../lookup';
+import { upsertCatalogEntry } from '../db';
 import type { Item, LocationNode, Supplier } from '../types';
 
 interface FormState {
@@ -261,6 +262,13 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         for (const c of [params.lookupCode as string | undefined, f.sku, f.oem]) {
           if (c && c.trim()) void recordCodeMapping(c, params.itemId).catch(() => undefined);
         }
+        if (params.lookupDraft) {
+          void upsertCatalogEntry({
+            code: f.sku, oem: f.oem, sku: f.sku, name: f.name, brand: f.brand, category: f.category,
+            fitment: carFitment, imageLocal: f.photoUri, price: selling, source: 'lookup:edit',
+            sourceUrl: (params.lookupCode as string) || '', fetchedAt: Date.now(),
+          }, store.user?.name || 'Owner').catch(() => undefined);
+        }
         store.goBack();
       } else {
         const item = await addItem({
@@ -278,6 +286,13 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         store.toast(`Part saved ✓ ${item.name} · stock ${item.qty}`);
         for (const c of [params.lookupCode as string | undefined, f.sku, f.oem]) {
           if (c && c.trim()) void recordCodeMapping(c, item.id).catch(() => undefined);
+        }
+        if (params.lookupDraft) {
+          void upsertCatalogEntry({
+            code: f.sku, oem: f.oem, sku: f.sku, name: f.name, brand: f.brand, category: f.category,
+            fitment: carFitment, imageLocal: f.photoUri, price: selling, source: 'lookup:edit',
+            sourceUrl: (params.lookupCode as string) || '', fetchedAt: Date.now(),
+          }, store.user?.name || 'Owner').catch(() => undefined);
         }
         store.goBack();
         store.navigate('ItemDetail', { itemId: item.id });

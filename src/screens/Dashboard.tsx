@@ -227,6 +227,8 @@ export function DashboardScreen() {
           <QuickAction label="▲ Stock OUT" onPress={() => openScanStock('OUT')} bg={COLORS.white} />
           <QuickAction label="⚡ Fast Bill" onPress={() => store.resetTo('Billing', {})} bg={COLORS.purple} fg={COLORS.white} />
           <QuickAction label="▤ Bulk Scan" onPress={() => store.navigate('BulkScan', {})} bg={COLORS.white} />
+          <QuickAction label="🔗 Import link" onPress={() => store.navigate('LinkImport', {})} bg={COLORS.white} />
+          <QuickAction label="▦ Catalog" onPress={() => store.navigate('Catalog', {})} bg={COLORS.white} />
           <QuickAction label="₹ Udhaar" onPress={() => store.navigate('Khata', {})} bg={COLORS.white} />
         </View>
       </View>

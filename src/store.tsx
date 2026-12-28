@@ -28,7 +28,8 @@ export type RouteName =
   | 'ItemDetail' | 'AddPart' | 'Invoices' | 'InvoiceView'
   | 'LowStock' | 'Khata' | 'Suppliers' | 'SupplierOcr'
   | 'Returns' | 'Locations' | 'Transfer' | 'Labels'
-  | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup';
+  | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup'
+  | 'LinkImport' | 'Catalog' | 'BulkImport';
 
 export interface Route {
   name: RouteName;

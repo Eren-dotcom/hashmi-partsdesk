@@ -75,6 +75,12 @@ export async function readTextFile(uri: string): Promise<string> {
   return f.text();
 }
 
+export async function readFileBytes(uri: string): Promise<Uint8Array> {
+  const f = new File(uri);
+  const buf = await f.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
 export async function shareFile(uri: string, dialogTitle: string, mimeType?: string): Promise<boolean> {
   const available = await Sharing.isAvailableAsync().catch(() => false);
   if (!available) return false;

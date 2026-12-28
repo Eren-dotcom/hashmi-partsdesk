@@ -274,3 +274,74 @@ query id returns `error=5` for probed codes), so that parser is generic/defensiv
 only surfaces fields the service actually sends. DDG Instant Answer coverage for raw
 part codes is thin. OCR is cloud OCR.space, not on-device. Candidate photos download
 best-effort at save time.
+
+
+## Link import, part catalog & bulk import (Addendum 5)
+
+### Import from link (Inventory / Dashboard → “Import from link”)
+Paste any supplier product URL (Boodmo, Moglix, IndiaMART, Amazon.in/.com, any
+page). Hashmi fetches it **once, manually, with an honest `Hashmi/<version>`
+User-Agent**, checks the site's `robots.txt` for the path first (disallowed →
+fetch stops with a plain explanation), and reads **only public metadata**:
+JSON-LD Product schema (name/brand/SKU/MPN/GTIN/image/offers price+currency),
+OpenGraph + Twitter cards, microdata, `<title>`, meta description, canonical.
+An OEM is extracted from the title only when the title labels it (shown as
+Low confidence). Everything lands in an editable Review form — price is
+explicitly chosen as **MRP (selling)** or **Cost (purchase)** — then
+**Add to Inventory** (part + stock-IN ledger movement, photo downloaded
+best-effort) or **Save to catalog only**.
+
+Rules enforced in code (`src/linkfetch.ts`): robots.txt respected; no login
+bypass, no captcha solving, no cookies/sessions, no anti-bot evasion, no
+background crawling. HTTP 403/429, captcha pages, sign-in walls and JS-only
+shells produce an honest named failure + “Open in browser” + manual entry
+prefilled with the source URL. Rate limits are persisted and visible:
+**≥3s between fetches, ≥30s per domain** (or the site's robots Crawl-delay if
+higher), with a live countdown in the UI.
+
+### Part catalog (local SQLite `part_catalog` + Supabase)
+A knowledge cache separate from inventory: code/GTIN, OEM, SKU, name, brand,
+category, fitment, image URL (+ downloaded file), price+currency, description,
+source + source URL, fetched/updated timestamps, created_by. It works fully
+offline locally (`src/db.ts`), and syncs to Supabase `public.part_catalog`
+(run `supabase/catalog-migration.sql` once — see BACKEND-SETUP.md) with
+last-write-wins by `updated_at` and dedupe by normalized code/OEM/SKU
+(Settings → PART CATALOG shows count/last sync, a sync toggle, clear, and the
+link-fetch rate-limit status; unconfigured backend = clearly labelled
+local-only).
+
+Scan/search integration: the CodeLookup waterfall checks **local inventory →
+catalog → fetch cache → payload → APIs → web**; a catalog hit shows a
+`CATALOG · <source> · fetched <date>` candidate offline. Inventory search also
+lists catalog hits not yet in stock. The Catalog screen (Catalog nav buttons)
+searches by code/OEM/SKU/name/brand, shows fetched date/source, flags entries
+older than 90 days as STALE (never auto-refreshed), and offers Add-to-inventory
+(via the lookup review), manual refresh from the source URL (rate-limited,
+URL sources only), and delete.
+
+**Candidate → catalog:** applying or saving any internet candidate (APIs, web,
+link import, OCR-confirmed) writes its full details + image URL/download into
+the catalog with source + fetched_at, so the next scan on either phone hits
+offline. Empty/negative fetch results are **not** cached (nothing honest to
+store; the offline queue retries them instead).
+
+### Bulk import (CSV / Excel / PDF supplier lists)
+Inventory → “Bulk import”. Parsers (`src/bulkparse.ts`): CSV with
+quote-aware cells, delimiter sniffing (comma/semicolon/tab/pipe) and header
+detection; `.xlsx` via a built-in reader (ZIP + sheet XML — SheetJS's npm
+build is the old vulnerable line and its CDN was unreachable when this was
+written, so no extra dependency was added beyond `pako`, which also inflates
+PDF streams); PDF via best-effort embedded-text line extraction (text PDFs
+only — scanned/image PDFs honestly error). Legacy `.xls` is rejected with
+instructions to save as .xlsx/CSV.
+
+Column mapping auto-guesses from headers (code/OEM/SKU/name/brand/category/
+fitment/price/MRP/qty/image URL) and every field can be remapped by tap.
+The preview shows the first 50 rows with per-row verdicts and counts
+(new / duplicate-in-catalog / duplicate-in-inventory / duplicate-in-file /
+invalid with reason: missing name/code, bad price), tap-to-include/exclude,
+targets **Catalog only** or **Catalog + Inventory** (stock-IN from the qty
+column), and a duplicate mode (skip vs update catalog fields). Import shows
+progress and a summary with per-row failures. **Re-importing the same file is
+resumable-safe:** rows already in stock are duplicates and never receive a
+second stock-IN. Cap: 5,000 rows per import (clearly messaged).

@@ -9,6 +9,9 @@
 import {
   applyRemoteRow,
   bumpOutbox,
+  dedupeCatalogLocal,
+  getSetting,
+  setSetting,
   deleteOutbox,
   enqueueAllForPush,
   getLastPullMap,
@@ -40,7 +43,7 @@ export interface SyncReport {
 }
 
 const PULL_ORDER = [
-  'suppliers', 'customers', 'items', 'stock_ledger',
+  'suppliers', 'customers', 'items', 'part_catalog', 'stock_ledger',
   'purchase_orders', 'po_lines', 'supplier_invoices',
   'invoices', 'invoice_lines', 'khata_entries',
   'returns', 'locations', 'stock_transfers', 'daily_closings', 'supplier_payments', 'settings',
@@ -57,8 +60,10 @@ async function pushOutbox(userId: string): Promise<{ pushed: number; error?: str
   const client = await getSupabaseClient();
   if (!client) return { pushed: 0, error: 'Backend not connected' };
   const entries = await listOutbox(1000);
+  const catalogEnabled = (await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0';
   let pushed = 0;
   for (const e of entries) {
+    if (e.tableName === 'part_catalog' && !catalogEnabled) continue; // toggle off: leave pending
     if (!(client as any).from(e.tableName)) continue;
     let payload: Record<string, any> = {};
     try { payload = JSON.parse(e.payload || '{}'); } catch { payload = {}; }
@@ -99,8 +104,10 @@ async function pullAll(userId: string): Promise<{ pulled: number; error?: string
   const client = await getSupabaseClient();
   if (!client) return { pulled: 0, error: 'Backend not connected' };
   const lastPull = await getLastPullMap();
+  const catalogEnabled = (await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0';
   let pulled = 0;
   for (const table of PULL_ORDER) {
+    if (table === 'part_catalog' && !catalogEnabled) continue;
     const tsCol = CREATED_AT_TABLES.has(table) ? 'created_at' : 'updated_at';
     const since = lastPull[table] || 0;
     let query = client.from(table).select('*').order(tsCol, { ascending: true }).limit(1000);
@@ -119,6 +126,9 @@ async function pullAll(userId: string): Promise<{ pulled: number; error?: string
     lastPull[table] = maxTs;
   }
   await setLastPullMap(lastPull);
+  // Catalog rows created independently on both phones converge by normalized
+  // code/OEM/SKU here (newest wins, blanks filled) — see dedupeCatalogLocal.
+  if (catalogEnabled) await dedupeCatalogLocal().catch(() => 0);
   // Quantities are always re-derived from the ledger after a pull.
   await recomputeAllQty();
   return { pulled };
@@ -178,6 +188,9 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
     const pull2 = await pullAll(user.id).catch(() => ({ pulled: 0 }));
     const now = Date.now();
     await setLastSyncAt(now);
+    if ((await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0') {
+      await setSetting('catalog_last_sync_at', String(now)).catch(() => undefined);
+    }
     const pending = await pendingOutboxCount();
     return {
       state: 'synced',

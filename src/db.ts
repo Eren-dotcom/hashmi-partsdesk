@@ -235,6 +235,18 @@ export async function initDB(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_invoices_created ON invoices(created_at);
     CREATE INDEX IF NOT EXISTS idx_khata_customer ON khata_entries(customer_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at);
+    CREATE TABLE IF NOT EXISTS part_catalog (
+      id TEXT PRIMARY KEY, code TEXT DEFAULT '', oem TEXT DEFAULT '', sku TEXT DEFAULT '',
+      norm_code TEXT DEFAULT '', norm_oem TEXT DEFAULT '', norm_sku TEXT DEFAULT '',
+      name TEXT DEFAULT '', brand TEXT DEFAULT '', category TEXT DEFAULT '', fitment TEXT DEFAULT '',
+      image_url TEXT DEFAULT '', image_local TEXT DEFAULT '', price REAL DEFAULT 0,
+      currency TEXT DEFAULT '', description TEXT DEFAULT '', source TEXT DEFAULT '',
+      source_url TEXT DEFAULT '', fetched_at INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0,
+      shop_id TEXT, created_at INTEGER, created_by TEXT, deleted_at INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS idx_catalog_norm_code ON part_catalog(norm_code);
+    CREATE INDEX IF NOT EXISTS idx_catalog_norm_oem ON part_catalog(norm_oem);
+    CREATE INDEX IF NOT EXISTS idx_catalog_norm_sku ON part_catalog(norm_sku);
+    CREATE INDEX IF NOT EXISTS idx_catalog_updated ON part_catalog(updated_at);
   `);
   // Additive migrations for installs created by earlier builds.
   const itemCols = await all<Row>("PRAGMA table_info(items)");
@@ -286,6 +298,9 @@ async function ensureDefaults(): Promise<void> {
     default_warehouse: 'Main Shop',
     sync_last_pull: '{}',
     last_sync_at: '',
+    catalog_sync_enabled: '1',
+    catalog_last_sync_at: '',
+    link_fetch_state_v1: '{}',
   };
   for (const [k, v] of Object.entries(defaults)) {
     await run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', [k, v]);
@@ -1823,6 +1838,7 @@ export const BACKUP_TABLES: Record<string, string[]> = {
   locations: ['id', 'type', 'name', 'path', 'shop_id', 'created_at'],
   stock_transfers: ['id', 'item_id', 'item_name', 'qty', 'from_path', 'to_path', 'note', 'shop_id', 'created_at'],
   daily_closings: ['id', 'closing_date', 'sales_total', 'collected', 'invoices_count', 'returns_total', 'pending_udhaar', 'created_by', 'created_at'],
+  part_catalog: ['id', 'code', 'oem', 'sku', 'norm_code', 'norm_oem', 'norm_sku', 'name', 'brand', 'category', 'fitment', 'image_url', 'image_local', 'price', 'currency', 'description', 'source', 'source_url', 'fetched_at', 'updated_at', 'shop_id', 'created_at', 'created_by', 'deleted_at'],
 };
 
 export async function exportAllData(): Promise<Record<string, any>> {
@@ -1975,6 +1991,298 @@ export async function clearBusinessData(): Promise<void> {
         [uid(), n.type, n.name, n.path, LOCAL_SHOP_ID, Date.now()]);
     }
   });
+}
+
+// ── Part catalog (Addendum 5) ──────────────────────────────────────────────────
+// A shared knowledge cache SEPARATE from inventory: product facts fetched from
+// the internet/link imports/bulk lists, kept locally (works fully offline) and
+// synced to Supabase `part_catalog` when configured. Dedupe key = normalized
+// code/OEM/SKU (any field matching any field). Local inventory always wins
+// over catalog in lookups — catalog only ever suggests candidates.
+
+export interface CatalogEntry {
+  id: string; code: string; oem: string; sku: string; name: string; brand: string;
+  category: string; fitment: string; imageUrl: string; imageLocal: string;
+  price: number; currency: string; description: string;
+  source: string; sourceUrl: string; fetchedAt: number; updatedAt: number;
+  createdAt: number; createdBy: string;
+}
+
+export interface CatalogInput {
+  code?: string; oem?: string; sku?: string; name?: string; brand?: string;
+  category?: string; fitment?: string; imageUrl?: string; imageLocal?: string;
+  price?: number; currency?: string; description?: string;
+  source?: string; sourceUrl?: string; fetchedAt?: number;
+}
+
+export const CATALOG_COLUMNS = [
+  'id', 'code', 'oem', 'sku', 'norm_code', 'norm_oem', 'norm_sku', 'name', 'brand',
+  'category', 'fitment', 'image_url', 'image_local', 'price', 'currency', 'description',
+  'source', 'source_url', 'fetched_at', 'updated_at', 'shop_id', 'created_at', 'created_by', 'deleted_at',
+];
+
+/** Dedupe normalization: trim, uppercase, strip spaces + hyphens (same spirit as lookup). */
+export function normalizeCatalogKey(v: string | null | undefined): string {
+  return (v || '').trim().toUpperCase().replace(/[\s-]/g, '');
+}
+
+function catalogFromRow(r: Row): CatalogEntry {
+  return {
+    id: String(r.id || ''), code: r.code || '', oem: r.oem || '', sku: r.sku || '',
+    name: r.name || '', brand: r.brand || '', category: r.category || '', fitment: r.fitment || '',
+    imageUrl: r.image_url || '', imageLocal: r.image_local || '',
+    price: +r.price || 0, currency: r.currency || '', description: r.description || '',
+    source: r.source || '', sourceUrl: r.source_url || '',
+    fetchedAt: +r.fetched_at || 0, updatedAt: +r.updated_at || 0,
+    createdAt: +r.created_at || 0, createdBy: r.created_by || '',
+  };
+}
+
+function catalogParse(row: Row): CatalogEntry { return catalogFromRow(row); }
+
+async function findCatalogMatchInTx(norms: string[]): Promise<Row | null> {
+  const wanted = norms.filter(Boolean);
+  if (!wanted.length) return null;
+  const marks = wanted.map(() => '?').join(',');
+  const rows = await all<Row>(
+    `SELECT * FROM part_catalog WHERE deleted_at=0 AND (norm_code IN (${marks}) OR norm_oem IN (${marks}) OR norm_sku IN (${marks})) ORDER BY updated_at DESC`,
+    [...wanted, ...wanted, ...wanted],
+  );
+  return rows[0] || null;
+}
+
+function mergeCatalogRow(old: Row, inp: CatalogInput, norms: { code: string; oem: string; sku: string }, now: number): Row {
+  const pick = (next: string | undefined, prev: any) => (next && next.trim() ? next.trim() : prev || '');
+  return {
+    code: pick(inp.code, old.code), oem: pick(inp.oem, old.oem), sku: pick(inp.sku, old.sku),
+    norm_code: norms.code || old.norm_code || '', norm_oem: norms.oem || old.norm_oem || '', norm_sku: norms.sku || old.norm_sku || '',
+    name: pick(inp.name, old.name), brand: pick(inp.brand, old.brand),
+    category: pick(inp.category, old.category), fitment: pick(inp.fitment, old.fitment),
+    image_url: pick(inp.imageUrl, old.image_url), image_local: pick(inp.imageLocal, old.image_local),
+    price: inp.price && inp.price > 0 ? inp.price : (+old.price || 0),
+    currency: pick(inp.currency, old.currency), description: pick(inp.description, old.description),
+    source: pick(inp.source, old.source), source_url: pick(inp.sourceUrl, old.source_url),
+    fetched_at: inp.fetchedAt || now,
+  };
+}
+
+/** Insert or update a catalog entry, deduped by normalized code/OEM/SKU.
+ *  Non-empty new fields win; blanks never erase known facts. Enqueues sync. */
+export async function upsertCatalogEntry(input: CatalogInput, user: string): Promise<{ entry: CatalogEntry; created: boolean }> {
+  const now = Date.now();
+  const norms = {
+    code: normalizeCatalogKey(input.code), oem: normalizeCatalogKey(input.oem), sku: normalizeCatalogKey(input.sku),
+  };
+  let result: { entry: CatalogEntry; created: boolean } | null = null;
+  await withTx(async () => {
+    const existing = await findCatalogMatchInTx([norms.code, norms.oem, norms.sku]);
+    if (existing) {
+      const merged = mergeCatalogRow(existing, input, norms, now);
+      await run(
+        `UPDATE part_catalog SET code=?,oem=?,sku=?,norm_code=?,norm_oem=?,norm_sku=?,name=?,brand=?,category=?,fitment=?,
+         image_url=?,image_local=?,price=?,currency=?,description=?,source=?,source_url=?,fetched_at=?,updated_at=?
+         WHERE id=?`,
+        [merged.code, merged.oem, merged.sku, merged.norm_code, merged.norm_oem, merged.norm_sku, merged.name,
+         merged.brand, merged.category, merged.fitment, merged.image_url, merged.image_local, merged.price,
+         merged.currency, merged.description, merged.source, merged.source_url, merged.fetched_at, now, existing.id],
+      );
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [existing.id]);
+      if (row) await enqueueInTx('part_catalog', String(existing.id), 'upsert', row);
+      result = { entry: catalogParse(row || existing), created: false };
+    } else {
+      const merged = mergeCatalogRow({}, input, norms, now);
+      const id = uid();
+      await run(
+        `INSERT INTO part_catalog(id,code,oem,sku,norm_code,norm_oem,norm_sku,name,brand,category,fitment,
+         image_url,image_local,price,currency,description,source,source_url,fetched_at,updated_at,shop_id,created_at,created_by,deleted_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, merged.code, merged.oem, merged.sku, merged.norm_code, merged.norm_oem, merged.norm_sku, merged.name,
+         merged.brand, merged.category, merged.fitment, merged.image_url, merged.image_local, merged.price,
+         merged.currency, merged.description, merged.source, merged.source_url, merged.fetched_at, now,
+         LOCAL_SHOP_ID, now, user, 0],
+      );
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [id]);
+      if (row) await enqueueInTx('part_catalog', id, 'upsert', row);
+      result = { entry: catalogParse(row || ({ id, ...merged } as Row)), created: true };
+    }
+  });
+  if (!result) throw new Error('Catalog save failed');
+  return result;
+}
+
+export async function getCatalogEntry(id: string): Promise<CatalogEntry | null> {
+  const r = await first<Row>('SELECT * FROM part_catalog WHERE id=? AND deleted_at=0', [id]);
+  return r ? catalogParse(r) : null;
+}
+
+/** Find catalog entries matching ANY of the given raw codes (normalized, any field). */
+export async function findCatalogByAnyCode(keys: string[]): Promise<CatalogEntry[]> {
+  const norms = [...new Set(keys.map((k) => normalizeCatalogKey(k)).filter(Boolean))];
+  if (!norms.length) return [];
+  const marks = norms.map(() => '?').join(',');
+  const rows = await all<Row>(
+    `SELECT * FROM part_catalog WHERE deleted_at=0 AND (norm_code IN (${marks}) OR norm_oem IN (${marks}) OR norm_sku IN (${marks})) ORDER BY updated_at DESC LIMIT 10`,
+    [...norms, ...norms, ...norms],
+  );
+  return rows.map(catalogParse);
+}
+
+export async function searchCatalog(query: string, limit = 30): Promise<CatalogEntry[]> {
+  const q = (query || '').trim();
+  if (!q) return listCatalog(limit, 0);
+  const nq = normalizeCatalogKey(q);
+  const like = `%${q.toLowerCase()}%`;
+  const rows = await all<Row>(
+    `SELECT * FROM part_catalog WHERE deleted_at=0 AND (
+       norm_code=? OR norm_oem=? OR norm_sku=?
+       OR lower(name) LIKE ? OR lower(brand) LIKE ? OR lower(oem) LIKE ? OR lower(sku) LIKE ? OR lower(code) LIKE ?
+     ) ORDER BY updated_at DESC LIMIT ?`,
+    [nq, nq, nq, like, like, like, like, like, limit],
+  );
+  return rows.map(catalogParse);
+}
+
+export async function listCatalog(limit = 100, offset = 0): Promise<CatalogEntry[]> {
+  const rows = await all<Row>(
+    'SELECT * FROM part_catalog WHERE deleted_at=0 ORDER BY updated_at DESC LIMIT ? OFFSET ?', [limit, offset],
+  );
+  return rows.map(catalogParse);
+}
+
+export async function countCatalog(): Promise<number> {
+  const r = await first<{ c: number }>('SELECT COUNT(*) AS c FROM part_catalog WHERE deleted_at=0');
+  return r ? +r.c || 0 : 0;
+}
+
+export async function deleteCatalogEntry(id: string): Promise<void> {
+  await withTx(async () => {
+    await run('DELETE FROM part_catalog WHERE id=?', [id]);
+    await enqueueInTx('part_catalog', id, 'delete', { id });
+  });
+}
+
+/** Wipe the local catalog (and queue remote deletes so both phones converge). */
+export async function clearCatalog(): Promise<number> {
+  let n = 0;
+  await withTx(async () => {
+    const rows = await all<Row>('SELECT id FROM part_catalog');
+    n = rows.length;
+    for (const r of rows) await enqueueInTx('part_catalog', String(r.id), 'delete', { id: String(r.id) });
+    await run('DELETE FROM part_catalog');
+  });
+  return n;
+}
+
+/** All normalized catalog keys (for bulk-import dedupe checks). */
+export async function catalogKeySet(): Promise<Set<string>> {
+  const rows = await all<Row>('SELECT norm_code, norm_oem, norm_sku FROM part_catalog WHERE deleted_at=0');
+  const set = new Set<string>();
+  for (const r of rows) {
+    if (r.norm_code) set.add(String(r.norm_code));
+    if (r.norm_oem) set.add(String(r.norm_oem));
+    if (r.norm_sku) set.add(String(r.norm_sku));
+  }
+  return set;
+}
+
+/** All normalized inventory keys (sku/oem/barcode) for bulk dedupe vs stock. */
+export async function listInventoryKeys(): Promise<Set<string>> {
+  const rows = await all<Row>('SELECT sku, oem, barcode FROM items WHERE deleted_at=0');
+  const set = new Set<string>();
+  for (const r of rows) {
+    for (const f of [r.sku, r.oem, r.barcode]) {
+      const n = normalizeCatalogKey(f ? String(f) : '');
+      if (n) set.add(n);
+    }
+  }
+  return set;
+}
+
+/** Merge catalog rows that share a normalized key but arrived with different
+ *  ids (e.g. created independently on two phones before sync). Keeps the
+ *  newest row, fills its blanks from the others, deletes the rest locally
+ *  and queues the deletes upstream. Returns rows merged away. */
+export async function dedupeCatalogLocal(): Promise<number> {
+  const rows = await all<Row>('SELECT * FROM part_catalog WHERE deleted_at=0 ORDER BY updated_at DESC');
+  if (rows.length < 2) return 0;
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.get(root) && parent.get(root) !== root) root = parent.get(root) as string;
+    return root;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a); const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  rows.forEach((r) => parent.set(String(r.id), String(r.id)));
+  const keyOwner = new Map<string, string>();
+  for (const r of rows) {
+    for (const f of ['norm_code', 'norm_oem', 'norm_sku']) {
+      const k = r[f] ? String(r[f]) : '';
+      if (!k) continue;
+      const owner = keyOwner.get(k);
+      if (owner) union(String(r.id), owner); else keyOwner.set(k, String(r.id));
+    }
+  }
+  const groups = new Map<string, Row[]>();
+  for (const r of rows) {
+    const root = find(String(r.id));
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root)?.push(r);
+  }
+  let merged = 0;
+  await withTx(async () => {
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const survivor = group[0]; // newest first (ORDER BY updated_at DESC)
+      const mergedInput: CatalogInput = {
+        code: survivor.code || undefined, oem: survivor.oem || undefined, sku: survivor.sku || undefined,
+        name: survivor.name || undefined, brand: survivor.brand || undefined,
+        category: survivor.category || undefined, fitment: survivor.fitment || undefined,
+        imageUrl: survivor.image_url || undefined, imageLocal: survivor.image_local || undefined,
+        price: +survivor.price || 0, currency: survivor.currency || undefined,
+        description: survivor.description || undefined, source: survivor.source || undefined,
+        sourceUrl: survivor.source_url || undefined, fetchedAt: +survivor.fetched_at || undefined,
+      };
+      for (const other of group.slice(1)) {
+        const fill = (next: any, cur: any) => (cur && String(cur).trim() ? cur : next);
+        mergedInput.code = fill(other.code, mergedInput.code);
+        mergedInput.oem = fill(other.oem, mergedInput.oem);
+        mergedInput.sku = fill(other.sku, mergedInput.sku);
+        mergedInput.name = fill(other.name, mergedInput.name);
+        mergedInput.brand = fill(other.brand, mergedInput.brand);
+        mergedInput.category = fill(other.category, mergedInput.category);
+        mergedInput.fitment = fill(other.fitment, mergedInput.fitment);
+        mergedInput.imageUrl = fill(other.image_url, mergedInput.imageUrl);
+        mergedInput.imageLocal = fill(other.image_local, mergedInput.imageLocal);
+        mergedInput.description = fill(other.description, mergedInput.description);
+        if (!mergedInput.price && +other.price > 0) mergedInput.price = +other.price;
+        await run('DELETE FROM part_catalog WHERE id=?', [other.id]);
+        await enqueueInTx('part_catalog', String(other.id), 'delete', { id: String(other.id) });
+        merged++;
+      }
+      // rewrite survivor with merged fields (norms recomputed by upsert path logic)
+      const norms = {
+        code: normalizeCatalogKey(mergedInput.code) || String(survivor.norm_code || ''),
+        oem: normalizeCatalogKey(mergedInput.oem) || String(survivor.norm_oem || ''),
+        sku: normalizeCatalogKey(mergedInput.sku) || String(survivor.norm_sku || ''),
+      };
+      const now = Date.now();
+      await run(
+        `UPDATE part_catalog SET code=?,oem=?,sku=?,norm_code=?,norm_oem=?,norm_sku=?,name=?,brand=?,category=?,fitment=?,
+         image_url=?,image_local=?,price=?,currency=?,description=?,source=?,source_url=?,fetched_at=?,updated_at=? WHERE id=?`,
+        [mergedInput.code || '', mergedInput.oem || '', mergedInput.sku || '', norms.code, norms.oem, norms.sku,
+         mergedInput.name || '', mergedInput.brand || '', mergedInput.category || '', mergedInput.fitment || '',
+         mergedInput.imageUrl || '', mergedInput.imageLocal || '', mergedInput.price || 0, mergedInput.currency || '',
+         mergedInput.description || '', mergedInput.source || '', mergedInput.sourceUrl || '',
+         mergedInput.fetchedAt || now, now, survivor.id],
+      );
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [survivor.id]);
+      if (row) await enqueueInTx('part_catalog', String(survivor.id), 'upsert', row);
+    }
+  });
+  return merged;
 }
 
 // ── Remote-apply helpers for sync.ts ───────────────────────────────────────────

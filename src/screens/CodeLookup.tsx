@@ -7,12 +7,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { addItem } from '../db';
+import { addItem, upsertCatalogEntry } from '../db';
 import { fetchImageToFile } from '../services';
 import { CategoryBadge } from '../art';
 import {
   buildManualDraft, dequeueLookupCode, ocrLabelPhoto, processLookupQueue, recordCodeMapping,
-  runWaterfall, searchLinks,
+  runWaterfall, saveCandidateToCatalog, searchLinks,
   type LookupCandidate, type LookupOutcome, type LookupStepResult, type StepKey,
 } from '../lookup';
 import { dateFmt, inr, parseMoney, parseQty } from '../format';
@@ -20,13 +20,14 @@ import type { Item } from '../types';
 
 const STEP_LABELS: Record<StepKey, string> = {
   local: 'Your inventory',
+  catalog: 'Part catalog (saved knowledge)',
   cache: 'Saved cache',
   payload: 'Code payload (QR / GS1)',
   upcitemdb: 'UPCitemdb',
   opengtin: 'OpenGTIN',
   web: 'Web search (DuckDuckGo)',
 };
-const STEP_ORDER: StepKey[] = ['local', 'cache', 'payload', 'upcitemdb', 'opengtin', 'web'];
+const STEP_ORDER: StepKey[] = ['local', 'catalog', 'cache', 'payload', 'upcitemdb', 'opengtin', 'web'];
 const pendingSteps = (): LookupStepResult[] => STEP_ORDER.map((step) => ({ step, status: 'pending' }));
 
 interface ReviewState {
@@ -143,13 +144,24 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     };
     setReview(next);
     if (p?.qty) setQtyStr(String(p.qty));
+    let downloadedLocal = '';
     if (c.imageUrl) {
       const local = await fetchImageToFile(c.imageUrl).catch(() => null);
+      if (local) downloadedLocal = local;
       if (local && !cancelledRef.current) {
         setReview((prev) => (prev ? { ...prev, localImageUri: local } : prev));
       }
     }
-  }, [code]);
+    // Addendum 5 §4: an explicit Apply saves the candidate into the catalog
+    // so the next scan/search of this code/OEM hits offline (source kept).
+    if (c.source !== 'Catalog') {
+      await saveCandidateToCatalog(c, {
+        fallbackCode: code,
+        user: store.user?.name || 'Owner',
+        imageLocal: downloadedLocal,
+      }).catch(() => undefined);
+    }
+  }, [code, store]);
 
   const editCandidate = useCallback((c: LookupCandidate) => {
     cancelledRef.current = true;
@@ -218,6 +230,15 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       if (review.sku.trim()) await recordCodeMapping(review.sku.trim(), item.id).catch(() => undefined);
       if (review.barcode.trim()) await recordCodeMapping(review.barcode.trim(), item.id).catch(() => undefined);
       await dequeueLookupCode(code).catch(() => undefined);
+      // Keep the catalog in sync with what the user just confirmed/edited.
+      await upsertCatalogEntry({
+        code: review.barcode.trim() || code,
+        oem: review.oem.trim(), sku: review.sku.trim() || code,
+        name: item.name, brand: review.brand.trim(), category: review.category.trim(),
+        fitment: review.fitment.trim(), imageUrl: review.imageUrl || '', imageLocal: photoUri,
+        price: parseMoney(review.price), source: `lookup:${review.sourceLabel.split('·')[0].trim()}`,
+        sourceUrl: code, fetchedAt: Date.now(),
+      }, store.user?.name || 'Owner').catch(() => undefined);
       store.bump();
       cancelledRef.current = true;
       store.toast(`Added ${item.name} · Stock IN ×${qty} recorded`);

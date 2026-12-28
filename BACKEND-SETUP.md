@@ -95,4 +95,24 @@ Settings values first, then env, then the `TODO-FILL-…` placeholders shipped i
 
 | Synced | Stays on device only |
 |---|---|
-| items, stock_ledger, invoices + lines, customers, khata_entries, suppliers, purchase_orders + lines, supplier_invoices, returns, locations, stock_transfers, daily_closings | shop settings, PINs/hashes, cart, sync watermarks, OCR key, photo files (uploaded copies live in Storage; originals stay local) |
+| items, stock_ledger, invoices + lines, customers, khata_entries, suppliers, purchase_orders + lines, supplier_invoices, returns, locations, stock_transfers, daily_closings, part_catalog (Addendum 5) | shop settings, PINs/hashes, cart, sync watermarks, OCR key, photo files (uploaded copies live in Storage; originals stay local) |
+
+
+## Addendum 5 — part catalog sync (one-time setup)
+
+The app now has a shared **part catalog** (`public.part_catalog`): product facts
+fetched from links/lookups/bulk lists, kept on each phone and synced like other
+tables (push via outbox, pull by `updated_at` watermark, last-write-wins,
+deduped by normalized code/OEM/SKU).
+
+**Existing installs:** run `supabase/catalog-migration.sql` once in
+Supabase → SQL Editor (idempotent — creates the table, indexes on
+`norm_code`/`norm_oem`/`norm_sku`, and the same per-shop RLS policies as the
+other tables). **Fresh installs:** the updated `supabase/schema.sql` already
+includes the table and its policies.
+
+Nothing else changes: no new Auth setup, no storage buckets. Catalog images are
+URLs (plus an optional on-device downloaded copy) — they are NOT uploaded to
+Storage. If Supabase is not configured, the catalog is simply local-only; the
+Settings → PART CATALOG section shows the status, and the sync can be paused
+per-device with its toggle.

@@ -1,0 +1,5 @@
+Part Code;OEM Number;Item Name;Brand;Selling Price;Stock Qty
+8901234567890;55810-63J00;"Brake Pad Set, Front";StopWell;1299;25
+SC-7788;31250-63J21;Clutch Kit;ValueAuto;"4,499";10
+;99999-0000;;NoNameBrand;100;5
+8901234567890;55810-63J00;"Brake Pad Set, Front (duplicate row)";StopWell;1299;1

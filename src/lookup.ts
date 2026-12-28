@@ -5,7 +5,7 @@
 // are cached per normalized code; offline network steps are queued in the
 // settings KV and retried on reconnect (store NetInfo hook) or manually.
 
-import { getItem, getItemByCode, getSetting, getShopSettings, searchItemsSimple, setSetting } from './db';
+import { findCatalogByAnyCode, getItem, getItemByCode, getSetting, getShopSettings, searchItemsSimple, setSetting, upsertCatalogEntry, type CatalogEntry } from './db';
 import { isOnline, ocrImageFile, pickPhoto } from './services';
 import { DEFAULT_BRANDS } from './constants';
 import type { Item } from './types';
@@ -32,7 +32,7 @@ export interface LookupCandidate {
   confidenceReason: string;
 }
 
-export type StepKey = 'local' | 'cache' | 'payload' | 'upcitemdb' | 'opengtin' | 'web';
+export type StepKey = 'local' | 'catalog' | 'cache' | 'payload' | 'upcitemdb' | 'opengtin' | 'web';
 export type StepStatus = 'pending' | 'running' | 'found' | 'notfound' | 'error' | 'offline' | 'skipped';
 export interface LookupStepResult { step: StepKey; status: StepStatus; detail?: string }
 
@@ -635,6 +635,55 @@ export async function ocrLabelPhoto(source: 'camera' | 'gallery', code: string):
   return { candidate, rawText: res.rawText || '' };
 }
 
+/** Convert a stored catalog entry into a waterfall candidate. */
+export function catalogToCandidate(e: CatalogEntry): LookupCandidate {
+  const fetched = e.fetchedAt ? new Date(e.fetchedAt).toLocaleDateString('en-IN') : 'date unknown';
+  return {
+    id: `catalog-${e.id}`,
+    source: 'Catalog',
+    sourceDetail: e.source || undefined,
+    name: e.name || undefined,
+    brand: e.brand || undefined,
+    category: e.category || undefined,
+    fitment: e.fitment || undefined,
+    oem: e.oem || undefined,
+    sku: e.sku || undefined,
+    gtin: e.code || undefined,
+    price: e.price > 0 ? e.price : undefined,
+    imageUrl: e.imageUrl || undefined,
+    confidence: 'High',
+    confidenceReason: `From your part catalog (${e.source || 'saved'} · fetched ${fetched}) — can be refreshed from the Catalog screen`,
+  };
+}
+
+/**
+ * Save a waterfall/link/OCR candidate into the catalog cache (Addendum 5 §4).
+ * Called when the user explicitly Applies or saves a candidate — never for
+ * background fetches. Negative (empty) results are NOT cached: there is
+ * nothing honest to store, and the offline queue already retries them.
+ */
+export async function saveCandidateToCatalog(
+  c: LookupCandidate,
+  opts?: { fallbackCode?: string; user?: string; imageLocal?: string },
+): Promise<void> {
+  if (!c.name && !c.sku && !c.oem && !c.gtin) return;
+  await upsertCatalogEntry({
+    code: c.gtin || c.sku || opts?.fallbackCode || '',
+    oem: c.oem || '',
+    sku: c.sku || '',
+    name: c.name || '',
+    brand: c.brand || '',
+    category: c.category || '',
+    fitment: c.fitment || '',
+    imageUrl: c.imageUrl || '',
+    imageLocal: opts?.imageLocal || '',
+    price: c.price || 0,
+    source: `lookup:${c.source}`,
+    sourceUrl: c.sourceDetail || '',
+    fetchedAt: Date.now(),
+  }, opts?.user || 'Owner');
+}
+
 // ── The waterfall ─────────────────────────────────────────────────────────────
 export interface WaterfallCallbacks {
   onStep?: (step: LookupStepResult) => void;
@@ -667,12 +716,42 @@ export async function runWaterfall(
   }
   emit({ step: 'local', status: 'notfound', detail: 'Not in your inventory yet' });
 
-  // CACHE (checked before any network step; local match above always wins)
+  // 1b · CATALOG (shared knowledge cache — offline; local inventory above wins)
+  emit({ step: 'catalog', status: 'running' });
+  const catHits = await findCatalogByAnyCode([code, parsed.gtin || '', parsed.oem || '', parsed.sku || '']).catch(() => [] as CatalogEntry[]);
+  if (cancelled()) return { ...base, steps: [...steps] };
+  if (catHits.length) {
+    const entry = catHits[0];
+    const catCandidate = catalogToCandidate(entry);
+    emit({ step: 'catalog', status: 'found', detail: `Catalog · ${entry.source || 'saved'}${entry.fetchedAt ? ` · fetched ${new Date(entry.fetchedAt).toLocaleDateString('en-IN')}` : ''}` });
+    const payloadCandidate = candidateFromParsed(code, parsed);
+    if (payloadCandidate) {
+      emit({ step: 'payload', status: 'found', detail: payloadCandidate.confidenceReason });
+    } else {
+      emit({ step: 'payload', status: 'notfound', detail: 'No details encoded in the code' });
+    }
+    emit({ step: 'cache', status: 'skipped', detail: 'Catalog matched first' });
+    emit({ step: 'upcitemdb', status: 'skipped', detail: 'Catalog already has this code' });
+    emit({ step: 'opengtin', status: 'skipped', detail: 'Catalog already has this code' });
+    emit({ step: 'web', status: 'skipped', detail: 'Catalog already has this code' });
+    const merged: LookupCandidate[] = [catCandidate];
+    if (payloadCandidate && (payloadCandidate.batch || payloadCandidate.expiry || payloadCandidate.serial || payloadCandidate.gtin)) {
+      merged.push(payloadCandidate);
+    }
+    return { ...base, steps: [...steps], candidates: merged };
+  }
+  emit({ step: 'catalog', status: 'notfound', detail: 'Not in catalog yet' });
+
+  // CACHE (checked before any network step; local/catalog matches above win)
   if (!opts.ignoreCache) {
     emit({ step: 'cache', status: 'running' });
     const cached = await getCachedCandidates(normalized).catch(() => null);
     if (cached && cached.candidates.length) {
       emit({ step: 'cache', status: 'found', detail: `Cached · ${new Date(cached.at).toLocaleDateString('en-IN')}` });
+      emit({ step: 'payload', status: 'skipped', detail: 'Served from cache' });
+      emit({ step: 'upcitemdb', status: 'skipped', detail: 'Served from cache' });
+      emit({ step: 'opengtin', status: 'skipped', detail: 'Served from cache' });
+      emit({ step: 'web', status: 'skipped', detail: 'Served from cache' });
       return { ...base, steps: [...steps], candidates: cached.candidates, fromCache: true, cachedAt: cached.at };
     }
     emit({ step: 'cache', status: 'notfound', detail: 'No cached result' });

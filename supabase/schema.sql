@@ -174,6 +174,26 @@ create table if not exists public.profiles (
   created_at   bigint
 );
 
+-- Part catalog (Addendum 5): shared knowledge cache, separate from items.
+-- See catalog-migration.sql for the standalone version for existing installs.
+create table if not exists public.part_catalog (
+  id          text primary key,
+  code        text default '', oem text default '', sku text default '',
+  norm_code   text default '', norm_oem text default '', norm_sku text default '',
+  name        text default '', brand text default '', category text default '',
+  fitment     text default '', image_url text default '', image_local text default '',
+  price       numeric default 0, currency text default '', description text default '',
+  source      text default '', source_url text default '',
+  fetched_at  bigint default 0, updated_at bigint default 0,
+  shop_id     uuid not null default auth.uid(),
+  created_at  bigint, created_by text default '', deleted_at int default 0
+);
+create index if not exists idx_part_catalog_norm_code   on public.part_catalog (norm_code);
+create index if not exists idx_part_catalog_norm_oem    on public.part_catalog (norm_oem);
+create index if not exists idx_part_catalog_norm_sku    on public.part_catalog (norm_sku);
+create index if not exists idx_part_catalog_updated_at  on public.part_catalog (updated_at);
+create index if not exists idx_part_catalog_shop_id     on public.part_catalog (shop_id);
+
 -- Indexes for the sync pull query (shop + updated_at watermark).
 do $$
 declare
@@ -182,7 +202,7 @@ declare
   tables constant text[] := array[
     'items','stock_ledger','customers','khata_entries','invoices','invoice_lines',
     'suppliers','purchase_orders','po_lines','supplier_invoices','supplier_payments','returns',
-    'locations','stock_transfers','daily_closings'
+    'locations','stock_transfers','daily_closings','part_catalog'
   ];
 begin
   foreach t in array tables loop
@@ -195,6 +215,7 @@ begin
   end loop;
 end $$;
 
+
 -- ── Row Level Security: a shop only ever touches its own rows ─────────────────
 do $$
 declare
@@ -202,7 +223,7 @@ declare
   tables constant text[] := array[
     'settings','items','stock_ledger','customers','khata_entries','invoices',
     'invoice_lines','suppliers','purchase_orders','po_lines','supplier_invoices','supplier_payments',
-    'returns','locations','stock_transfers','daily_closings'
+    'returns','locations','stock_transfers','daily_closings','part_catalog'
   ];
 begin
   foreach t in array tables loop
