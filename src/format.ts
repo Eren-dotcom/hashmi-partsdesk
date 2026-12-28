@@ -1,0 +1,286 @@
+// Money, dates, GST math, amount-in-words (English + Hindi), hashing helpers.
+// Pure functions — unit-testable, no native dependencies.
+
+export function uid(): string {
+  return (
+    Date.now().toString(36) +
+    Math.random().toString(36).slice(2, 10) +
+    Math.random().toString(36).slice(2, 6)
+  );
+}
+
+export function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+/** ₹ with Indian digit grouping (lakh/crore), always real data — 0 shows ₹0. */
+export function inr(n: number): string {
+  if (!isFinite(n)) return '₹0';
+  const neg = n < 0;
+  const v = Math.round(Math.abs(n));
+  const s = String(v);
+  let grouped = s;
+  if (s.length > 3) {
+    const last3 = s.slice(-3);
+    let rest = s.slice(0, -3);
+    const parts: string[] = [];
+    while (rest.length > 2) {
+      parts.unshift(rest.slice(-2));
+      rest = rest.slice(0, -2);
+    }
+    if (rest.length) parts.unshift(rest);
+    grouped = parts.join(',') + ',' + last3;
+  }
+  return `${neg ? '-₹' : '₹'}${grouped}`;
+}
+
+export function num(n: number): string {
+  if (!isFinite(n)) return '0';
+  const neg = n < 0;
+  const v = Math.round(Math.abs(n));
+  return `${neg ? '-' : ''}${v.toLocaleString('en-IN')}`;
+}
+
+export function parseMoney(v: string): number {
+  const cleaned = (v || '').replace(/[^0-9.\-]/g, '');
+  const n = parseFloat(cleaned);
+  return isFinite(n) ? n : 0;
+}
+
+export function parseQty(v: string): number {
+  const n = parseInt((v || '').replace(/[^0-9\-]/g, ''), 10);
+  return isFinite(n) ? n : 0;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function dateFmt(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+export function dateTimeFmt(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} · ${hh}:${mm}`;
+}
+
+export function timeFmt(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function toKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+}
+
+export function todayKey(): string {
+  return toKey(new Date());
+}
+
+export function dayStart(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export function rangeFor(preset: 'today' | 'yesterday' | 'last7' | 'month' | 'lastMonth' | 'year' | 'custom', fromKey?: string, toKeyStr?: string): { from: number; to: number } {
+  const now = new Date();
+  if (preset === 'yesterday') {
+    const s = new Date(now); s.setDate(s.getDate() - 1); s.setHours(0, 0, 0, 0);
+    const e = new Date(now); e.setDate(e.getDate() - 1); e.setHours(23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  if (preset === 'last7') {
+    const s = new Date(now); s.setDate(s.getDate() - 6); s.setHours(0, 0, 0, 0);
+    const e = new Date(now); e.setHours(23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  if (preset === 'lastMonth') {
+    const s = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const e = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  if (preset === 'today') {
+    const s = new Date(now); s.setHours(0, 0, 0, 0);
+    const e = new Date(now); e.setHours(23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  if (preset === 'month') {
+    const s = new Date(now.getFullYear(), now.getMonth(), 1);
+    const e = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  if (preset === 'year') {
+    const s = new Date(now.getFullYear(), 0, 1);
+    const e = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
+    return { from: s.getTime(), to: e.getTime() };
+  }
+  const f = fromKey ? new Date(fromKey + 'T00:00:00').getTime() : 0;
+  const t = toKeyStr ? new Date(toKeyStr + 'T23:59:59').getTime() : Date.now();
+  return { from: isFinite(f) ? f : 0, to: isFinite(t) ? t : Date.now() };
+}
+
+export function daysBetween(a: number, b: number): number {
+  return Math.round((dayStart(b) - dayStart(a)) / 86400000);
+}
+
+/** GST is charged ON TOP of the ex-GST selling price (matches the billing board). */
+export function gstSplit(taxable: number, gstRate: number, intraState: boolean): { cgst: number; sgst: number; igst: number; gst: number } {
+  const gst = round2((taxable * gstRate) / 100);
+  if (intraState) {
+    const half = round2(gst / 2);
+    return { cgst: half, sgst: round2(gst - half), igst: 0, gst };
+  }
+  return { cgst: 0, sgst: 0, igst: gst, gst };
+}
+
+// ── Amount in words ────────────────────────────────────────────────────────────
+const EN_ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const EN_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+function enBelow1000(n: number): string {
+  const parts: string[] = [];
+  if (n >= 100) { parts.push(EN_ONES[Math.floor(n / 100)] + ' Hundred'); }
+  const r = n % 100;
+  if (r >= 20) {
+    parts.push(EN_TENS[Math.floor(r / 10)] + (r % 10 ? ' ' + EN_ONES[r % 10] : ''));
+  } else if (r > 0) {
+    parts.push(EN_ONES[r]);
+  }
+  return parts.join(' ').trim();
+}
+
+function enIndian(n: number): string {
+  if (n === 0) return 'Zero';
+  const parts: string[] = [];
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const rest = n % 1000;
+  if (crore) parts.push(enIndian(crore) + ' Crore');
+  if (lakh) parts.push(enBelow1000(lakh) + ' Lakh');
+  if (thousand) parts.push(enBelow1000(thousand) + ' Thousand');
+  if (rest) parts.push(enBelow1000(rest));
+  return parts.join(' ').trim();
+}
+
+export function amountInWordsEn(amount: number): string {
+  const v = Math.floor(Math.abs(amount));
+  return `Rupees ${enIndian(v)} Only`;
+}
+
+const HI_ONES = ['', 'एक', 'दो', 'तीन', 'चार', 'पाँच', 'छह', 'सात', 'आठ', 'नौ', 'दस', 'ग्यारह', 'बारह', 'तेरह', 'चौदह', 'पंद्रह', 'सोलह', 'सत्रह', 'अठारह', 'उन्नीस'];
+const HI_TENS = ['', '', 'बीस', 'तीस', 'चालीस', 'पचास', 'साठ', 'सत्तर', 'अस्सी', 'नब्बे'];
+
+function hiBelow1000(n: number): string {
+  const parts: string[] = [];
+  if (n >= 100) parts.push(HI_ONES[Math.floor(n / 100)] + ' सौ');
+  const r = n % 100;
+  if (r >= 20) parts.push(HI_TENS[Math.floor(r / 10)] + (r % 10 ? ' ' + HI_ONES[r % 10] : ''));
+  else if (r > 0) parts.push(HI_ONES[r]);
+  return parts.join(' ').trim();
+}
+
+function hiIndian(n: number): string {
+  if (n === 0) return 'शून्य';
+  const parts: string[] = [];
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const rest = n % 1000;
+  if (crore) parts.push(hiIndian(crore) + ' करोड़');
+  if (lakh) parts.push(hiBelow1000(lakh) + ' लाख');
+  if (thousand) parts.push(hiBelow1000(thousand) + ' हज़ार');
+  if (rest) parts.push(hiBelow1000(rest));
+  return parts.join(' ').trim();
+}
+
+export function amountInWordsHi(amount: number): string {
+  const v = Math.floor(Math.abs(amount));
+  return `रुपये ${hiIndian(v)} मात्र`;
+}
+
+// ── PIN hashing ────────────────────────────────────────────────────────────────
+// Local gate only (owner/staff PINs never leave the device in plaintext).
+// Salted FNV-1a stretched — deliberately not a password store for secrets.
+export function hashPin(pin: string, salt: string): string {
+  let h = 0x811c9dc5;
+  const s = salt + '::' + pin + '::HashmiShop';
+  for (let round = 0; round < 64; round++) {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    h ^= round + 0x9e3779b9;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+  }
+  return 'h' + h.toString(36) + h.toString(16).padStart(8, '0');
+}
+
+export function csvEscape(v: string | number): string {
+  const s = String(v ?? '');
+  if (/[",\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+export function rowsToCsv(headers: string[], rows: Array<Array<string | number>>): string {
+  const lines = [headers.map(csvEscape).join(',')];
+  for (const r of rows) lines.push(r.map(csvEscape).join(','));
+  return lines.join('\n');
+}
+
+/** Minimal CSV parser (handles quoted fields). */
+export function parseCsv(text: string): Record<string, string>[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQ = false;
+  const src = text.replace(/\r\n/g, '\n');
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (inQ) {
+      if (c === '"') {
+        if (src[i + 1] === '"') { field += '"'; i++; }
+        else inQ = false;
+      } else field += c;
+    } else if (c === '"') {
+      inQ = true;
+    } else if (c === ',') {
+      row.push(field); field = '';
+    } else if (c === '\n') {
+      row.push(field); field = ''; rows.push(row); row = [];
+    } else {
+      field += c;
+    }
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  const clean = rows.filter((r) => r.some((c) => c.trim() !== ''));
+  if (clean.length < 2) return [];
+  const headers = clean[0].map((h) => h.trim());
+  return clean.slice(1).map((r) => {
+    const o: Record<string, string> = {};
+    headers.forEach((h, idx) => { o[h] = (r[idx] ?? '').trim(); });
+    return o;
+  });
+}
+
+export function initials(name: string): string {
+  const parts = (name || '?').trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || '?') + (parts[1]?.[0] || '')).toUpperCase();
+}
+
+export function onlyDigits(v: string): string {
+  return (v || '').replace(/\D/g, '');
+}
+
+export function pctChange(current: number, previous: number): number | null {
+  if (!previous) return null;
+  return ((current - previous) / Math.abs(previous)) * 100;
+}

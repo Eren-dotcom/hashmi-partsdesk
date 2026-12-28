@@ -1,0 +1,93 @@
+// More hub — every remaining module in one thumb-friendly grid.
+
+import React from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { F, NBButton, ScreenHeader, Sticker, SyncBadge } from '../components';
+import { COLORS } from '../constants';
+import { useStore, type RouteName } from '../store';
+import { timeFmt } from '../format';
+
+interface Tile { route: RouteName; icon: string; title: string; sub: string; bg: string; fg?: string; ownerOnly?: boolean }
+
+const TILES: Tile[] = [
+  { route: 'Invoices', icon: '▤', title: 'Invoices', sub: 'HSH bills · PDF · WhatsApp', bg: COLORS.white },
+  { route: 'LowStock', icon: '⚠', title: 'Low Stock', sub: 'Reorder fast · Generate PO', bg: COLORS.purple, fg: COLORS.white },
+  { route: 'Khata', icon: '₹', title: 'Udhaar Khata', sub: 'Hisab clear = business clear', bg: COLORS.black, fg: COLORS.lime },
+  { route: 'Suppliers', icon: '🚚', title: 'Suppliers & PO', sub: 'Orders · receiving · scan PO', bg: COLORS.white },
+  { route: 'SupplierOcr', icon: '📄', title: 'Supplier OCR', sub: 'Bill photo → stock in', bg: COLORS.lime },
+  { route: 'Returns', icon: '↩', title: 'Returns / Warranty', sub: 'Refund · exchange · expiry', bg: COLORS.white },
+  { route: 'Locations', icon: '⌖', title: 'Locations', sub: 'Warehouse › Rack › Shelf › Bin', bg: COLORS.white },
+  { route: 'Transfer', icon: '⇄', title: 'Stock Transfer', sub: 'Shop ⇄ godown moves', bg: COLORS.lime },
+  { route: 'BulkScan', icon: '▤', title: 'Bulk Scan', sub: 'Stack of boxes in seconds', bg: COLORS.white },
+  { route: 'Labels', icon: '▦', title: 'QR Labels', sub: 'Print shelf labels + PDF', bg: COLORS.white },
+  { route: 'Movements', icon: '≡', title: 'Stock Ledger', sub: 'Every IN / OUT recorded', bg: COLORS.white },
+  { route: 'Earnings', icon: '▲', title: 'Earnings', sub: 'Profit · GST · daily closing', bg: COLORS.lime, ownerOnly: true },
+  { route: 'Staff', icon: '🔐', title: 'Staff & PINs', sub: 'Roles hide purchase prices', bg: COLORS.white, ownerOnly: true },
+  { route: 'Settings', icon: '⚙', title: 'Settings', sub: 'GSTIN · UPI · backend · backup', bg: COLORS.white },
+];
+
+export function MoreScreen() {
+  const store = useStore();
+  const insets = useSafeAreaInsets();
+
+  const badgeState = store.syncStatus.state === 'syncing' ? 'syncing'
+    : store.syncStatus.state === 'synced' ? 'synced'
+    : store.syncStatus.state === 'offline' ? 'offline'
+    : store.syncStatus.state === 'error' ? 'error'
+    : store.syncStatus.state === 'auth-required' ? 'auth-required'
+    : store.syncStatus.state === 'not-configured' ? 'not-configured'
+    : 'pending';
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+      <ScreenHeader title="More" subtitle={`${store.user?.name || ''} · ${store.isOwner ? 'Owner' : 'Staff'} role`} badge={<Sticker text="MENU" variant="lime" />} />
+      <View style={{ paddingHorizontal: 16, gap: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <SyncBadge
+            state={badgeState}
+            pending={store.syncStatus.pending}
+            onPress={() => void store.runSync(false, true).then((r) => store.toast(r?.message || 'Sync checked'))}
+          />
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            {store.syncStatus.lastSyncAt ? `last sync ${timeFmt(store.syncStatus.lastSyncAt)}` : 'no sync yet — local data is safe offline'}
+          </Text>
+        </View>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+          {TILES.map((t) => (
+            <Pressable
+              key={t.route + t.title}
+              onPress={() => {
+                if (t.ownerOnly && !store.isOwner) {
+                  store.toast('Owner only — staff role hides earnings & purchase prices');
+                  return;
+                }
+                store.navigate(t.route, {});
+              }}
+              style={{
+                width: '48%', minHeight: 98, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16,
+                backgroundColor: t.bg, padding: 12, justifyContent: 'space-between',
+                shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <Text style={{ fontFamily: F.black, fontSize: 22, color: t.fg || COLORS.black }}>{t.icon}</Text>
+                {t.ownerOnly ? <Sticker text={store.isOwner ? 'OWNER ✓' : 'OWNER 🔒'} variant={store.isOwner ? 'black' : 'purple'} /> : null}
+              </View>
+              <View>
+                <Text style={{ fontFamily: F.black, fontSize: 15, color: t.fg || COLORS.black }}>{t.title}</Text>
+                <Text style={{ fontFamily: F.body, fontSize: 11, color: t.fg || COLORS.muted }} numberOfLines={2}>{t.sub}</Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+
+        <NBButton title="🔒 Lock app" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
+        <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, textAlign: 'center', letterSpacing: 1 }}>
+          HASHMI · STOCK. SCAN. SELL. SORTED. · v1.1.0
+        </Text>
+      </View>
+    </ScrollView>
+  );
+}

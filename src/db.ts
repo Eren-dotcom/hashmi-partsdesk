@@ -1,0 +1,2037 @@
+// ── Hashmi local database (expo-sqlite) ───────────────────────────────────────
+// SQLite on the phone is the SOURCE OF TRUTH. The app is fully working offline.
+//
+// Quantity rule (sync contract): items.qty is a cache of SUM(stock_ledger.delta).
+// Quantity NEVER changes except by inserting a ledger row in the same
+// transaction. Sync therefore never overwrites qty from the server — it pulls
+// ledger rows and recomputes. See sync.ts.
+//
+// Every mutation writes an outbox row in the same transaction; sync.ts pushes
+// those rows to Supabase when online. No outbox row = nothing to fake-sync.
+
+import * as SQLite from 'expo-sqlite';
+import {
+  CartLine,
+  Customer,
+  DailyClosing,
+  Invoice,
+  InvoiceLine,
+  Item,
+  InvoiceStatus,
+  KhataEntry,
+  LedgerEntry,
+  LedgerReason,
+  LocationNode,
+  POStatus,
+  POLine,
+  PurchaseOrder,
+  ReturnRecord,
+  ShopSettings,
+  StaffMember,
+  StockTransfer,
+  Supplier,
+  SupplierInvoice,
+  SupplierPayment,
+  fitmentList,
+  locationPath,
+  stockLevel,
+} from './types';
+import { DEFAULT_BRANDS, DEFAULT_CATEGORIES, LOCAL_SHOP_ID } from './constants';
+import { dayStart, gstSplit, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
+
+export { hashPin };
+
+type Row = Record<string, any>;
+
+let db: SQLite.SQLiteDatabase | null = null;
+
+async function open(): Promise<SQLite.SQLiteDatabase> {
+  if (!db) db = await SQLite.openDatabaseAsync('hashmi.db');
+  return db;
+}
+
+async function all<T = Row>(sql: string, params: any[] = []): Promise<T[]> {
+  const d = await open();
+  return d.getAllAsync<T>(sql, params as any);
+}
+async function first<T = Row>(sql: string, params: any[] = []): Promise<T | null> {
+  const d = await open();
+  return d.getFirstAsync<T>(sql, params as any);
+}
+async function run(sql: string, params: any[] = []): Promise<void> {
+  const d = await open();
+  await d.runAsync(sql, params as any);
+}
+
+async function withTx<T>(fn: () => Promise<T>): Promise<T> {
+  const d = await open();
+  await d.execAsync('BEGIN IMMEDIATE;');
+  try {
+    const out = await fn();
+    await d.execAsync('COMMIT;');
+    return out;
+  } catch (e) {
+    try { await d.execAsync('ROLLBACK;'); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
+// ── Row mappers (snake_case columns ↔ camelCase TS) ────────────────────────────
+const itemFrom = (r: Row): Item => ({
+  id: r.id, name: r.name || '', sku: r.sku || '', oem: r.oem || '', barcode: r.barcode || '',
+  brand: r.brand || '', category: r.category || '', carFitment: r.car_fitment || '',
+  purchasePrice: +r.purchase_price || 0, sellingPrice: +r.selling_price || 0,
+  gstRate: r.gst_rate == null ? 18 : +r.gst_rate, hsn: r.hsn || '',
+  warrantyMonths: +r.warranty_months || 0,
+  subCategory: r.sub_category || '', unit: r.unit || 'pcs', mrp: +r.mrp || 0,
+  make: r.make || '', model: r.model || '', year: r.year || '', variantEngine: r.variant_engine || '',
+  warehouse: r.warehouse || '', rack: r.rack || '',
+  shelf: r.shelf || '', bin: r.bin || '', qty: +r.qty || 0,
+  minStockLevel: +r.min_stock_level || 5, photoUri: r.photo_uri || '',
+  supplierId: r.supplier_id || '', notes: r.notes || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0, deletedAt: +r.deleted_at || 0,
+});
+const customerFrom = (r: Row): Customer => ({
+  id: r.id, name: r.name || '', phone: r.phone || '', address: r.address || '',
+  type: r.type || 'Retail', gstin: r.gstin || '', openingDue: +r.opening_due || 0,
+  dueBalance: +r.due_balance || 0, shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0, deletedAt: +r.deleted_at || 0,
+});
+const invoiceFrom = (r: Row): Invoice => ({
+  id: r.id, invoiceNo: r.invoice_no || '', customerId: r.customer_id || '',
+  customerName: r.customer_name || '', customerPhone: r.customer_phone || '', customerGstin: r.customer_gstin || '',
+  subtotal: +r.subtotal || 0, discount: +r.discount || 0, taxable: +r.taxable || 0,
+  cgst: +r.cgst || 0, sgst: +r.sgst || 0, igst: +r.igst || 0, gstTotal: +r.gst_total || 0,
+  total: +r.total || 0, paidAmount: +r.paid_amount || 0, paidAtSale: +r.paid_at_sale || 0,
+  paymentMode: r.payment_mode || '', status: (r.status || 'Pending') as Invoice['status'],
+  intraState: +r.intra_state || 0, photoUri: r.photo_uri || '', notes: r.notes || '',
+  createdBy: r.created_by || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0,
+});
+const lineFrom = (r: Row): InvoiceLine => ({
+  id: r.id, invoiceId: r.invoice_id || '', itemId: r.item_id || '', name: r.name || '',
+  sku: r.sku || '', qty: +r.qty || 0, price: +r.price || 0, purchasePrice: +r.purchase_price || 0,
+  gstRate: +r.gst_rate || 0, discountShare: +r.discount_share || 0, taxable: +r.taxable || 0,
+  cgst: +r.cgst || 0, sgst: +r.sgst || 0, igst: +r.igst || 0, amount: +r.amount || 0,
+  shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
+});
+const supplierFrom = (r: Row): Supplier => ({
+  id: r.id, name: r.name || '', phone: r.phone || '', email: r.email || '',
+  address: r.address || '', gstin: r.gstin || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0, deletedAt: +r.deleted_at || 0,
+});
+const poFrom = (r: Row): PurchaseOrder => ({
+  id: r.id, poNo: r.po_no || '', supplierId: r.supplier_id || '', supplierName: r.supplier_name || '',
+  status: (r.status || 'Open') as PurchaseOrder['status'], total: +r.total || 0,
+  notes: r.notes || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0,
+});
+const poLineFrom = (r: Row): POLine => ({
+  id: r.id, poId: r.po_id || '', itemId: r.item_id || '', name: r.name || '', sku: r.sku || '',
+  qtyOrdered: +r.qty_ordered || 0, qtyReceived: +r.qty_received || 0,
+  purchasePrice: +r.purchase_price || 0, sellingPrice: +r.selling_price || 0,
+  gstRate: +r.gst_rate == null ? 18 : +r.gst_rate, shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0,
+});
+const ledgerFrom = (r: Row): LedgerEntry => ({
+  id: r.id, itemId: r.item_id || '', delta: +r.delta || 0, qtyAfter: +r.qty_after || 0,
+  reason: r.reason as LedgerReason, refType: r.ref_type || '', refId: r.ref_id || '',
+  note: r.note || '', createdBy: r.created_by || '',
+  shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
+});
+const khataFrom = (r: Row): KhataEntry => ({
+  id: r.id, customerId: r.customer_id || '', invoiceId: r.invoice_id || '',
+  type: r.type || '', amount: +r.amount || 0, mode: r.mode || '', note: r.note || '',
+  createdBy: r.created_by || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0,
+});
+const returnFrom = (r: Row): ReturnRecord => ({
+  id: r.id, invoiceId: r.invoice_id || '', itemId: r.item_id || '', itemName: r.item_name || '',
+  sku: r.sku || '', customerId: r.customer_id || '', customerName: r.customer_name || '',
+  qty: +r.qty || 0, type: r.type || '', reason: r.reason || '', refundAmount: +r.refund_amount || 0,
+  purchasePrice: +r.purchase_price || 0, restocked: +r.restocked || 0,
+  replacementItemId: r.replacement_item_id || '', warrantyExpiry: +r.warranty_expiry || 0,
+  createdBy: r.created_by || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+  createdAt: +r.created_at || 0,
+});
+
+// ── Schema ─────────────────────────────────────────────────────────────────────
+export async function initDB(): Promise<void> {
+  const d = await open();
+  await d.execAsync(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS items (
+      id TEXT PRIMARY KEY, name TEXT, sku TEXT, oem TEXT, barcode TEXT, brand TEXT,
+      category TEXT, car_fitment TEXT, purchase_price REAL DEFAULT 0, selling_price REAL DEFAULT 0,
+      gst_rate REAL DEFAULT 18, hsn TEXT, warranty_months INTEGER DEFAULT 0,
+      sub_category TEXT DEFAULT '', unit TEXT DEFAULT 'pcs', mrp REAL DEFAULT 0,
+      make TEXT DEFAULT '', model TEXT DEFAULT '', year TEXT DEFAULT '', variant_engine TEXT DEFAULT '',
+      warehouse TEXT, rack TEXT, shelf TEXT, bin TEXT, qty INTEGER DEFAULT 0,
+      min_stock_level INTEGER DEFAULT 5, photo_uri TEXT, supplier_id TEXT, notes TEXT,
+      shop_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS stock_ledger (
+      id TEXT PRIMARY KEY, item_id TEXT, delta INTEGER, qty_after INTEGER, reason TEXT,
+      ref_type TEXT, ref_id TEXT, note TEXT, created_by TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY, name TEXT, phone TEXT, address TEXT, type TEXT, gstin TEXT,
+      opening_due REAL DEFAULT 0, due_balance REAL DEFAULT 0, shop_id TEXT,
+      created_at INTEGER, updated_at INTEGER, deleted_at INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS khata_entries (
+      id TEXT PRIMARY KEY, customer_id TEXT, invoice_id TEXT, type TEXT, amount REAL,
+      mode TEXT, note TEXT, created_by TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS invoices (
+      id TEXT PRIMARY KEY, invoice_no TEXT, customer_id TEXT, customer_name TEXT, customer_phone TEXT,
+      customer_gstin TEXT,
+      subtotal REAL, discount REAL, taxable REAL, cgst REAL, sgst REAL, igst REAL, gst_total REAL,
+      total REAL, paid_amount REAL, paid_at_sale REAL, payment_mode TEXT, status TEXT,
+      intra_state INTEGER DEFAULT 1, photo_uri TEXT, notes TEXT, created_by TEXT, shop_id TEXT,
+      created_at INTEGER, updated_at INTEGER);
+    CREATE TABLE IF NOT EXISTS invoice_lines (
+      id TEXT PRIMARY KEY, invoice_id TEXT, item_id TEXT, name TEXT, sku TEXT, qty INTEGER,
+      price REAL, purchase_price REAL, gst_rate REAL, discount_share REAL, taxable REAL,
+      cgst REAL, sgst REAL, igst REAL, amount REAL, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id TEXT PRIMARY KEY, name TEXT, phone TEXT, email TEXT, address TEXT, gstin TEXT,
+      shop_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS purchase_orders (
+      id TEXT PRIMARY KEY, po_no TEXT, supplier_id TEXT, supplier_name TEXT, status TEXT,
+      total REAL, notes TEXT, shop_id TEXT, created_at INTEGER, updated_at INTEGER);
+    CREATE TABLE IF NOT EXISTS po_lines (
+      id TEXT PRIMARY KEY, po_id TEXT, item_id TEXT, name TEXT, sku TEXT, qty_ordered INTEGER,
+      qty_received INTEGER DEFAULT 0, purchase_price REAL, selling_price REAL, gst_rate REAL,
+      shop_id TEXT, created_at INTEGER, updated_at INTEGER);
+    CREATE TABLE IF NOT EXISTS supplier_invoices (
+      id TEXT PRIMARY KEY, supplier_id TEXT, supplier_name TEXT, invoice_no TEXT,
+      photo_uri TEXT, total REAL, notes TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS supplier_payments (
+      id TEXT PRIMARY KEY, supplier_id TEXT, amount REAL, mode TEXT, note TEXT,
+      created_by TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS returns (
+      id TEXT PRIMARY KEY, invoice_id TEXT, item_id TEXT, item_name TEXT, sku TEXT,
+      customer_id TEXT, customer_name TEXT, qty INTEGER, type TEXT, reason TEXT,
+      refund_amount REAL, purchase_price REAL, restocked INTEGER DEFAULT 0,
+      replacement_item_id TEXT, warranty_expiry INTEGER DEFAULT 0, created_by TEXT,
+      shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS locations (
+      id TEXT PRIMARY KEY, type TEXT, name TEXT, path TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS stock_transfers (
+      id TEXT PRIMARY KEY, item_id TEXT, item_name TEXT, qty INTEGER, from_path TEXT,
+      to_path TEXT, note TEXT, shop_id TEXT, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS daily_closings (
+      id TEXT PRIMARY KEY, closing_date TEXT, sales_total REAL, collected REAL,
+      invoices_count INTEGER, returns_total REAL, pending_udhaar REAL, created_by TEXT,
+      created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS staff (
+      id TEXT PRIMARY KEY, name TEXT, pin_hash TEXT, role TEXT, active INTEGER DEFAULT 1,
+      created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS outbox (
+      id TEXT PRIMARY KEY, table_name TEXT, record_id TEXT, op TEXT, payload TEXT,
+      attempts INTEGER DEFAULT 0, last_error TEXT, created_at INTEGER);
+    CREATE INDEX IF NOT EXISTS idx_items_sku ON items(sku);
+    CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
+    CREATE INDEX IF NOT EXISTS idx_ledger_item ON stock_ledger(item_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_invoices_created ON invoices(created_at);
+    CREATE INDEX IF NOT EXISTS idx_khata_customer ON khata_entries(customer_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at);
+  `);
+  // Additive migrations for installs created by earlier builds.
+  const itemCols = await all<Row>("PRAGMA table_info(items)");
+  const itemColNames = new Set(itemCols.map((c) => String(c.name)));
+  const itemAdds: Array<[string, string]> = [
+    ['sub_category', "TEXT DEFAULT ''"], ['unit', "TEXT DEFAULT 'pcs'"], ['mrp', 'REAL DEFAULT 0'],
+    ['make', "TEXT DEFAULT ''"], ['model', "TEXT DEFAULT ''"], ['year', "TEXT DEFAULT ''"],
+    ['variant_engine', "TEXT DEFAULT ''"],
+  ];
+  for (const [col, def] of itemAdds) {
+    if (!itemColNames.has(col)) await run(`ALTER TABLE items ADD COLUMN ${col} ${def}`);
+  }
+  const invCols = await all<Row>("PRAGMA table_info(invoices)");
+  if (!invCols.some((c) => String(c.name) === 'customer_gstin')) {
+    await run("ALTER TABLE invoices ADD COLUMN customer_gstin TEXT DEFAULT ''");
+  }
+  await ensureDefaults();
+}
+
+const DEFAULT_LOCATION_NODES: Array<{ type: string; name: string; path: string }> = [
+  { type: 'Warehouse', name: 'Main Shop', path: 'Main Shop' },
+  { type: 'Rack', name: 'Rack A', path: 'Main Shop › Rack A' },
+  { type: 'Rack', name: 'Rack B', path: 'Main Shop › Rack B' },
+  { type: 'Shelf', name: 'Shelf 1', path: 'Main Shop › Rack A › Shelf 1' },
+  { type: 'Shelf', name: 'Shelf 2', path: 'Main Shop › Rack A › Shelf 2' },
+  { type: 'Bin', name: 'Bin 1', path: 'Main Shop › Rack A › Shelf 1 › Bin 1' },
+];
+
+async function ensureDefaults(): Promise<void> {
+  const defaults: Record<string, string> = {
+    invoice_counter: '0',
+    po_counter: '0',
+    language: 'en',
+    intra_state: '1',
+    shop_name: '',
+    owner_name: '',
+    shop_phone: '',
+    shop_address: '',
+    shop_city: '',
+    shop_state: '',
+    shop_gstin: '',
+    shop_upi_id: '',
+    ocr_api_key: '',
+    supabase_url: '',
+    supabase_anon_key: '',
+    custom_categories: '[]',
+    custom_brands: '[]',
+    cart_json: '[]',
+    default_warehouse: 'Main Shop',
+    sync_last_pull: '{}',
+    last_sync_at: '',
+  };
+  for (const [k, v] of Object.entries(defaults)) {
+    await run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', [k, v]);
+  }
+  const locCount = await first<{ c: number }>('SELECT COUNT(*) AS c FROM locations');
+  if (!locCount || locCount.c === 0) {
+    for (const n of DEFAULT_LOCATION_NODES) {
+      await run('INSERT INTO locations(id,type,name,path,shop_id,created_at) VALUES(?,?,?,?,?,?)', [
+        uid(), n.type, n.name, n.path, LOCAL_SHOP_ID, Date.now(),
+      ]);
+    }
+  }
+}
+
+// ── Settings ───────────────────────────────────────────────────────────────────
+export async function getAllSettings(): Promise<Record<string, string>> {
+  const rows = await all<Row>('SELECT key,value FROM settings');
+  const out: Record<string, string> = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
+export async function getSetting(key: string, fallback = ''): Promise<string> {
+  const r = await first<Row>('SELECT value FROM settings WHERE key=?', [key]);
+  return r ? String(r.value) : fallback;
+}
+export async function setSetting(key: string, value: string): Promise<void> {
+  await run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, value]);
+}
+
+export async function getShopSettings(): Promise<ShopSettings> {
+  const s = await getAllSettings();
+  return {
+    shopName: s.shop_name || '',
+    ownerName: s.owner_name || '',
+    phone: s.shop_phone || '',
+    address: s.shop_address || '',
+    city: s.shop_city || '',
+    state: s.shop_state || '',
+    gstin: s.shop_gstin || '',
+    upiId: s.shop_upi_id || '',
+    intraState: s.intra_state !== '0',
+    language: s.language === 'hi' ? 'hi' : 'en',
+    ocrApiKey: s.ocr_api_key || '',
+    supabaseUrl: s.supabase_url || '',
+    supabaseAnonKey: s.supabase_anon_key || '',
+  };
+}
+
+export async function saveShopSettings(p: Partial<ShopSettings>): Promise<void> {
+  const map: Record<string, string | undefined> = {
+    shop_name: p.shopName, owner_name: p.ownerName, shop_phone: p.phone,
+    shop_address: p.address, shop_city: p.city, shop_state: p.state,
+    shop_gstin: p.gstin, shop_upi_id: p.upiId,
+    intra_state: p.intraState === undefined ? undefined : p.intraState ? '1' : '0',
+    language: p.language, ocr_api_key: p.ocrApiKey,
+    supabase_url: p.supabaseUrl, supabase_anon_key: p.supabaseAnonKey,
+  };
+  for (const [k, v] of Object.entries(map)) {
+    if (v !== undefined) await setSetting(k, v);
+  }
+}
+
+export async function listCategories(): Promise<string[]> {
+  const raw = await getSetting('custom_categories', '[]');
+  let custom: string[] = [];
+  try { custom = JSON.parse(raw); } catch { custom = []; }
+  return [...DEFAULT_CATEGORIES, ...custom.filter((c) => !DEFAULT_CATEGORIES.includes(c))];
+}
+export async function addCustomCategory(name: string): Promise<string[]> {
+  const clean = name.trim();
+  const allCats = await listCategories();
+  if (clean && !allCats.includes(clean)) {
+    const raw = await getSetting('custom_categories', '[]');
+    let custom: string[] = [];
+    try { custom = JSON.parse(raw); } catch { custom = []; }
+    custom.push(clean);
+    await setSetting('custom_categories', JSON.stringify(custom));
+    return [...allCats, clean];
+  }
+  return allCats;
+}
+export async function listBrandOptions(): Promise<string[]> {
+  const raw = await getSetting('custom_brands', '[]');
+  let custom: string[] = [];
+  try { custom = JSON.parse(raw); } catch { custom = []; }
+  const itemBrands = await all<Row>(
+    "SELECT DISTINCT brand FROM items WHERE deleted_at=0 AND brand<>'' ORDER BY brand",
+  );
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const b of [...DEFAULT_BRANDS, ...custom, ...itemBrands.map((r) => String(r.brand))]) {
+    if (b && !seen.has(b)) { seen.add(b); out.push(b); }
+  }
+  return out;
+}
+export async function addCustomBrand(name: string): Promise<string[]> {
+  const clean = name.trim();
+  const opts = await listBrandOptions();
+  if (clean && !opts.includes(clean)) {
+    const raw = await getSetting('custom_brands', '[]');
+    let custom: string[] = [];
+    try { custom = JSON.parse(raw); } catch { custom = []; }
+    custom.push(clean);
+    await setSetting('custom_brands', JSON.stringify(custom));
+    return [...opts, clean];
+  }
+  return opts;
+}
+
+// ── Outbox (must be called inside a transaction) ───────────────────────────────
+async function enqueueInTx(tableName: string, recordId: string, op: string, payload: Row): Promise<void> {
+  await run(
+    'INSERT INTO outbox(id,table_name,record_id,op,payload,attempts,last_error,created_at) VALUES(?,?,?,?,?,0,\'\',?)',
+    [uid(), tableName, recordId, op, JSON.stringify(payload), Date.now()],
+  );
+}
+
+async function itemRowInTx(id: string): Promise<Row | null> {
+  return first<Row>('SELECT * FROM items WHERE id=?', [id]);
+}
+
+// ── Items ──────────────────────────────────────────────────────────────────────
+export const ITEM_COLUMNS = [
+  'id', 'name', 'sku', 'oem', 'barcode', 'brand', 'category', 'car_fitment',
+  'purchase_price', 'selling_price', 'gst_rate', 'hsn', 'warranty_months',
+  'warehouse', 'rack', 'shelf', 'bin', 'qty', 'min_stock_level', 'photo_uri',
+  'supplier_id', 'notes', 'sub_category', 'unit', 'mrp', 'make', 'model', 'year', 'variant_engine',
+  'shop_id', 'created_at', 'updated_at', 'deleted_at',
+];
+
+export interface ItemInput {
+  name: string; sku: string; oem?: string; barcode?: string; brand?: string;
+  category?: string; carFitment?: string; purchasePrice: number; sellingPrice: number;
+  gstRate?: number; hsn?: string; warrantyMonths?: number;
+  subCategory?: string; unit?: string; mrp?: number;
+  make?: string; model?: string; year?: string; variantEngine?: string;
+  warehouse?: string; rack?: string; shelf?: string; bin?: string;
+  minStockLevel?: number; photoUri?: string; supplierId?: string; notes?: string;
+}
+
+export async function addItem(input: ItemInput, openingQty: number, user: string): Promise<Item> {
+  const now = Date.now();
+  const id = uid();
+  const item: Item = {
+    id, name: input.name.trim(), sku: input.sku.trim(), oem: (input.oem || '').trim(),
+    barcode: (input.barcode || input.sku || '').trim(), brand: input.brand || '',
+    category: input.category || '', carFitment: input.carFitment || '',
+    purchasePrice: round2(input.purchasePrice || 0), sellingPrice: round2(input.sellingPrice || 0),
+    gstRate: input.gstRate ?? 18, hsn: input.hsn || '', warrantyMonths: input.warrantyMonths || 0,
+    subCategory: input.subCategory || '', unit: input.unit || 'pcs', mrp: round2(input.mrp || 0),
+    make: input.make || '', model: input.model || '', year: input.year || '', variantEngine: input.variantEngine || '',
+    warehouse: input.warehouse || '', rack: input.rack || '', shelf: input.shelf || '',
+    bin: input.bin || '', qty: Math.max(0, Math.floor(openingQty || 0)),
+    minStockLevel: Math.max(0, Math.floor(input.minStockLevel ?? 5)),
+    photoUri: input.photoUri || '', supplierId: input.supplierId || '',
+    notes: input.notes || '', shopId: LOCAL_SHOP_ID,
+    createdAt: now, updatedAt: now, deletedAt: 0,
+  };
+  await withTx(async () => {
+    await run(
+      `INSERT INTO items(id,name,sku,oem,barcode,brand,category,car_fitment,purchase_price,selling_price,
+        gst_rate,hsn,warranty_months,warehouse,rack,shelf,bin,qty,min_stock_level,photo_uri,
+        supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+      [item.id, item.name, item.sku, item.oem, item.barcode, item.brand, item.category, item.carFitment,
+        item.purchasePrice, item.sellingPrice, item.gstRate, item.hsn, item.warrantyMonths,
+        item.warehouse, item.rack, item.shelf, item.bin, item.qty, item.minStockLevel, item.photoUri,
+        item.supplierId, item.notes, item.shopId, now, now],
+    );
+    await run(
+      'UPDATE items SET sub_category=?,unit=?,mrp=?,make=?,model=?,year=?,variant_engine=? WHERE id=?',
+      [item.subCategory, item.unit, item.mrp, item.make, item.model, item.year, item.variantEngine, id],
+    );
+    await run(
+      'INSERT INTO stock_ledger(id,item_id,delta,qty_after,reason,ref_type,ref_id,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      [uid(), id, item.qty, item.qty, 'OPENING', 'item', id, 'Opening stock', user, LOCAL_SHOP_ID, now],
+    );
+    const row = await itemRowInTx(id);
+    if (row) await enqueueInTx('items', id, 'upsert', row);
+    const led = await first<Row>('SELECT * FROM stock_ledger WHERE item_id=? ORDER BY created_at DESC LIMIT 1', [id]);
+    if (led) await enqueueInTx('stock_ledger', led.id, 'upsert', led);
+  });
+  return item;
+}
+
+export async function updateItem(id: string, patch: Partial<Item>, user: string): Promise<Item> {
+  const cur = await getItem(id);
+  if (!cur) throw new Error('Part not found');
+  const next: Item = { ...cur, ...patch, id: cur.id, qty: cur.qty, createdAt: cur.createdAt };
+  next.updatedAt = Date.now();
+  if (patch.name !== undefined) next.name = patch.name.trim();
+  if (patch.sku !== undefined) next.sku = patch.sku.trim();
+  await withTx(async () => {
+    await run(
+      `UPDATE items SET name=?,sku=?,oem=?,barcode=?,brand=?,category=?,car_fitment=?,
+        purchase_price=?,selling_price=?,gst_rate=?,hsn=?,warranty_months=?,warehouse=?,rack=?,
+        shelf=?,bin=?,min_stock_level=?,photo_uri=?,supplier_id=?,notes=?,
+        sub_category=?,unit=?,mrp=?,make=?,model=?,year=?,variant_engine=?,updated_at=?
+       WHERE id=?`,
+      [next.name, next.sku, next.oem, next.barcode, next.brand, next.category, next.carFitment,
+        next.purchasePrice, next.sellingPrice, next.gstRate, next.hsn, next.warrantyMonths,
+        next.warehouse, next.rack, next.shelf, next.bin, next.minStockLevel, next.photoUri,
+        next.supplierId, next.notes, next.subCategory, next.unit, next.mrp, next.make, next.model,
+        next.year, next.variantEngine, next.updatedAt, id],
+    );
+    const row = await itemRowInTx(id);
+    if (row) await enqueueInTx('items', id, 'upsert', row);
+  });
+  void user;
+  const updated = await getItem(id);
+  return updated || next;
+}
+
+export async function deleteItem(id: string, user: string): Promise<void> {
+  await withTx(async () => {
+    await run('UPDATE items SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
+    const row = await itemRowInTx(id);
+    if (row) await enqueueInTx('items', id, 'delete', row);
+  });
+  void user;
+}
+
+export async function restoreItem(id: string, user: string): Promise<void> {
+  await withTx(async () => {
+    await run('UPDATE items SET deleted_at=0, updated_at=? WHERE id=?', [Date.now(), id]);
+    const row = await itemRowInTx(id);
+    if (row) await enqueueInTx('items', id, 'upsert', row);
+  });
+  void user;
+}
+
+export async function getItem(id: string): Promise<Item | null> {
+  const r = await first<Row>('SELECT * FROM items WHERE id=? AND deleted_at=0', [id]);
+  return r ? itemFrom(r) : null;
+}
+
+export async function getItemByCode(code: string): Promise<Item | null> {
+  const c = (code || '').trim();
+  if (!c) return null;
+  const r = await first<Row>(
+    `SELECT * FROM items WHERE deleted_at=0 AND (sku=? OR barcode=? OR oem=?)
+     ORDER BY CASE WHEN sku=? THEN 0 WHEN barcode=? THEN 1 ELSE 2 END LIMIT 1`,
+    [c, c, c, c, c],
+  );
+  return r ? itemFrom(r) : null;
+}
+
+export async function findItemBySkuOrName(sku: string, name: string): Promise<Item | null> {
+  if (sku) {
+    const bySku = await getItemByCode(sku);
+    if (bySku) return bySku;
+  }
+  if (name) {
+    const r = await first<Row>(
+      'SELECT * FROM items WHERE deleted_at=0 AND lower(name)=lower(?) LIMIT 1',
+      [name.trim()],
+    );
+    if (r) return itemFrom(r);
+  }
+  return null;
+}
+
+export interface ItemQuery {
+  query?: string;
+  category?: string;
+  brand?: string;
+  onlyLow?: boolean;
+  locationPathPrefix?: string;
+  sort?: 'name' | 'qtyAsc' | 'priceAsc' | 'priceDesc' | 'newest';
+}
+
+export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
+  const where: string[] = ['deleted_at=0'];
+  const params: any[] = [];
+  const needle = (q.query || '').trim();
+  if (needle) {
+    const like = `%${needle}%`;
+    where.push(`(name LIKE ? OR sku LIKE ? OR oem LIKE ? OR barcode LIKE ? OR brand LIKE ? OR
+      car_fitment LIKE ? OR rack LIKE ? OR shelf LIKE ? OR bin LIKE ? OR warehouse LIKE ? OR category LIKE ?
+      OR sub_category LIKE ? OR make LIKE ? OR model LIKE ? OR year LIKE ? OR variant_engine LIKE ? OR unit LIKE ?)`);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like);
+  }
+  if (q.category && q.category !== 'All') { where.push('category=?'); params.push(q.category); }
+  if (q.brand && q.brand !== 'All') { where.push('brand=?'); params.push(q.brand); }
+  if (q.onlyLow) where.push('qty<=min_stock_level');
+  if (q.locationPathPrefix) {
+    const p = q.locationPathPrefix;
+    where.push(
+      `(warehouse || ' › ' || rack || ' › ' || shelf || ' › ' || bin) LIKE ? OR warehouse LIKE ?`,
+    );
+    params.push(`${p}%`, p);
+  }
+  const order =
+    q.sort === 'qtyAsc' ? 'qty ASC, name ASC'
+    : q.sort === 'priceAsc' ? 'selling_price ASC, name ASC'
+    : q.sort === 'priceDesc' ? 'selling_price DESC, name ASC'
+    : q.sort === 'newest' ? 'created_at DESC'
+    : 'name ASC';
+  const rows = await all<Row>(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
+  return rows.map(itemFrom);
+}
+
+export async function searchItemsSimple(query: string, limit = 30): Promise<Item[]> {
+  const items = await listItems({ query, sort: 'name' });
+  return items.slice(0, limit);
+}
+
+// ── Stock adjustments (ledger-only quantity changes) ───────────────────────────
+async function adjustInTx(
+  itemId: string, delta: number, reason: LedgerReason, refType: string, refId: string,
+  note: string, user: string,
+): Promise<number> {
+  const row = await itemRowInTx(itemId);
+  if (!row || +row.deleted_at !== 0) throw new Error('Part not found');
+  const before = +row.qty || 0;
+  const after = before + Math.floor(delta);
+  if (after < 0) {
+    throw new Error(`OVERSELL: only ${before} pcs available for ${row.name || 'this part'}`);
+  }
+  const now = Date.now();
+  await run('UPDATE items SET qty=?, updated_at=? WHERE id=?', [after, now, itemId]);
+  const lid = uid();
+  await run(
+    'INSERT INTO stock_ledger(id,item_id,delta,qty_after,reason,ref_type,ref_id,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+    [lid, itemId, Math.floor(delta), after, reason, refType, refId, note, user, LOCAL_SHOP_ID, now],
+  );
+  const itemRow = await itemRowInTx(itemId);
+  if (itemRow) await enqueueInTx('items', itemId, 'upsert', itemRow);
+  const led = await first<Row>('SELECT * FROM stock_ledger WHERE id=?', [lid]);
+  if (led) await enqueueInTx('stock_ledger', lid, 'upsert', led);
+  return after;
+}
+
+export async function adjustStock(
+  itemId: string, delta: number, reason: LedgerReason, refType: string, refId: string,
+  note: string, user: string,
+): Promise<number> {
+  return withTx(() => adjustInTx(itemId, delta, reason, refType, refId, note, user));
+}
+
+export interface BatchOp { itemId: string; delta: number; reason: LedgerReason; note: string }
+/** All-or-nothing batch (bulk scan Confirm All). Throws on oversell — nothing applies. */
+export async function applyStockBatch(ops: BatchOp[], refType: string, refId: string, user: string): Promise<void> {
+  await withTx(async () => {
+    for (const op of ops) {
+      await adjustInTx(op.itemId, op.delta, op.reason, refType, refId, op.note, user);
+    }
+  });
+}
+
+export async function getItemLedger(itemId: string, limit = 100): Promise<LedgerEntry[]> {
+  const rows = await all<Row>(
+    'SELECT * FROM stock_ledger WHERE item_id=? ORDER BY created_at DESC LIMIT ?',
+    [itemId, limit],
+  );
+  return rows.map(ledgerFrom);
+}
+
+export async function listRecentLedger(limit = 50, query = ''): Promise<Array<LedgerEntry & { itemName: string; sku: string }>> {
+  const rows = await all<Row>(
+    `SELECT l.*, i.name AS item_name, i.sku AS item_sku FROM stock_ledger l
+     LEFT JOIN items i ON i.id=l.item_id
+     WHERE (?='' OR i.name LIKE ? OR i.sku LIKE ? OR l.reason LIKE ?)
+     ORDER BY l.created_at DESC LIMIT ?`,
+    [query, `%${query}%`, `%${query}%`, `%${query}%`, limit],
+  );
+  return rows.map((r) => ({ ...ledgerFrom(r), itemName: r.item_name || 'Part', sku: r.item_sku || '' }));
+}
+
+export async function getLowStockItems(filter: 'ALL' | 'CRITICAL' | 'LOW' | 'OUT' = 'ALL'): Promise<Item[]> {
+  const rows = await all<Row>(
+    'SELECT * FROM items WHERE deleted_at=0 AND qty<=min_stock_level ORDER BY qty ASC, name ASC',
+  );
+  const items = rows.map(itemFrom);
+  if (filter === 'ALL') return items;
+  return items.filter((i) => stockLevel(i) === filter);
+}
+
+export async function recomputeQtyInTx(itemId: string): Promise<void> {
+  const r = await first<{ s: number }>('SELECT COALESCE(SUM(delta),0) AS s FROM stock_ledger WHERE item_id=?', [itemId]);
+  await run('UPDATE items SET qty=? WHERE id=?', [Math.floor(r?.s || 0), itemId]);
+}
+
+export async function recomputeAllQty(): Promise<void> {
+  const rows = await all<Row>('SELECT id FROM items');
+  await withTx(async () => {
+    for (const r of rows) await recomputeQtyInTx(String(r.id));
+  });
+}
+
+// ── Dashboard / counts ─────────────────────────────────────────────────────────
+export interface DashboardStats {
+  partCount: number;
+  totalUnits: number;
+  todaySales: number;
+  todayOrders: number;
+  weekSales: number;
+  lowCount: number;
+  outCount: number;
+  totalUdhaar: number;
+  dueCustomers: number;
+  inventoryValue: number;
+  topMoving: Array<{ itemId: string; name: string; sku: string; photoUri: string; soldQty: number; revenue: number; price: number }>;
+  recentMovements: Array<LedgerEntry & { itemName: string; sku: string }>;
+  lowItems: Item[];
+  categoryCounts: Array<{ name: string; count: number }>;
+}
+
+export async function getDashboardStats(): Promise<DashboardStats> {
+  const now = Date.now();
+  const tStart = dayStart(now);
+  const wStart = tStart - 6 * 86400000;
+  const agg = await first<Row>(
+    `SELECT COUNT(*) AS parts, COALESCE(SUM(qty),0) AS units,
+       COALESCE(SUM(qty*COALESCE(purchase_price,0)),0) AS inv_value FROM items WHERE deleted_at=0`,
+  );
+  const today = await first<Row>(
+    `SELECT COALESCE(SUM(total),0) AS sales, COUNT(*) AS orders FROM invoices WHERE created_at>=?`,
+    [tStart],
+  );
+  const week = await first<Row>(
+    'SELECT COALESCE(SUM(total),0) AS sales FROM invoices WHERE created_at>=?',
+    [wStart],
+  );
+  const lowRows = await all<Row>(
+    'SELECT * FROM items WHERE deleted_at=0 AND qty<=min_stock_level ORDER BY qty ASC LIMIT 5',
+  );
+  const lowAll = await all<Row>('SELECT qty,min_stock_level FROM items WHERE deleted_at=0 AND qty<=min_stock_level');
+  const udhaar = await first<Row>(
+    'SELECT COALESCE(SUM(due_balance),0) AS total FROM customers WHERE deleted_at=0 AND due_balance>0',
+  );
+  const dueCust = await first<Row>('SELECT COUNT(*) AS c FROM customers WHERE deleted_at=0 AND due_balance>0');
+  const topRows = await all<Row>(
+    `SELECT item_id, name, sku, SUM(qty) AS sold, SUM(amount) AS rev, price
+     FROM invoice_lines WHERE created_at>=? GROUP BY item_id ORDER BY sold DESC LIMIT 5`,
+    [wStart],
+  );
+  const photoOf = new Map<string, string>();
+  for (const tr of topRows) {
+    const it = await getItem(String(tr.item_id));
+    if (it) photoOf.set(it.id, it.photoUri);
+  }
+  const movements = await listRecentLedger(8);
+  const catRows = await all<Row>(
+    'SELECT category, COUNT(*) AS c FROM items WHERE deleted_at=0 GROUP BY category',
+  );
+  const catMap = new Map<string, number>();
+  for (const r of catRows) catMap.set(String(r.category || ''), +r.c || 0);
+  const cats = await listCategories();
+  return {
+    partCount: +(agg?.parts || 0),
+    totalUnits: +(agg?.units || 0),
+    todaySales: +(today?.sales || 0),
+    todayOrders: +(today?.orders || 0),
+    weekSales: +(week?.sales || 0),
+    lowCount: lowAll.length,
+    outCount: lowAll.filter((r) => (+r.qty || 0) <= 0).length,
+    totalUdhaar: +(udhaar?.total || 0),
+    dueCustomers: +(dueCust?.c || 0),
+    inventoryValue: +(agg?.inv_value || 0),
+    topMoving: topRows.map((r) => ({
+      itemId: String(r.item_id), name: String(r.name || ''), sku: String(r.sku || ''),
+      photoUri: photoOf.get(String(r.item_id)) || '', soldQty: +r.sold || 0,
+      revenue: +r.rev || 0, price: +r.price || 0,
+    })),
+    recentMovements: movements,
+    lowItems: lowRows.map(itemFrom),
+    categoryCounts: cats.map((c) => ({ name: c, count: catMap.get(c) || 0 })),
+  };
+}
+
+export async function getBrandCounts(): Promise<Array<{ name: string; count: number }>> {
+  const rows = await all<Row>(
+    'SELECT brand, COUNT(*) AS c FROM items WHERE deleted_at=0 GROUP BY brand',
+  );
+  const map = new Map<string, number>();
+  for (const r of rows) map.set(String(r.brand || ''), +r.c || 0);
+  const opts = await listBrandOptions();
+  return opts.map((name) => ({ name, count: map.get(name) || 0 }));
+}
+
+// ── Customers & Khata (Udhaar) ─────────────────────────────────────────────────
+async function recalcCustomerDueInTx(customerId: string): Promise<number> {
+  const c = await first<Row>('SELECT opening_due FROM customers WHERE id=?', [customerId]);
+  if (!c) return 0;
+  const s = await first<{ s: number }>(
+    'SELECT COALESCE(SUM(amount),0) AS s FROM khata_entries WHERE customer_id=?',
+    [customerId],
+  );
+  const due = round2((+c.opening_due || 0) + (s ? (+s.s || 0) : 0));
+  await run('UPDATE customers SET due_balance=?, updated_at=? WHERE id=?', [due, Date.now(), customerId]);
+  const row = await first<Row>('SELECT * FROM customers WHERE id=?', [customerId]);
+  if (row) await enqueueInTx('customers', customerId, 'upsert', row);
+  return due;
+}
+
+export async function listCustomers(search = ''): Promise<Customer[]> {
+  const like = `%${search.trim()}%`;
+  const rows = await all<Row>(
+    `SELECT * FROM customers WHERE deleted_at=0 AND (?='' OR name LIKE ? OR phone LIKE ?)
+     ORDER BY due_balance DESC, name ASC`,
+    [search.trim(), like, like],
+  );
+  return rows.map(customerFrom);
+}
+
+export async function getCustomer(id: string): Promise<Customer | null> {
+  const r = await first<Row>('SELECT * FROM customers WHERE id=? AND deleted_at=0', [id]);
+  return r ? customerFrom(r) : null;
+}
+
+export async function createCustomer(input: {
+  name: string; phone?: string; address?: string; type?: string; gstin?: string; openingDue?: number;
+}, user: string): Promise<Customer> {
+  const now = Date.now();
+  const id = uid();
+  const cust: Customer = {
+    id, name: input.name.trim(), phone: (input.phone || '').trim(), address: input.address || '',
+    type: input.type || 'Retail', gstin: input.gstin || '',
+    openingDue: round2(input.openingDue || 0), dueBalance: round2(input.openingDue || 0),
+    shopId: LOCAL_SHOP_ID, createdAt: now, updatedAt: now, deletedAt: 0,
+  };
+  await withTx(async () => {
+    await run(
+      'INSERT INTO customers(id,name,phone,address,type,gstin,opening_due,due_balance,shop_id,created_at,updated_at,deleted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)',
+      [id, cust.name, cust.phone, cust.address, cust.type, cust.gstin, cust.openingDue, cust.dueBalance, cust.shopId, now, now],
+    );
+    if (cust.openingDue !== 0) {
+      const kid = uid();
+      await run(
+        'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [kid, id, '', 'OPENING', cust.openingDue, 'Credit', 'Opening udhaar balance', user, LOCAL_SHOP_ID, now],
+      );
+      const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+      if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+      await recalcCustomerDueInTx(id);
+    }
+    const row = await first<Row>('SELECT * FROM customers WHERE id=?', [id]);
+    if (row) await enqueueInTx('customers', id, 'upsert', row);
+  });
+  void user;
+  const saved = await getCustomer(id);
+  return saved || cust;
+}
+
+export async function updateCustomer(id: string, patch: Partial<Customer>): Promise<Customer> {
+  const cur = await getCustomer(id);
+  if (!cur) throw new Error('Customer not found');
+  const next: Customer = { ...cur, ...patch, id: cur.id };
+  await withTx(async () => {
+    await run(
+      'UPDATE customers SET name=?,phone=?,address=?,type=?,gstin=?,opening_due=?,updated_at=? WHERE id=?',
+      [next.name, next.phone, next.address, next.type, next.gstin, next.openingDue, Date.now(), id],
+    );
+    await recalcCustomerDueInTx(id);
+    const row = await first<Row>('SELECT * FROM customers WHERE id=?', [id]);
+    if (row) await enqueueInTx('customers', id, 'upsert', row);
+  });
+  const saved = await getCustomer(id);
+  return saved || next;
+}
+
+export async function deleteCustomer(id: string): Promise<void> {
+  const c = await getCustomer(id);
+  if (!c) return;
+  if (c.dueBalance > 0) throw new Error('Customer has outstanding udhaar — record payment first');
+  await withTx(async () => {
+    await run('UPDATE customers SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
+    const row = await first<Row>('SELECT * FROM customers WHERE id=?', [id]);
+    if (row) await enqueueInTx('customers', id, 'delete', row);
+  });
+}
+
+export async function getKhataEntries(customerId: string): Promise<KhataEntry[]> {
+  const rows = await all<Row>(
+    'SELECT * FROM khata_entries WHERE customer_id=? ORDER BY created_at DESC',
+    [customerId],
+  );
+  return rows.map(khataFrom);
+}
+
+export async function getCustomerHisab(customerId: string): Promise<{ due: number; paidTotal: number; billedTotal: number }> {
+  const c = await getCustomer(customerId);
+  const entries = await getKhataEntries(customerId);
+  const paidTotal = round2(-entries.filter((e) => e.amount < 0).reduce((s, e) => s + e.amount, 0));
+  const billedTotal = round2(entries.filter((e) => e.amount > 0).reduce((s, e) => s + e.amount, 0));
+  return { due: c ? c.dueBalance : 0, paidTotal, billedTotal };
+}
+
+/** Adds a due-side or payment-side khata entry and reallocates invoice payments FIFO. */
+export async function recordKhataPayment(
+  customerId: string, amount: number, mode: string, note: string, user: string,
+): Promise<number> {
+  const amt = round2(amount);
+  if (!(amt > 0)) throw new Error('Enter a payment amount greater than 0');
+  const cust = await getCustomer(customerId);
+  if (!cust) throw new Error('Customer not found');
+  if (amt > cust.dueBalance + 0.001 && cust.dueBalance >= 0) {
+    throw new Error(`Payment cannot exceed due balance of ₹${cust.dueBalance}`);
+  }
+  let invoiceIdUsed = '';
+  await withTx(async () => {
+    const kid = uid();
+    await run(
+      'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [kid, customerId, '', 'PAYMENT', -amt, mode, note || 'Udhaar payment', user, LOCAL_SHOP_ID, Date.now()],
+    );
+    const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+    if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+    // FIFO allocate against oldest unpaid invoices of this customer.
+    let remaining = amt;
+    const invs = await all<Row>(
+      `SELECT * FROM invoices WHERE customer_id=? AND status<>'Paid' ORDER BY created_at ASC`,
+      [customerId],
+    );
+    for (const inv of invs) {
+      if (remaining <= 0.001) break;
+      const dueInv = round2((+inv.total || 0) - (+inv.paid_amount || 0));
+      if (dueInv <= 0) continue;
+      const pay = Math.min(dueInv, remaining);
+      const newPaid = round2((+inv.paid_amount || 0) + pay);
+      const newStatus: InvoiceStatus = newPaid >= (+inv.total || 0) - 0.001 ? 'Paid' : 'Partial';
+      await run('UPDATE invoices SET paid_amount=?, status=?, updated_at=? WHERE id=?', [newPaid, newStatus, Date.now(), inv.id]);
+      const irow = await first<Row>('SELECT * FROM invoices WHERE id=?', [inv.id]);
+      if (irow) await enqueueInTx('invoices', inv.id, 'upsert', irow);
+      if (!invoiceIdUsed) invoiceIdUsed = String(inv.id);
+      remaining = round2(remaining - pay);
+    }
+    await recalcCustomerDueInTx(customerId);
+  });
+  void invoiceIdUsed;
+  const after = await getCustomer(customerId);
+  return after ? after.dueBalance : 0;
+}
+
+export async function addKhataEntry(
+  customerId: string, deltaAmount: number, note: string, user: string,
+): Promise<number> {
+  const amt = round2(deltaAmount);
+  if (amt === 0) throw new Error('Enter an amount');
+  await withTx(async () => {
+    const kid = uid();
+    await run(
+      'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [kid, customerId, '', amt > 0 ? 'ADJUSTMENT' : 'PAYMENT', amt, amt > 0 ? 'Credit' : 'Cash', note, user, LOCAL_SHOP_ID, Date.now()],
+    );
+    const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+    if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+    await recalcCustomerDueInTx(customerId);
+  });
+  const after = await getCustomer(customerId);
+  return after ? after.dueBalance : 0;
+}
+
+// ── Invoices ───────────────────────────────────────────────────────────────────
+export interface CreateInvoiceInput {
+  customerId: string; // '' = walk-in
+  customerName: string;
+  customerPhone: string;
+  lines: Array<{ itemId: string; qty: number; price?: number }>;
+  customerGstin?: string;
+  discount: number;
+  paidAmount: number;
+  paymentMode: string;
+  intraState: boolean;
+  notes?: string;
+  user: string;
+}
+
+export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice> {
+  if (!input.lines.length) throw new Error('Cart is empty');
+  const now = Date.now();
+  let created: Invoice | null = null;
+  await withTx(async () => {
+    // Resolve lines + stock guard BEFORE any mutation.
+    interface RL { item: Item; qty: number; gross: number; price: number }
+    const resolved: RL[] = [];
+    let subtotal = 0;
+    for (const l of input.lines) {
+      const item = await getItem(l.itemId);
+      if (!item) throw new Error('A cart item no longer exists — review the cart');
+      const qty = Math.floor(l.qty);
+      if (qty <= 0) throw new Error(`Invalid qty for ${item.name}`);
+      if (qty > item.qty) throw new Error(`OVERSELL: only ${item.qty} pcs of ${item.name} in stock`);
+      const unit = l.price !== undefined && l.price >= 0 ? round2(l.price) : item.sellingPrice;
+      const gross = round2(unit * qty);
+      subtotal = round2(subtotal + gross);
+      resolved.push({ item, qty, gross, price: unit });
+    }
+    const discount = Math.min(round2(input.discount || 0), subtotal);
+    const taxableTotal = round2(subtotal - discount);
+    const paid = Math.min(Math.max(0, round2(input.paidAmount || 0)), round2(taxableTotal));
+    void paid;
+
+    let cgst = 0, sgst = 0, igst = 0, gstTotal = 0;
+    const lineRows: Array<Row & { rl: RL }> = [];
+    for (const rl of resolved) {
+      const share = subtotal > 0 ? (discount * rl.gross) / subtotal : 0;
+      const taxable = round2(rl.gross - share);
+      const g = gstSplit(taxable, rl.item.gstRate, input.intraState);
+      cgst = round2(cgst + g.cgst); sgst = round2(sgst + g.sgst); igst = round2(igst + g.igst); gstTotal = round2(gstTotal + g.gst);
+      lineRows.push({
+        rl, discountShare: round2(share), taxable,
+        cgst: g.cgst, sgst: g.sgst, igst: g.igst, gst: g.gst,
+      } as Row & { rl: RL });
+    }
+    const total = round2(taxableTotal + gstTotal);
+    const paidAmount = Math.min(Math.max(0, round2(input.paidAmount || 0)), total);
+    const status: InvoiceStatus = paidAmount >= total - 0.001 ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Pending';
+
+    const counterRow = await first<Row>("SELECT value FROM settings WHERE key='invoice_counter'");
+    const nextNo = (+(counterRow?.value || 0)) + 1;
+    await setSetting('invoice_counter', String(nextNo));
+    const invoiceNo = `HSH-${String(nextNo).padStart(4, '0')}`;
+
+    const invId = uid();
+    await run(
+      `INSERT INTO invoices(id,invoice_no,customer_id,customer_name,customer_phone,customer_gstin,subtotal,discount,
+        taxable,cgst,sgst,igst,gst_total,total,paid_amount,paid_at_sale,payment_mode,status,intra_state,
+        photo_uri,notes,created_by,shop_id,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [invId, invoiceNo, input.customerId || '', input.customerName || 'Walk-in Customer',
+        input.customerPhone || '', input.customerGstin || '', subtotal, discount, taxableTotal, cgst, sgst, igst, gstTotal,
+        total, paidAmount, paidAmount, input.paymentMode || 'Cash', status, input.intraState ? 1 : 0,
+        '', input.notes || '', input.user, LOCAL_SHOP_ID, now, now],
+    );
+    for (const lr of lineRows) {
+      const lid = uid();
+      const amount = round2(lr.taxable + lr.gst);
+      await run(
+        `INSERT INTO invoice_lines(id,invoice_id,item_id,name,sku,qty,price,purchase_price,gst_rate,
+          discount_share,taxable,cgst,sgst,igst,amount,shop_id,created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [lid, invId, lr.rl.item.id, lr.rl.item.name, lr.rl.item.sku, lr.rl.qty,
+          lr.rl.price, lr.rl.item.purchasePrice, lr.rl.item.gstRate,
+          lr.discountShare, lr.taxable, lr.cgst, lr.sgst, lr.igst, amount,
+          LOCAL_SHOP_ID, now],
+      );
+      const lrow = await first<Row>('SELECT * FROM invoice_lines WHERE id=?', [lid]);
+      if (lrow) await enqueueInTx('invoice_lines', lid, 'upsert', lrow);
+      await adjustInTx(lr.rl.item.id, -lr.rl.qty, 'SALE', 'invoice', invId, `Sold ${invoiceNo}`, input.user);
+    }
+    const invRow = await first<Row>('SELECT * FROM invoices WHERE id=?', [invId]);
+    if (invRow) await enqueueInTx('invoices', invId, 'upsert', invRow);
+
+    if (input.customerId) {
+      const dueAmt = round2(total - paidAmount);
+      const kid = uid();
+      await run(
+        'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [kid, input.customerId, invId, 'SALE_DUE', total, 'Credit', `Invoice ${invoiceNo}`, input.user, LOCAL_SHOP_ID, now],
+      );
+      const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+      if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+      if (paidAmount > 0) {
+        const pid = uid();
+        await run(
+          'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          [pid, input.customerId, invId, 'PAYMENT', -paidAmount, input.paymentMode || 'Cash', `Paid at billing ${invoiceNo}`, input.user, LOCAL_SHOP_ID, now],
+        );
+        const prow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [pid]);
+        if (prow) await enqueueInTx('khata_entries', pid, 'upsert', prow);
+      }
+      void dueAmt;
+      await recalcCustomerDueInTx(input.customerId);
+    }
+    const saved = await first<Row>('SELECT * FROM invoices WHERE id=?', [invId]);
+    created = saved ? invoiceFrom(saved) : null;
+  });
+  if (!created) throw new Error('Invoice was not created');
+  return created;
+}
+
+export async function listInvoices(search = '', limit = 100): Promise<Invoice[]> {
+  const like = `%${search.trim()}%`;
+  const rows = await all<Row>(
+    `SELECT * FROM invoices WHERE (?='' OR invoice_no LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ?)
+     ORDER BY created_at DESC LIMIT ?`,
+    [search.trim(), like, like, like, limit],
+  );
+  return rows.map(invoiceFrom);
+}
+
+export async function getInvoice(id: string): Promise<Invoice | null> {
+  const r = await first<Row>('SELECT * FROM invoices WHERE id=?', [id]);
+  return r ? invoiceFrom(r) : null;
+}
+
+export async function getInvoiceLines(invoiceId: string): Promise<InvoiceLine[]> {
+  const rows = await all<Row>('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY created_at ASC', [invoiceId]);
+  return rows.map(lineFrom);
+}
+
+export async function attachInvoicePhoto(invoiceId: string, uri: string): Promise<void> {
+  await withTx(async () => {
+    await run('UPDATE invoices SET photo_uri=?, updated_at=? WHERE id=?', [uri, Date.now(), invoiceId]);
+    const row = await first<Row>('SELECT * FROM invoices WHERE id=?', [invoiceId]);
+    if (row) await enqueueInTx('invoices', invoiceId, 'upsert', row);
+  });
+}
+
+/** Pay against a (possibly walk-in) invoice directly — no khata customer needed. */
+export async function applyInvoicePayment(
+  invoiceId: string, amount: number, mode: string, user: string,
+): Promise<Invoice> {
+  const amt = round2(amount);
+  if (!(amt > 0)) throw new Error('Enter an amount greater than 0');
+  const inv = await getInvoice(invoiceId);
+  if (!inv) throw new Error('Invoice not found');
+  const due = round2(inv.total - inv.paidAmount);
+  if (amt > due + 0.001) throw new Error(`Amount exceeds invoice due of ₹${due}`);
+  await withTx(async () => {
+    const newPaid = round2(inv.paidAmount + amt);
+    const status: InvoiceStatus = newPaid >= inv.total - 0.001 ? 'Paid' : 'Partial';
+    await run('UPDATE invoices SET paid_amount=?, status=?, updated_at=? WHERE id=?', [newPaid, status, Date.now(), invoiceId]);
+    const row = await first<Row>('SELECT * FROM invoices WHERE id=?', [invoiceId]);
+    if (row) await enqueueInTx('invoices', invoiceId, 'upsert', row);
+    if (inv.customerId) {
+      const kid = uid();
+      await run(
+        'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [kid, inv.customerId, invoiceId, 'PAYMENT', -amt, mode, `Payment for ${inv.invoiceNo}`, user, LOCAL_SHOP_ID, Date.now()],
+      );
+      const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+      if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+      await recalcCustomerDueInTx(inv.customerId);
+    }
+  });
+  const after = await getInvoice(invoiceId);
+  if (!after) throw new Error('Invoice not found');
+  return after;
+}
+
+// ── Suppliers & Purchase Orders ────────────────────────────────────────────────
+export async function listSuppliers(search = ''): Promise<Supplier[]> {
+  const like = `%${search.trim()}%`;
+  const rows = await all<Row>(
+    `SELECT * FROM suppliers WHERE deleted_at=0 AND (?='' OR name LIKE ? OR phone LIKE ? OR gstin LIKE ?)
+     ORDER BY name ASC`,
+    [search.trim(), like, like, like],
+  );
+  return rows.map(supplierFrom);
+}
+export async function getSupplier(id: string): Promise<Supplier | null> {
+  const r = await first<Row>('SELECT * FROM suppliers WHERE id=? AND deleted_at=0', [id]);
+  return r ? supplierFrom(r) : null;
+}
+export async function createSupplier(input: { name: string; phone?: string; email?: string; address?: string; gstin?: string }, _user: string): Promise<Supplier> {
+  const now = Date.now();
+  const id = uid();
+  const sup: Supplier = {
+    id, name: input.name.trim(), phone: input.phone || '', email: input.email || '',
+    address: input.address || '', gstin: input.gstin || '',
+    shopId: LOCAL_SHOP_ID, createdAt: now, updatedAt: now, deletedAt: 0,
+  };
+  await withTx(async () => {
+    await run(
+      'INSERT INTO suppliers(id,name,phone,email,address,gstin,shop_id,created_at,updated_at,deleted_at) VALUES(?,?,?,?,?,?,?,?,?,0)',
+      [id, sup.name, sup.phone, sup.email, sup.address, sup.gstin, sup.shopId, now, now],
+    );
+    const row = await first<Row>('SELECT * FROM suppliers WHERE id=?', [id]);
+    if (row) await enqueueInTx('suppliers', id, 'upsert', row);
+  });
+  void _user;
+  return sup;
+}
+export async function updateSupplier(id: string, patch: Partial<Supplier>): Promise<Supplier> {
+  const cur = await getSupplier(id);
+  if (!cur) throw new Error('Supplier not found');
+  const next = { ...cur, ...patch, id: cur.id };
+  await withTx(async () => {
+    await run('UPDATE suppliers SET name=?,phone=?,email=?,address=?,gstin=?,updated_at=? WHERE id=?',
+      [next.name, next.phone, next.email, next.address, next.gstin, Date.now(), id]);
+    await run('UPDATE purchase_orders SET supplier_name=? WHERE supplier_id=?', [next.name, id]);
+    const row = await first<Row>('SELECT * FROM suppliers WHERE id=?', [id]);
+    if (row) await enqueueInTx('suppliers', id, 'upsert', row);
+  });
+  const saved = await getSupplier(id);
+  return saved || next;
+}
+export async function deleteSupplier(id: string): Promise<void> {
+  await withTx(async () => {
+    await run('UPDATE suppliers SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
+    const row = await first<Row>('SELECT * FROM suppliers WHERE id=?', [id]);
+    if (row) await enqueueInTx('suppliers', id, 'delete', row);
+  });
+}
+
+export interface POLineInput { itemId?: string; name: string; sku?: string; qty: number; purchasePrice: number; sellingPrice?: number; gstRate?: number }
+
+export async function createPO(
+  supplierId: string, supplierName: string, lines: POLineInput[], notes: string, _user: string,
+): Promise<PurchaseOrder> {
+  if (!lines.length) throw new Error('Add at least one PO line');
+  const now = Date.now();
+  let created: PurchaseOrder | null = null;
+  await withTx(async () => {
+    const counterRow = await first<Row>("SELECT value FROM settings WHERE key='po_counter'");
+    const nextNo = (+(counterRow?.value || 0)) + 1;
+    await setSetting('po_counter', String(nextNo));
+    const poNo = `PO-${String(nextNo).padStart(4, '0')}`;
+    const total = round2(lines.reduce((s, l) => s + l.purchasePrice * Math.floor(l.qty), 0));
+    const id = uid();
+    await run(
+      'INSERT INTO purchase_orders(id,po_no,supplier_id,supplier_name,status,total,notes,shop_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [id, poNo, supplierId || '', supplierName || 'Local Purchase', 'Open', total, notes || '', LOCAL_SHOP_ID, now, now],
+    );
+    for (const l of lines) {
+      const lid = uid();
+      await run(
+        `INSERT INTO po_lines(id,po_id,item_id,name,sku,qty_ordered,qty_received,purchase_price,
+          selling_price,gst_rate,shop_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [lid, id, l.itemId || '', l.name.trim(), (l.sku || '').trim(), Math.floor(l.qty), 0,
+          round2(l.purchasePrice), round2(l.sellingPrice || 0), l.gstRate ?? 18, LOCAL_SHOP_ID, now, now],
+      );
+      const row = await first<Row>('SELECT * FROM po_lines WHERE id=?', [lid]);
+      if (row) await enqueueInTx('po_lines', lid, 'upsert', row);
+    }
+    const row = await first<Row>('SELECT * FROM purchase_orders WHERE id=?', [id]);
+    if (row) await enqueueInTx('purchase_orders', id, 'upsert', row);
+    created = row ? poFrom(row) : null;
+  });
+  void _user;
+  if (!created) throw new Error('PO was not created');
+  return created;
+}
+
+export async function listPOs(): Promise<PurchaseOrder[]> {
+  const rows = await all<Row>('SELECT * FROM purchase_orders ORDER BY created_at DESC');
+  return rows.map(poFrom);
+}
+export async function getPOLines(poId: string): Promise<POLine[]> {
+  const rows = await all<Row>('SELECT * FROM po_lines WHERE po_id=? ORDER BY created_at ASC', [poId]);
+  return rows.map(poLineFrom);
+}
+
+async function refreshPOStatusInTx(poId: string): Promise<void> {
+  const lines = await all<Row>('SELECT qty_ordered,qty_received FROM po_lines WHERE po_id=?', [poId]);
+  const ordered = lines.reduce((s, l) => s + (+l.qty_ordered || 0), 0);
+  const received = lines.reduce((s, l) => s + (+l.qty_received || 0), 0);
+  const status: POStatus = received <= 0 ? 'Open' : received >= ordered ? 'Received' : 'Partially Received';
+  await run('UPDATE purchase_orders SET status=?, updated_at=? WHERE id=?', [status, Date.now(), poId]);
+  const row = await first<Row>('SELECT * FROM purchase_orders WHERE id=?', [poId]);
+  if (row) await enqueueInTx('purchase_orders', poId, 'upsert', row);
+}
+
+/** Receives qty against a PO line: creates the part if it does not exist yet, then stock-in. */
+export async function receivePOLine(poLineId: string, qty: number, user: string): Promise<POLine> {
+  const q = Math.floor(qty);
+  if (q <= 0) throw new Error('Enter qty to receive');
+  let result: POLine | null = null;
+  await withTx(async () => {
+    const lrow = await first<Row>('SELECT * FROM po_lines WHERE id=?', [poLineId]);
+    if (!lrow) throw new Error('PO line not found');
+    const line = poLineFrom(lrow);
+    const remaining = line.qtyOrdered - line.qtyReceived;
+    if (q > remaining) throw new Error(`Only ${remaining} pcs pending on this line`);
+    let itemId = line.itemId;
+    if (!itemId) {
+      const existing = await findItemBySkuOrName(line.sku, line.name);
+      if (existing) {
+        itemId = existing.id;
+      } else {
+        itemId = uid();
+        const now = Date.now();
+        await run(
+          `INSERT INTO items(id,name,sku,oem,barcode,brand,category,car_fitment,purchase_price,selling_price,
+            gst_rate,hsn,warranty_months,warehouse,rack,shelf,bin,qty,min_stock_level,photo_uri,
+            supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+          [itemId, line.name, line.sku || line.name, '', line.sku || '', '', '', '', line.purchasePrice,
+            line.sellingPrice || line.purchasePrice, line.gstRate, '', 0, '', '', '', '', 0, 5, '', '', '',
+            LOCAL_SHOP_ID, now, now],
+        );
+        await run(
+          'INSERT INTO stock_ledger(id,item_id,delta,qty_after,reason,ref_type,ref_id,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          [uid(), itemId, 0, 0, 'OPENING', 'item', itemId, 'Created from PO', user, LOCAL_SHOP_ID, now],
+        );
+        const irow = await itemRowInTx(itemId);
+        if (irow) await enqueueInTx('items', itemId, 'upsert', irow);
+      }
+      await run('UPDATE po_lines SET item_id=? WHERE id=?', [itemId, poLineId]);
+    }
+    await adjustInTx(itemId, q, 'PO_RECEIVE', 'po', line.poId, `Received against PO line`, user);
+    await run(
+      'UPDATE po_lines SET qty_received=qty_received+?, updated_at=? WHERE id=?',
+      [q, Date.now(), poLineId],
+    );
+    const newRow = await first<Row>('SELECT * FROM po_lines WHERE id=?', [poLineId]);
+    if (newRow) await enqueueInTx('po_lines', poLineId, 'upsert', newRow);
+    result = newRow ? poLineFrom(newRow) : null;
+    await refreshPOStatusInTx(line.poId);
+  });
+  if (!result) throw new Error('Receive failed');
+  return result;
+}
+
+export async function cancelPO(poId: string): Promise<void> {
+  await withTx(async () => {
+    await run("UPDATE purchase_orders SET status='Cancelled', updated_at=? WHERE id=?", [Date.now(), poId]);
+    const row = await first<Row>('SELECT * FROM purchase_orders WHERE id=?', [poId]);
+    if (row) await enqueueInTx('purchase_orders', poId, 'upsert', row);
+  });
+}
+
+// ── Supplier invoice (OCR) stock-in ────────────────────────────────────────────
+export interface OcrLineInput { name: string; sku?: string; qty: number; purchasePrice: number; sellingPrice?: number; gstRate?: number }
+export async function createSupplierInvoiceWithStock(
+  supplierId: string, supplierName: string, invoiceNo: string, photoUri: string,
+  lines: OcrLineInput[], user: string,
+): Promise<{ invoice: SupplierInvoice; createdItems: number; updatedItems: number }> {
+  if (!lines.length) throw new Error('No lines to add');
+  const now = Date.now();
+  const sid = uid();
+  const total = round2(lines.reduce((s, l) => s + l.purchasePrice * Math.floor(l.qty), 0));
+  let createdItems = 0, updatedItems = 0;
+  const inv: SupplierInvoice = {
+    id: sid, supplierId: supplierId || '', supplierName: supplierName || 'Local Purchase',
+    invoiceNo: invoiceNo || '', photoUri: photoUri || '', total, notes: '',
+    shopId: LOCAL_SHOP_ID, createdAt: now,
+  };
+  await withTx(async () => {
+    await run(
+      'INSERT INTO supplier_invoices(id,supplier_id,supplier_name,invoice_no,photo_uri,total,notes,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      [sid, inv.supplierId, inv.supplierName, inv.invoiceNo, inv.photoUri, inv.total, '', LOCAL_SHOP_ID, now],
+    );
+    const srow = await first<Row>('SELECT * FROM supplier_invoices WHERE id=?', [sid]);
+    if (srow) await enqueueInTx('supplier_invoices', sid, 'upsert', srow);
+    for (const l of lines) {
+      const q = Math.floor(l.qty);
+      if (q <= 0 || !l.name.trim()) continue;
+      const existing = await findItemBySkuOrName(l.sku || '', l.name);
+      let itemId: string;
+      if (existing) {
+        itemId = existing.id;
+        updatedItems++;
+        await run('UPDATE items SET purchase_price=?, selling_price=CASE WHEN selling_price=0 THEN ? ELSE selling_price END, supplier_id=?, updated_at=? WHERE id=?',
+          [round2(l.purchasePrice), round2(l.sellingPrice || l.purchasePrice), supplierId || existing.supplierId, now, itemId]);
+      } else {
+        itemId = uid();
+        createdItems++;
+        await run(
+          `INSERT INTO items(id,name,sku,oem,barcode,brand,category,car_fitment,purchase_price,selling_price,
+            gst_rate,hsn,warranty_months,warehouse,rack,shelf,bin,qty,min_stock_level,photo_uri,
+            supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+          [itemId, l.name.trim(), (l.sku || l.name).trim(), '', (l.sku || '').trim(), '', '', '',
+            round2(l.purchasePrice), round2(l.sellingPrice || l.purchasePrice), l.gstRate ?? 18, '', 0,
+            '', '', '', '', 0, 5, '', supplierId || '', '', LOCAL_SHOP_ID, now, now],
+        );
+        await run(
+          'INSERT INTO stock_ledger(id,item_id,delta,qty_after,reason,ref_type,ref_id,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          [uid(), itemId, 0, 0, 'OPENING', 'item', itemId, 'Created from supplier invoice', user, LOCAL_SHOP_ID, now],
+        );
+      }
+      await adjustInTx(itemId, q, 'SUPPLIER_INVOICE_IN', 'supplier_invoice', sid, `Supplier invoice ${inv.invoiceNo}`, user);
+    }
+  });
+  return { invoice: inv, createdItems, updatedItems };
+}
+
+export async function listSupplierInvoices(limit = 30): Promise<SupplierInvoice[]> {
+  const rows = await all<Row>('SELECT * FROM supplier_invoices ORDER BY created_at DESC LIMIT ?', [limit]);
+  return rows.map((r) => ({
+    id: r.id, supplierId: r.supplier_id || '', supplierName: r.supplier_name || '',
+    invoiceNo: r.invoice_no || '', photoUri: r.photo_uri || '', total: +r.total || 0,
+    notes: r.notes || '', shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
+  }));
+}
+
+export async function recordSupplierPayment(
+  supplierId: string, amount: number, mode: string, note: string, user: string,
+): Promise<void> {
+  const amt = round2(amount);
+  if (!(amt > 0)) throw new Error('Enter an amount greater than 0');
+  const payable = await getSupplierPayable(supplierId);
+  if (amt > payable + 0.001 && payable >= 0) throw new Error(`Payment exceeds payable ${payable}`);
+  await withTx(async () => {
+    const id = uid();
+    await run(
+      'INSERT INTO supplier_payments(id,supplier_id,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?)',
+      [id, supplierId, amt, mode, note || 'Supplier payment', user, LOCAL_SHOP_ID, Date.now()],
+    );
+    const row = await first<Row>('SELECT * FROM supplier_payments WHERE id=?', [id]);
+    if (row) await enqueueInTx('supplier_payments', id, 'upsert', row);
+  });
+}
+
+export async function listSupplierPayments(supplierId: string): Promise<SupplierPayment[]> {
+  const rows = await all<Row>(
+    'SELECT * FROM supplier_payments WHERE supplier_id=? ORDER BY created_at DESC',
+    [supplierId],
+  );
+  return rows.map((r) => ({
+    id: r.id, supplierId: r.supplier_id || '', amount: +r.amount || 0, mode: r.mode || '',
+    note: r.note || '', createdBy: r.created_by || '', shopId: r.shop_id || LOCAL_SHOP_ID,
+    createdAt: +r.created_at || 0,
+  }));
+}
+
+/** Payable = GRN-received PO value + supplier-bill value − payments made. */
+export async function getSupplierPayable(supplierId: string): Promise<number> {
+  if (!supplierId) return 0;
+  const po = await first<{ v: number }>(
+    `SELECT COALESCE(SUM(pl.qty_received * pl.purchase_price),0) AS v
+     FROM po_lines pl JOIN purchase_orders po ON po.id = pl.po_id WHERE po.supplier_id=?`,
+    [supplierId],
+  );
+  const bills = await first<{ v: number }>(
+    'SELECT COALESCE(SUM(total),0) AS v FROM supplier_invoices WHERE supplier_id=?',
+    [supplierId],
+  );
+  const pays = await first<{ v: number }>(
+    'SELECT COALESCE(SUM(amount),0) AS v FROM supplier_payments WHERE supplier_id=?',
+    [supplierId],
+  );
+  return round2((+(po?.v || 0)) + (+(bills?.v || 0)) - (+(pays?.v || 0)));
+}
+
+// ── Returns / Warranty ─────────────────────────────────────────────────────────
+export interface CreateReturnInput {
+  invoiceId: string; itemId: string; qty: number; type: string; reason: string;
+  refundAmount: number; restock: boolean; replacementItemId?: string; user: string;
+}
+export async function createReturn(input: CreateReturnInput): Promise<ReturnRecord> {
+  const item = await getItem(input.itemId);
+  if (!item) throw new Error('Part not found');
+  const qty = Math.floor(input.qty);
+  if (qty <= 0) throw new Error('Enter qty');
+  const inv = input.invoiceId ? await getInvoice(input.invoiceId) : null;
+  let purchasePrice = item.purchasePrice;
+  if (inv) {
+    const lines = await getInvoiceLines(inv.id);
+    const sold = lines.find((l) => l.itemId === item.id);
+    if (sold) {
+      purchasePrice = sold.purchasePrice;
+      if (qty > sold.qty) throw new Error(`Only ${sold.qty} pcs were sold on this invoice`);
+    }
+  }
+  const expiry = new Date();
+  if (inv) expiry.setTime(inv.createdAt);
+  expiry.setMonth(expiry.getMonth() + (item.warrantyMonths || 0));
+  const now = Date.now();
+  const id = uid();
+  const rec: ReturnRecord = {
+    id, invoiceId: input.invoiceId || '', itemId: item.id, itemName: item.name, sku: item.sku,
+    customerId: inv ? inv.customerId : '', customerName: inv ? inv.customerName : '',
+    qty, type: input.type, reason: input.reason || '', refundAmount: round2(input.refundAmount || 0),
+    purchasePrice, restocked: input.restock ? 1 : 0,
+    replacementItemId: input.replacementItemId || '',
+    warrantyExpiry: (item.warrantyMonths || 0) > 0 ? expiry.getTime() : 0,
+    createdBy: input.user, shopId: LOCAL_SHOP_ID, createdAt: now,
+  };
+  await withTx(async () => {
+    await run(
+      `INSERT INTO returns(id,invoice_id,item_id,item_name,sku,customer_id,customer_name,qty,type,
+        reason,refund_amount,purchase_price,restocked,replacement_item_id,warranty_expiry,created_by,shop_id,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, rec.invoiceId, rec.itemId, rec.itemName, rec.sku, rec.customerId, rec.customerName, rec.qty,
+        rec.type, rec.reason, rec.refundAmount, rec.purchasePrice, rec.restocked, rec.replacementItemId,
+        rec.warrantyExpiry, rec.createdBy, rec.shopId, now],
+    );
+    const rrow = await first<Row>('SELECT * FROM returns WHERE id=?', [id]);
+    if (rrow) await enqueueInTx('returns', id, 'upsert', rrow);
+    if (input.restock) {
+      await adjustInTx(item.id, qty, 'RETURN_IN', 'return', id, `${input.type}: ${input.reason}`, input.user);
+    }
+    if (inv && inv.customerId && rec.refundAmount > 0) {
+      const kid = uid();
+      await run(
+        'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [kid, inv.customerId, inv.id, 'RETURN', -rec.refundAmount, 'Cash', `Return refund ${inv.invoiceNo}`, input.user, LOCAL_SHOP_ID, now],
+      );
+      const krow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [kid]);
+      if (krow) await enqueueInTx('khata_entries', kid, 'upsert', krow);
+      await recalcCustomerDueInTx(inv.customerId);
+    }
+  });
+  return rec;
+}
+export async function listReturns(limit = 50): Promise<ReturnRecord[]> {
+  const rows = await all<Row>('SELECT * FROM returns ORDER BY created_at DESC LIMIT ?', [limit]);
+  return rows.map(returnFrom);
+}
+
+// ── Locations & Transfers ──────────────────────────────────────────────────────
+export async function listLocations(): Promise<LocationNode[]> {
+  const rows = await all<Row>('SELECT * FROM locations ORDER BY path ASC');
+  return rows.map((r) => ({
+    id: r.id, type: r.type || '', name: r.name || '', path: r.path || '',
+    shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
+  }));
+}
+export async function createLocation(type: string, name: string, parentPath: string): Promise<LocationNode> {
+  const clean = name.trim();
+  if (!clean) throw new Error('Location name required');
+  const path = parentPath ? `${parentPath} › ${clean}` : clean;
+  const id = uid();
+  const node: LocationNode = { id, type, name: clean, path, shopId: LOCAL_SHOP_ID, createdAt: Date.now() };
+  await withTx(async () => {
+    await run('INSERT INTO locations(id,type,name,path,shop_id,created_at) VALUES(?,?,?,?,?,?)',
+      [id, type, clean, path, LOCAL_SHOP_ID, node.createdAt]);
+    const row = await first<Row>('SELECT * FROM locations WHERE id=?', [id]);
+    if (row) await enqueueInTx('locations', id, 'upsert', row);
+  });
+  return node;
+}
+export async function deleteLocation(id: string): Promise<void> {
+  await withTx(async () => {
+    await run('DELETE FROM locations WHERE id=?', [id]);
+    await enqueueInTx('locations', id, 'delete', { id });
+  });
+}
+export async function getLocationCounts(): Promise<Array<{ node: LocationNode; parts: number; units: number }>> {
+  const nodes = await listLocations();
+  const items = await listItems({});
+  return nodes.map((node) => {
+    let parts = 0, units = 0;
+    for (const it of items) {
+      const p = locationPath(it);
+      if (p === node.path || p.startsWith(node.path + ' › ') || (node.type === 'Warehouse' && it.warehouse === node.name)) {
+        parts++; units += it.qty;
+      }
+    }
+    return { node, parts, units };
+  });
+}
+
+export interface TransferInput { warehouse: string; rack: string; shelf: string; bin: string }
+export async function transferStock(
+  itemId: string, qty: number, to: TransferInput, note: string, user: string,
+): Promise<{ movedItemId: string; split: boolean }> {
+  const q = Math.floor(qty);
+  if (q <= 0) throw new Error('Enter qty to transfer');
+  const item = await getItem(itemId);
+  if (!item) throw new Error('Part not found');
+  if (q > item.qty) throw new Error(`Only ${item.qty} pcs available to transfer`);
+  const fromPath = locationPath(item);
+  const toPath = [to.warehouse, to.rack, to.shelf, to.bin].filter(Boolean).join(' › ');
+  if (fromPath === toPath) throw new Error('Target location is the same as current location');
+  const now = Date.now();
+  let movedItemId = itemId;
+  let split = false;
+  await withTx(async () => {
+    if (q === item.qty) {
+      // Full move: update the part's location, audit with an OUT/IN pair (net 0).
+      await run('UPDATE items SET warehouse=?,rack=?,shelf=?,bin=?,updated_at=? WHERE id=?',
+        [to.warehouse, to.rack, to.shelf, to.bin, now, itemId]);
+      await adjustInTx(itemId, -q, 'TRANSFER_OUT', 'transfer', itemId, `To ${toPath} — ${note}`, user);
+      await adjustInTx(itemId, q, 'TRANSFER_IN', 'transfer', itemId, `From ${fromPath} — ${note}`, user);
+    } else {
+      // Partial: clone a lot at the target location, ledger TRANSFER_OUT/IN.
+      split = true;
+      const cloneId = uid();
+      await run(
+        `INSERT INTO items(id,name,sku,oem,barcode,brand,category,car_fitment,purchase_price,selling_price,
+          gst_rate,hsn,warranty_months,warehouse,rack,shelf,bin,qty,min_stock_level,photo_uri,
+          supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+        [cloneId, item.name, item.sku, item.oem, item.barcode, item.brand, item.category, item.carFitment,
+          item.purchasePrice, item.sellingPrice, item.gstRate, item.hsn, item.warrantyMonths,
+          to.warehouse, to.rack, to.shelf, to.bin, 0, item.minStockLevel, item.photoUri,
+          item.supplierId, item.notes, item.shopId, now, now],
+      );
+      await run(
+        'UPDATE items SET sub_category=?,unit=?,mrp=?,make=?,model=?,year=?,variant_engine=? WHERE id=?',
+        [item.subCategory, item.unit, item.mrp, item.make, item.model, item.year, item.variantEngine, cloneId],
+      );
+      await run(
+        'INSERT INTO stock_ledger(id,item_id,delta,qty_after,reason,ref_type,ref_id,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        [uid(), cloneId, 0, 0, 'OPENING', 'item', cloneId, `Split lot from ${fromPath}`, user, LOCAL_SHOP_ID, now],
+      );
+      const crow = await itemRowInTx(cloneId);
+      if (crow) await enqueueInTx('items', cloneId, 'upsert', crow);
+      await adjustInTx(itemId, -q, 'TRANSFER_OUT', 'transfer', cloneId, `To ${toPath} — ${note}`, user);
+      await adjustInTx(cloneId, q, 'TRANSFER_IN', 'transfer', itemId, `From ${fromPath} — ${note}`, user);
+      movedItemId = cloneId;
+    }
+    const tid = uid();
+    await run('INSERT INTO stock_transfers(id,item_id,item_name,qty,from_path,to_path,note,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      [tid, movedItemId, item.name, q, fromPath, toPath, note, LOCAL_SHOP_ID, now]);
+    const trow = await first<Row>('SELECT * FROM stock_transfers WHERE id=?', [tid]);
+    if (trow) await enqueueInTx('stock_transfers', tid, 'upsert', trow);
+  });
+  return { movedItemId, split };
+}
+export async function listTransfers(limit = 30): Promise<StockTransfer[]> {
+  const rows = await all<Row>('SELECT * FROM stock_transfers ORDER BY created_at DESC LIMIT ?', [limit]);
+  return rows.map((r) => ({
+    id: r.id, itemId: r.item_id || '', itemName: r.item_name || '', qty: +r.qty || 0,
+    fromPath: r.from_path || '', toPath: r.to_path || '', note: r.note || '',
+    shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
+  }));
+}
+
+// ── Staff ──────────────────────────────────────────────────────────────────────
+export async function listStaff(): Promise<StaffMember[]> {
+  const rows = await all<Row>('SELECT id,name,pin_hash,role,active,created_at FROM staff ORDER BY created_at ASC');
+  return rows.map((r) => ({
+    id: r.id, name: r.name || '', pinHash: r.pin_hash || '', role: r.role || 'staff',
+    active: +r.active || 0, createdAt: +r.created_at || 0,
+  }));
+}
+export async function createStaff(name: string, pin: string): Promise<StaffMember> {
+  const id = uid();
+  const member: StaffMember = {
+    id, name: name.trim(), pinHash: hashPin(pin, id), role: 'staff', active: 1, createdAt: Date.now(),
+  };
+  await run('INSERT INTO staff(id,name,pin_hash,role,active,created_at) VALUES(?,?,?,?,1,?)',
+    [id, member.name, member.pinHash, 'staff', member.createdAt]);
+  return member;
+}
+export async function setStaffPin(id: string, pin: string): Promise<void> {
+  await run('UPDATE staff SET pin_hash=? WHERE id=?', [hashPin(pin, id), id]);
+}
+export async function setStaffActive(id: string, active: boolean): Promise<void> {
+  await run('UPDATE staff SET active=? WHERE id=?', [active ? 1 : 0, id]);
+}
+export async function verifyStaffPin(id: string, pin: string): Promise<boolean> {
+  const m = (await listStaff()).find((s) => s.id === id);
+  return !!m && m.active === 1 && m.pinHash === hashPin(pin, id);
+}
+
+// ── Cart persistence ───────────────────────────────────────────────────────────
+export async function getCart(): Promise<CartLine[]> {
+  const raw = await getSetting('cart_json', '[]');
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((l) => l && typeof l.itemId === 'string') : [];
+  } catch { return []; }
+}
+export async function saveCart(lines: CartLine[]): Promise<void> {
+  await setSetting('cart_json', JSON.stringify(lines));
+}
+
+// ── Earnings (owner-only data; UI gates this, staff never see purchase price) ──
+export interface EarningsResult {
+  salesGross: number;
+  discount: number;
+  gstCollected: number;
+  totalBilled: number;
+  netEarning: number;
+  collected: number;
+  pendingUdhaar: number;
+  returnsTotal: number;
+  invoiceCount: number;
+  avgBill: number;
+  prevSalesGross: number;
+  prevTotalBilled: number;
+  byCategory: Array<{ name: string; qty: number; revenue: number; profit: number }>;
+  topParts: Array<{ name: string; sku: string; qty: number; revenue: number; profit: number }>;
+  daily: Array<{ dateKey: string; label: string; sales: number; count: number }>;
+  collectedByMode: { Cash: number; UPI: number; Card: number; Credit: number };
+  deadStock: Array<{ itemId: string; name: string; sku: string; qty: number; unit: string; costValue: number; lastMovementAt: number }>;
+}
+
+export async function getEarnings(fromTs: number, toTs: number): Promise<EarningsResult> {
+  const len = Math.max(1, toTs - fromTs);
+  const prevFrom = fromTs - len;
+  const prevTo = fromTs - 1;
+  const invs = await all<Row>('SELECT * FROM invoices WHERE created_at>=? AND created_at<=?', [fromTs, toTs]);
+  const prevInvs = await all<Row>('SELECT * FROM invoices WHERE created_at>=? AND created_at<=?', [prevFrom, prevTo]);
+  let salesGross = 0, discount = 0, gstCollected = 0, totalBilled = 0;
+  const catMap = new Map<string, { qty: number; revenue: number; profit: number }>();
+  const partMap = new Map<string, { name: string; sku: string; qty: number; revenue: number; profit: number }>();
+  const dayMap = new Map<string, { sales: number; count: number }>();
+  let netEarning = 0;
+  for (const r of invs) {
+    salesGross = round2(salesGross + (+r.subtotal || 0));
+    discount = round2(discount + (+r.discount || 0));
+    gstCollected = round2(gstCollected + (+r.gst_total || 0));
+    totalBilled = round2(totalBilled + (+r.total || 0));
+    const dk = toKey(new Date(+r.created_at));
+    const d = dayMap.get(dk) || { sales: 0, count: 0 };
+    d.sales = round2(d.sales + (+r.total || 0)); d.count += 1;
+    dayMap.set(dk, d);
+    const lines = await all<Row>('SELECT * FROM invoice_lines WHERE invoice_id=?', [r.id]);
+    for (const l of lines) {
+      const qty = +l.qty || 0;
+      const gross = (+l.price || 0) * qty;
+      const profit = gross - (+l.discount_share || 0) - (+l.purchase_price || 0) * qty;
+      netEarning += profit;
+      const item = await getItem(String(l.item_id));
+      const cat = item ? item.category || 'Uncategorised' : 'Uncategorised';
+      const c = catMap.get(cat) || { qty: 0, revenue: 0, profit: 0 };
+      c.qty += qty; c.revenue = round2(c.revenue + (+l.amount || 0)); c.profit = round2(c.profit + profit);
+      catMap.set(cat, c);
+      const pk = String(l.item_id);
+      const p = partMap.get(pk) || { name: String(l.name || ''), sku: String(l.sku || ''), qty: 0, revenue: 0, profit: 0 };
+      p.qty += qty; p.revenue = round2(p.revenue + (+l.amount || 0)); p.profit = round2(p.profit + profit);
+      partMap.set(pk, p);
+    }
+  }
+  // Returns inside range reduce earning; restocked units return their cost value.
+  const rets = await all<Row>('SELECT * FROM returns WHERE created_at>=? AND created_at<=?', [fromTs, toTs]);
+  let returnsTotal = 0;
+  for (const r of rets) {
+    returnsTotal = round2(returnsTotal + (+r.refund_amount || 0));
+    netEarning -= (+r.refund_amount || 0);
+    if (+r.restocked === 1) netEarning += (+r.purchase_price || 0) * (+r.qty || 0);
+  }
+  netEarning = round2(netEarning);
+  // Collected in range: at-sale payments on invoices created in range
+  // + subsequent khata PAYMENT entries in range that are NOT the at-sale leg.
+  // At-sale legs are identifiable: note starts with "Paid at billing".
+  let collected = 0;
+  const collectedByMode = { Cash: 0, UPI: 0, Card: 0, Credit: 0 };
+  const modeKey = (m: string): keyof typeof collectedByMode =>
+    m === 'UPI' ? 'UPI' : m === 'Card' ? 'Card' : m === 'Cash' ? 'Cash' : 'Credit';
+  for (const r of invs) {
+    const amt = +(r.paid_at_sale || 0);
+    collected = round2(collected + amt);
+    collectedByMode[modeKey(String(r.payment_mode || ''))] = round2(collectedByMode[modeKey(String(r.payment_mode || ''))] + amt);
+  }
+  const pays = await all<Row>(
+    "SELECT amount, mode FROM khata_entries WHERE type='PAYMENT' AND created_at>=? AND created_at<=? AND note NOT LIKE 'Paid at billing%'",
+    [fromTs, toTs],
+  );
+  for (const p of pays) {
+    const amt = Math.abs(+p.amount || 0);
+    collected = round2(collected + amt);
+    collectedByMode[modeKey(String(p.mode || ''))] = round2(collectedByMode[modeKey(String(p.mode || ''))] + amt);
+  }
+  // Dead stock: units in store with no ledger movement for 90+ days (as of now).
+  const nowTs = Date.now();
+  const cutoff = nowTs - 90 * 86400000;
+  const deadStock: EarningsResult['deadStock'] = [];
+  const stocked = await all<Row>('SELECT * FROM items WHERE deleted_at=0 AND qty>0');
+  for (const r of stocked) {
+    const lm = await first<{ t: number }>(
+      'SELECT MAX(created_at) AS t FROM stock_ledger WHERE item_id=?', [r.id],
+    );
+    const last = lm?.t ? +lm.t : (+r.created_at || 0);
+    if (last <= cutoff) {
+      deadStock.push({
+        itemId: String(r.id), name: String(r.name || ''), sku: String(r.sku || ''),
+        qty: +r.qty || 0, unit: String(r.unit || 'pcs'),
+        costValue: round2((+r.qty || 0) * (+r.purchase_price || 0)), lastMovementAt: last,
+      });
+    }
+  }
+  deadStock.sort((a, b) => b.costValue - a.costValue);
+  const udhaar = await first<Row>('SELECT COALESCE(SUM(due_balance),0) AS t FROM customers WHERE deleted_at=0 AND due_balance>0');
+  const daily: EarningsResult['daily'] = [];
+  const days = Math.min(31, Math.max(1, Math.floor((toTs - fromTs) / 86400000) + 1));
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(toTs - i * 86400000);
+    const k = toKey(d);
+    const v = dayMap.get(k) || { sales: 0, count: 0 };
+    daily.push({ dateKey: k, label: `${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}`, sales: v.sales, count: v.count });
+  }
+  return {
+    salesGross, discount, gstCollected, totalBilled, netEarning, collected,
+    pendingUdhaar: +(udhaar?.t || 0), returnsTotal,
+    invoiceCount: invs.length,
+    avgBill: invs.length ? round2(totalBilled / invs.length) : 0,
+    prevSalesGross: round2(prevInvs.reduce((s, r) => s + (+r.subtotal || 0), 0)),
+    prevTotalBilled: round2(prevInvs.reduce((s, r) => s + (+r.total || 0), 0)),
+    byCategory: [...catMap.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.revenue - a.revenue),
+    topParts: [...partMap.values()].sort((a, b) => b.qty - a.qty).slice(0, 10),
+    daily,
+    collectedByMode,
+    deadStock: deadStock.slice(0, 10),
+  };
+}
+
+export async function saveDailyClosing(user: string): Promise<DailyClosing> {
+  const { from, to } = rangeFor('today');
+  const e = await getEarnings(from, to);
+  const closing: DailyClosing = {
+    id: uid(), closingDate: todayKey(), salesTotal: e.totalBilled, collected: e.collected,
+    invoicesCount: e.invoiceCount, returnsTotal: e.returnsTotal, pendingUdhaar: e.pendingUdhaar,
+    createdBy: user, createdAt: Date.now(),
+  };
+  await withTx(async () => {
+    await run(
+      'INSERT INTO daily_closings(id,closing_date,sales_total,collected,invoices_count,returns_total,pending_udhaar,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      [closing.id, closing.closingDate, closing.salesTotal, closing.collected, closing.invoicesCount, closing.returnsTotal, closing.pendingUdhaar, user, closing.createdAt],
+    );
+    const row = await first<Row>('SELECT * FROM daily_closings WHERE id=?', [closing.id]);
+    if (row) await enqueueInTx('daily_closings', closing.id, 'upsert', row);
+  });
+  return closing;
+}
+export async function listClosings(limit = 14): Promise<DailyClosing[]> {
+  const rows = await all<Row>('SELECT * FROM daily_closings ORDER BY created_at DESC LIMIT ?', [limit]);
+  return rows.map((r) => ({
+    id: r.id, closingDate: r.closing_date || '', salesTotal: +r.sales_total || 0,
+    collected: +r.collected || 0, invoicesCount: +r.invoices_count || 0,
+    returnsTotal: +r.returns_total || 0, pendingUdhaar: +r.pending_udhaar || 0,
+    createdBy: r.created_by || '', createdAt: +r.created_at || 0,
+  }));
+}
+
+// ── Outbox access (sync.ts) ────────────────────────────────────────────────────
+export async function pendingOutboxCount(): Promise<number> {
+  const r = await first<{ c: number }>('SELECT COUNT(*) AS c FROM outbox');
+  return r?.c || 0;
+}
+export async function listOutbox(limit = 500): Promise<Array<{
+  id: string; tableName: string; recordId: string; op: string; payload: string; attempts: number; lastError: string; createdAt: number;
+}>> {
+  const rows = await all<Row>('SELECT * FROM outbox ORDER BY created_at ASC LIMIT ?', [limit]);
+  return rows.map((r) => ({
+    id: r.id, tableName: r.table_name, recordId: r.record_id, op: r.op,
+    payload: r.payload || '{}', attempts: +r.attempts || 0, lastError: r.last_error || '', createdAt: +r.created_at || 0,
+  }));
+}
+export async function deleteOutbox(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const marks = ids.map(() => '?').join(',');
+  await run(`DELETE FROM outbox WHERE id IN (${marks})`, ids);
+}
+export async function bumpOutbox(id: string, error: string): Promise<void> {
+  await run('UPDATE outbox SET attempts=attempts+1, last_error=? WHERE id=?', [error.slice(0, 300), id]);
+}
+export async function resetOutboxAttempts(): Promise<void> {
+  await run('UPDATE outbox SET attempts=0, last_error=\'\'');
+}
+
+// ── Backup export / import / clear ─────────────────────────────────────────────
+export const BACKUP_TABLES: Record<string, string[]> = {
+  items: ITEM_COLUMNS,
+  stock_ledger: ['id', 'item_id', 'delta', 'qty_after', 'reason', 'ref_type', 'ref_id', 'note', 'created_by', 'shop_id', 'created_at'],
+  customers: ['id', 'name', 'phone', 'address', 'type', 'gstin', 'opening_due', 'due_balance', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
+  khata_entries: ['id', 'customer_id', 'invoice_id', 'type', 'amount', 'mode', 'note', 'created_by', 'shop_id', 'created_at'],
+  invoices: ['id', 'invoice_no', 'customer_id', 'customer_name', 'customer_phone', 'customer_gstin', 'subtotal', 'discount', 'taxable', 'cgst', 'sgst', 'igst', 'gst_total', 'total', 'paid_amount', 'paid_at_sale', 'payment_mode', 'status', 'intra_state', 'photo_uri', 'notes', 'created_by', 'shop_id', 'created_at', 'updated_at'],
+  invoice_lines: ['id', 'invoice_id', 'item_id', 'name', 'sku', 'qty', 'price', 'purchase_price', 'gst_rate', 'discount_share', 'taxable', 'cgst', 'sgst', 'igst', 'amount', 'shop_id', 'created_at'],
+  suppliers: ['id', 'name', 'phone', 'email', 'address', 'gstin', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
+  purchase_orders: ['id', 'po_no', 'supplier_id', 'supplier_name', 'status', 'total', 'notes', 'shop_id', 'created_at', 'updated_at'],
+  po_lines: ['id', 'po_id', 'item_id', 'name', 'sku', 'qty_ordered', 'qty_received', 'purchase_price', 'selling_price', 'gst_rate', 'shop_id', 'created_at', 'updated_at'],
+  supplier_invoices: ['id', 'supplier_id', 'supplier_name', 'invoice_no', 'photo_uri', 'total', 'notes', 'shop_id', 'created_at'],
+  supplier_payments: ['id', 'supplier_id', 'amount', 'mode', 'note', 'created_by', 'shop_id', 'created_at'],
+  returns: ['id', 'invoice_id', 'item_id', 'item_name', 'sku', 'customer_id', 'customer_name', 'qty', 'type', 'reason', 'refund_amount', 'purchase_price', 'restocked', 'replacement_item_id', 'warranty_expiry', 'created_by', 'shop_id', 'created_at'],
+  locations: ['id', 'type', 'name', 'path', 'shop_id', 'created_at'],
+  stock_transfers: ['id', 'item_id', 'item_name', 'qty', 'from_path', 'to_path', 'note', 'shop_id', 'created_at'],
+  daily_closings: ['id', 'closing_date', 'sales_total', 'collected', 'invoices_count', 'returns_total', 'pending_udhaar', 'created_by', 'created_at'],
+};
+
+export async function exportAllData(): Promise<Record<string, any>> {
+  const tables: Record<string, Row[]> = {};
+  for (const [t, cols] of Object.entries(BACKUP_TABLES)) {
+    tables[t] = await all<Row>(`SELECT ${cols.join(',')} FROM ${t}`);
+  }
+  const settings = await getAllSettings();
+  return {
+    app: 'Hashmi',
+    format: 'hashmi-backup-v1',
+    version: '1.1.0',
+    exportedAt: Date.now(),
+    tables,
+    settings,
+  };
+}
+
+function insertRowsSql(table: string, cols: string[], rows: Row[]): { sql: string; params: any[] } {
+  const placeholders = cols.map(() => '?').join(',');
+  return { sql: `INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})`, params: [] };
+  void rows;
+}
+
+export async function importAllData(data: any, mode: 'replace' | 'merge'): Promise<{ counts: Record<string, number> }> {
+  if (!data || data.format !== 'hashmi-backup-v1' || !data.tables) {
+    throw new Error('This is not a Hashmi backup file');
+  }
+  const counts: Record<string, number> = {};
+  await withTx(async () => {
+    if (mode === 'replace') {
+      for (const t of Object.keys(BACKUP_TABLES)) {
+        await run(`DELETE FROM ${t}`);
+      }
+    }
+    for (const [t, cols] of Object.entries(BACKUP_TABLES)) {
+      const rows: Row[] = Array.isArray(data.tables[t]) ? data.tables[t] : [];
+      counts[t] = rows.length;
+      const { sql } = insertRowsSql(t, cols, rows);
+      for (const r of rows) {
+        const params = cols.map((c) => (r[c] === undefined ? null : r[c]));
+        await run(sql, params);
+      }
+    }
+    if (data.settings && typeof data.settings === 'object') {
+      for (const [k, v] of Object.entries(data.settings)) {
+        if (['custom_categories', 'custom_brands', 'language', 'intra_state'].includes(k)) {
+          await setSetting(k, String(v));
+        }
+      }
+    }
+    // Recompute counters from imported invoice/PO numbers and quantities from ledgers.
+    const invRows = await all<Row>('SELECT invoice_no FROM invoices');
+    let maxInv = 0;
+    for (const r of invRows) {
+      const m = /HSH-(\d+)/.exec(String(r.invoice_no || ''));
+      if (m) maxInv = Math.max(maxInv, parseInt(m[1], 10));
+    }
+    await setSetting('invoice_counter', String(maxInv));
+    const poRows = await all<Row>('SELECT po_no FROM purchase_orders');
+    let maxPo = 0;
+    for (const r of poRows) {
+      const m = /PO-(\d+)/.exec(String(r.po_no || ''));
+      if (m) maxPo = Math.max(maxPo, parseInt(m[1], 10));
+    }
+    await setSetting('po_counter', String(maxPo));
+    const itemRows = await all<Row>('SELECT id FROM items');
+    for (const r of itemRows) await recomputeQtyInTx(String(r.id));
+    // Re-queue everything for the next cloud push.
+    for (const [t, cols] of Object.entries(BACKUP_TABLES)) {
+      void cols;
+      const rows = await all<Row>(`SELECT * FROM ${t}`);
+      for (const r of rows) await enqueueInTx(t, String(r.id), 'upsert', r);
+    }
+  });
+  return { counts };
+}
+
+/** CSV import for items / customers / suppliers (headers must match CSV export). */
+export async function importCsvRows(table: 'items' | 'customers' | 'suppliers', rows: Record<string, string>[], user: string): Promise<number> {
+  let count = 0;
+  for (const r of rows) {
+    if (table === 'items') {
+      const name = (r.name || '').trim();
+      if (!name) continue;
+      const sku = (r.sku || '').trim();
+      const existing = sku ? await getItemByCode(sku) : null;
+      const qty = Math.max(0, parseInt(r.qty || '0', 10) || 0);
+      if (existing) {
+        await updateItem(existing.id, {
+          name, brand: r.brand || existing.brand, category: r.category || existing.category,
+          purchasePrice: parseFloat(r.purchase_price || '') || existing.purchasePrice,
+          sellingPrice: parseFloat(r.selling_price || '') || existing.sellingPrice,
+          gstRate: parseFloat(r.gst_rate || '') || existing.gstRate,
+          subCategory: r.sub_category || existing.subCategory, unit: r.unit || existing.unit || 'pcs',
+          mrp: parseFloat(r.mrp || '') || existing.mrp,
+          make: r.make || existing.make, model: r.model || existing.model,
+          year: r.year || existing.year, variantEngine: r.variant_engine || existing.variantEngine,
+          carFitment: r.car_fitment || existing.carFitment,
+          warehouse: r.warehouse || '', rack: r.rack || '', shelf: r.shelf || '', bin: r.bin || '',
+        }, user);
+        const delta = qty - existing.qty;
+        if (delta !== 0) await adjustStock(existing.id, delta, 'ADJUST', 'csv_import', existing.id, 'CSV import correction', user);
+      } else {
+        await addItem({
+          name, sku: sku || name, oem: r.oem || '', barcode: r.barcode || sku,
+          brand: r.brand || '', category: r.category || '', carFitment: r.car_fitment || '',
+          purchasePrice: parseFloat(r.purchase_price || '') || 0,
+          sellingPrice: parseFloat(r.selling_price || '') || 0,
+          gstRate: parseFloat(r.gst_rate || '') || 18, hsn: r.hsn || '',
+          subCategory: r.sub_category || '', unit: r.unit || 'pcs', mrp: parseFloat(r.mrp || '') || 0,
+          make: r.make || '', model: r.model || '', year: r.year || '', variantEngine: r.variant_engine || '',
+          warrantyMonths: parseInt(r.warranty_months || '0', 10) || 0,
+          warehouse: r.warehouse || '', rack: r.rack || '', shelf: r.shelf || '', bin: r.bin || '',
+          minStockLevel: parseInt(r.min_stock_level || '5', 10) || 5,
+          notes: r.notes || '',
+        }, qty, user);
+      }
+      count++;
+    } else if (table === 'customers') {
+      const name = (r.name || '').trim();
+      if (!name) continue;
+      await createCustomer({
+        name, phone: r.phone || '', address: r.address || '', type: r.type || 'Retail',
+        gstin: r.gstin || '', openingDue: parseFloat(r.opening_due || '') || 0,
+      }, user);
+      count++;
+    } else {
+      const name = (r.name || '').trim();
+      if (!name) continue;
+      await createSupplier({ name, phone: r.phone || '', email: r.email || '', address: r.address || '', gstin: r.gstin || '' }, user);
+      count++;
+    }
+  }
+  return count;
+}
+
+export async function clearBusinessData(): Promise<void> {
+  await withTx(async () => {
+    for (const t of Object.keys(BACKUP_TABLES)) {
+      await run(`DELETE FROM ${t}`);
+    }
+    await run('DELETE FROM outbox');
+    await setSetting('invoice_counter', '0');
+    await setSetting('po_counter', '0');
+    await setSetting('cart_json', '[]');
+    await setSetting('sync_last_pull', '{}');
+    for (const n of DEFAULT_LOCATION_NODES) {
+      await run('INSERT INTO locations(id,type,name,path,shop_id,created_at) VALUES(?,?,?,?,?,?)',
+        [uid(), n.type, n.name, n.path, LOCAL_SHOP_ID, Date.now()]);
+    }
+  });
+}
+
+// ── Remote-apply helpers for sync.ts ───────────────────────────────────────────
+// Last-write-wins per record by updated_at/created_at, EXCEPT items.qty which is
+// never taken from the server (recomputed from stock_ledger afterwards).
+export async function applyRemoteRow(table: string, row: Row): Promise<'applied' | 'skipped'> {
+  const cols = BACKUP_TABLES[table];
+  if (!cols || !row || !row.id) return 'skipped';
+  const tsCol = table === 'stock_ledger' || table === 'khata_entries' || table === 'invoice_lines' ? 'created_at' : 'updated_at';
+  const remoteTs = +row[tsCol] || +row.created_at || 0;
+  const local = await first<Row>(`SELECT * FROM ${table} WHERE id=?`, [String(row.id)]);
+  const localTs = local ? (+local[tsCol] || +local.created_at || 0) : 0;
+  if (local && localTs > remoteTs) return 'skipped';
+  const params = cols.map((c) => {
+    if (table === 'items' && c === 'qty') {
+      // Quantity is ledger-derived only — never overwrite from server payload.
+      return local ? (+local.qty || 0) : 0;
+    }
+    return row[c] === undefined ? null : row[c];
+  });
+  const placeholders = cols.map(() => '?').join(',');
+  await withTx(async () => {
+    await run(`INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})`, params);
+  });
+  return 'applied';
+}
+
+export async function getLastPullMap(): Promise<Record<string, number>> {
+  const raw = await getSetting('sync_last_pull', '{}');
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+export async function setLastPullMap(map: Record<string, number>): Promise<void> {
+  await setSetting('sync_last_pull', JSON.stringify(map));
+}
+export async function getLastSyncAt(): Promise<number> {
+  const v = await getSetting('last_sync_at', '');
+  const n = parseInt(v, 10);
+  return isFinite(n) ? n : 0;
+}
+export async function setLastSyncAt(ts: number): Promise<void> {
+  await setSetting('last_sync_at', String(ts));
+}
+
+/** Full cloud backup: re-queue every table row for push. */
+export async function enqueueAllForPush(): Promise<number> {
+  let n = 0;
+  await withTx(async () => {
+    for (const t of Object.keys(BACKUP_TABLES)) {
+      const rows = await all<Row>(`SELECT * FROM ${t}`);
+      for (const r of rows) {
+        await enqueueInTx(t, String(r.id), 'upsert', r);
+        n++;
+      }
+    }
+  });
+  return n;
+}
+
+// Fitment helper re-export for screens.
+export { fitmentList };

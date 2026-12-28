@@ -1,0 +1,622 @@
+// ── Device & network services ──────────────────────────────────────────────────
+// Photos (persistent copies), document picking, internet part search, OCR.space
+// invoice OCR, QR data URLs, PDF generation (expo-print), sharing, WhatsApp,
+// UPI links and Hindi/English speech. Everything here is a REAL call — errors
+// are thrown/returned honestly, never replaced with invented data.
+
+import { Directory, File, Paths } from 'expo-file-system';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as Speech from 'expo-speech';
+import { CameraView } from 'expo-camera';
+import NetInfo from '@react-native-community/netinfo';
+import QRCode from 'qrcode';
+import { Linking } from 'react-native';
+import { Invoice, InvoiceLine, Item, ShopSettings, locationPath } from './types';
+import { inr, uid } from './format';
+import { parseCsv } from './format';
+
+// ── File helpers (SDK 58 File/Directory API) ───────────────────────────────────
+function ensureDir(dir: Directory): Directory {
+  try { dir.create({ intermediates: true, idempotent: true }); } catch { /* exists */ }
+  return dir;
+}
+
+export function hashmiPhotosDir(): Directory {
+  return ensureDir(new Directory(Paths.document, 'Hashmi', 'photos'));
+}
+
+export async function persistPhoto(uri: string, prefix = 'part'): Promise<string> {
+  if (!uri) return '';
+  if (uri.startsWith(Paths.document.uri)) return uri;
+  try {
+    const src = new File(uri);
+    if (!src.exists) return uri;
+    const ext = (uri.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const dest = new File(hashmiPhotosDir(), `${prefix}-${uid()}.${ext}`);
+    await src.copy(dest);
+    return dest.uri;
+  } catch {
+    return uri;
+  }
+}
+
+export async function writeExportFile(filename: string, content: string): Promise<string> {
+  const dir = ensureDir(new Directory(Paths.cache, 'HashmiExports'));
+  const f = new File(dir, filename);
+  try { if (f.exists) f.delete(); } catch { /* noop */ }
+  f.create({ intermediates: true });
+  await f.write(content);
+  return f.uri;
+}
+
+export async function readTextFile(uri: string): Promise<string> {
+  const f = new File(uri);
+  return f.text();
+}
+
+export async function shareFile(uri: string, dialogTitle: string, mimeType?: string): Promise<boolean> {
+  const available = await Sharing.isAvailableAsync().catch(() => false);
+  if (!available) return false;
+  await Sharing.shareAsync(uri, {
+    dialogTitle,
+    mimeType: mimeType || guessMime(uri),
+    UTI: mimeType === 'application/pdf' ? 'com.adobe.pdf' : undefined,
+  });
+  return true;
+}
+
+function guessMime(uri: string): string {
+  if (uri.endsWith('.pdf')) return 'application/pdf';
+  if (uri.endsWith('.json')) return 'application/json';
+  if (uri.endsWith('.csv')) return 'text/csv';
+  if (uri.endsWith('.txt')) return 'text/plain';
+  return 'application/octet-stream';
+}
+
+// ── Pickers ────────────────────────────────────────────────────────────────────
+export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | null> {
+  if (source === 'camera') {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) return null;
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: 'images', quality: 0.7, allowsEditing: false,
+    });
+    if (res.canceled || !res.assets?.length) return null;
+    return res.assets[0].uri;
+  }
+  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!perm.granted) {
+    // Fall through: launch may still surface the system picker on Android.
+  }
+  const res = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: 'images', quality: 0.7, allowsEditing: false,
+  });
+  if (res.canceled || !res.assets?.length) return null;
+  return res.assets[0].uri;
+}
+
+/** ML Kit document scanner (expo-camera) — best for supplier invoices. */
+export async function scanInvoiceDocument(): Promise<string | null> {
+  try {
+    const result = await CameraView.scanDocumentAsync({ requestPdf: false });
+    if (result && result.pages.length) return result.pages[0];
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function pickDocumentFile(types: string[]): Promise<{ uri: string; name: string } | null> {
+  const res = await DocumentPicker.getDocumentAsync({
+    type: types,
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
+  if (res.canceled || !res.assets?.length) return null;
+  return { uri: res.assets[0].uri, name: res.assets[0].name || 'file' };
+}
+
+export async function pickBackupJson(): Promise<any> {
+  const picked = await pickDocumentFile(['application/json', 'text/plain', '*/*']);
+  if (!picked) return null;
+  const text = await readTextFile(picked.uri);
+  return JSON.parse(text);
+}
+
+export async function pickCsvRows(): Promise<Record<string, string>[] | null> {
+  const picked = await pickDocumentFile(['text/csv', 'text/plain', '*/*']);
+  if (!picked) return null;
+  const text = await readTextFile(picked.uri);
+  return parseCsv(text);
+}
+
+// ── Scanned code parsing (QR JSON / URL / raw SKU / OEM) ───────────────────────
+export interface ParsedCode {
+  raw: string;
+  kind: 'json' | 'url' | 'sku';
+  sku: string;
+  name: string;
+  price: number;
+  brand: string;
+  oem: string;
+  customerId: string;
+  phone: string;
+  poNo: string;
+  invoiceNo: string;
+  type: string;
+}
+
+export function parseScannedCode(rawInput: string): ParsedCode {
+  const raw = (rawInput || '').trim();
+  const base: ParsedCode = {
+    raw, kind: 'sku', sku: raw.toUpperCase().slice(0, 64), name: '', price: 0, brand: '',
+    oem: '', customerId: '', phone: '', poNo: '', invoiceNo: '', type: '',
+  };
+  if (!raw) return base;
+  if (raw.startsWith('{')) {
+    try {
+      const j = JSON.parse(raw);
+      const get = (...keys: string[]) => {
+        for (const k of keys) if (j[k] !== undefined && j[k] !== '') return String(j[k]);
+        return '';
+      };
+      const price = parseFloat(get('price', 'sellingPrice', 'mrp'));
+      return {
+        ...base, kind: 'json', type: get('type'),
+        sku: get('sku', 'SKU', 'code', 'barcode'),
+        name: get('name', 'part', 'title'),
+        price: isFinite(price) ? price : 0,
+        brand: get('brand'), oem: get('oem', 'OEM'),
+        customerId: get('customerId', 'customer'),
+        phone: get('phone', 'mobile'),
+        poNo: get('po', 'poNo'), invoiceNo: get('invoice', 'invoiceNo'),
+      };
+    } catch { /* fall through to raw */ }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.includes('sku=') || raw.includes('code=')) {
+    try {
+      const url = new URL(raw.includes('://') ? raw : `https://scan.local/?${raw}`);
+      const g = (k: string) => url.searchParams.get(k) || '';
+      const price = parseFloat(g('price') || g('mrp'));
+      const type = (url.protocol || '').replace(':', '');
+      return {
+        ...base, kind: 'url', type,
+        sku: (g('sku') || g('code') || g('id') || '').toUpperCase(),
+        name: g('name') || g('part') || '',
+        price: isFinite(price) ? price : 0,
+        brand: g('brand'), oem: g('oem'),
+        customerId: g('customer') || g('customerId'),
+        phone: g('phone') || g('mobile'),
+        poNo: g('po') || g('poNo'), invoiceNo: g('invoice') || '',
+      };
+    } catch { /* raw */ }
+  }
+  return base;
+}
+
+// ── Internet search fallback (real APIs, honest errors) ────────────────────────
+export interface InternetSuggestion {
+  source: string;
+  title: string;
+  brand: string;
+  price: number;
+  sku: string;
+  url: string;
+}
+
+export interface InternetSearchResult {
+  results: InternetSuggestion[];
+  error: string | null;
+  offline: boolean;
+}
+
+async function fetchJson(url: string, timeoutMs = 9000): Promise<any> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export async function isOnline(): Promise<boolean> {
+  try {
+    const s = await NetInfo.fetch();
+    return !!s.isConnected && s.isInternetReachable !== false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Looks a code/name up on the internet:
+ *  1. UPCitemdb trial lookup (numeric barcodes)
+ *  2. DuckDuckGo Instant Answer API (names / OEM / SKU text)
+ * Returns real results only; offline/API failure comes back as an error string.
+ */
+export async function searchInternet(code: string): Promise<InternetSearchResult> {
+  const q = (code || '').trim();
+  if (!q) return { results: [], error: 'Enter a code or name first', offline: false };
+  const online = await isOnline();
+  if (!online) return { results: [], error: 'You are offline. Auto-fill needs internet — enter details manually.', offline: true };
+
+  const results: InternetSuggestion[] = [];
+  if (/^\d{8,14}$/.test(q)) {
+    try {
+      const j = await fetchJson(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(q)}`);
+      const item = j?.items?.[0];
+      if (item) {
+        const price = parseFloat(item.lowest_record_price || item.highest_record_price || '');
+        results.push({
+          source: 'UPCitemdb',
+          title: String(item.title || ''),
+          brand: String(item.brand || ''),
+          price: isFinite(price) ? price : 0,
+          sku: q,
+          url: '',
+        });
+      }
+    } catch { /* fall through to DuckDuckGo */ }
+  }
+  if (!results.length) {
+    try {
+      const j = await fetchJson(
+        `https://api.duckduckgo.com/?q=${encodeURIComponent(q + ' car spare part')}&format=json&no_html=1&skip_disambig=1`,
+      );
+      const heading = String(j?.Heading || '');
+      const abs = String(j?.AbstractText || '');
+      if (heading || abs) {
+        results.push({
+          source: 'DuckDuckGo',
+          title: heading || q,
+          brand: '',
+          price: 0,
+          sku: q,
+          url: String(j?.AbstractURL || ''),
+        });
+        void abs;
+      }
+      const rel = Array.isArray(j?.RelatedTopics) ? j.RelatedTopics : [];
+      for (const r of rel.slice(0, 4)) {
+        const txt = String(r?.Text || r?.Name || '');
+        if (txt) {
+          results.push({
+            source: 'DuckDuckGo',
+            title: txt.split(' - ')[0].slice(0, 120),
+            brand: '', price: 0, sku: q, url: String(r?.FirstURL || ''),
+          });
+        }
+      }
+    } catch (e: any) {
+      return { results, error: `Internet search failed: ${e?.message || 'network error'}`, offline: false };
+    }
+  }
+  if (!results.length) {
+    return { results, error: 'No internet result for this code. Enter the details manually — nothing was invented.', offline: false };
+  }
+  return { results, error: null, offline: false };
+}
+
+// ── OCR (OCR.space) — supplier invoices + gallery barcode fallback ─────────────
+export interface OcrLine {
+  name: string;
+  sku: string;
+  qty: number;
+  purchasePrice: number;
+}
+
+export interface OcrResult {
+  lines: OcrLine[];
+  rawText: string;
+}
+
+export async function ocrImageFile(uri: string, apiKey: string): Promise<OcrResult> {
+  const online = await isOnline();
+  const key = (apiKey || '').trim() || 'helloworld';
+  if (!online) throw new Error('OFFLINE: OCR needs internet. Use manual line entry below — it works fully offline.');
+  const form = new FormData();
+  form.append('file', { uri, name: 'invoice.jpg', type: 'image/jpeg' } as any);
+  form.append('apikey', key);
+  form.append('isTable', 'true');
+  form.append('scale', 'true');
+  form.append('OCREngine', '2');
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 45000);
+  let res: Response;
+  try {
+    res = await fetch('https://api.ocr.space/parse/image', { method: 'POST', body: form, signal: ctrl.signal });
+  } catch (e:any) {
+    clearTimeout(t);
+    throw new Error(`OCR request failed (${e?.message || 'network'}). Check internet or enter lines manually.`);
+  }
+  clearTimeout(t);
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j) throw new Error(`OCR service returned HTTP ${res.status}. Enter lines manually.`);
+  if (j.IsErroredOnProcessing) {
+    throw new Error(`OCR failed: ${String(j.ErrorMessage || 'could not read image')}. Retake in daylight or enter lines manually.`);
+  }
+  const text: string = j?.ParsedResults?.[0]?.ParsedText || '';
+  if (!text.trim()) throw new Error('OCR read no text from this image. Retake in daylight or enter lines manually.');
+  return { lines: parseOcrLines(text), rawText: text };
+}
+
+/** Heuristic line parser: "Brake Pad HS-BP-2041  4 x 850" / "Oil Filter 10 349.00". */
+export function parseOcrLines(text: string): OcrLine[] {
+  const out: OcrLine[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length < 3) continue;
+    if (/^(invoice|bill|tax|total|subtotal|gst|cgst|sgst|igst|amount|date|phone|address|signature)/i.test(line)) continue;
+    const numbers = line.match(/\d+(?:\.\d{1,2})?/g) || [];
+    if (!numbers.length) continue;
+    let qty = 1;
+    let price = 0;
+    const qtyMatch = line.match(/(\d+)\s*(?:x|pcs|pc|nos|units?)\b/i);
+    if (qtyMatch) qty = Math.max(1, parseInt(qtyMatch[1], 10) || 1);
+    else if (numbers.length >= 2) qty = Math.max(1, parseInt(numbers[numbers.length - 2], 10) || 1);
+    price = parseFloat(numbers[numbers.length - 1]) || 0;
+    if (qtyMatch && numbers.length >= 2) {
+      const beforeQty = line.slice(0, qtyMatch.index).match(/[\d.]+/g) || [];
+      void beforeQty;
+    }
+    const skuMatch = line.match(/\b([A-Z]{1,5}[-/]?[A-Z0-9]{2,}[-/]?[A-Z0-9]*)\b/);
+    const sku = skuMatch && /[-/]|\d/.test(skuMatch[1]) ? skuMatch[1] : '';
+    const name = line
+      .replace(/₹|Rs\.?/gi, '')
+      .replace(/\d+(?:\.\d{1,2})?/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/[x×]\s*$/i, '')
+      .trim()
+      .replace(/[-–|]+$/g, '')
+      .trim();
+    if (!name || name.length < 2) continue;
+    out.push({ name: name.slice(0, 80), sku, qty, purchasePrice: Math.round(price) });
+  }
+  return out.slice(0, 50);
+}
+
+/**
+ * Gallery fallback for the scanner: a photo of a barcode/QR has no native
+ * decoder in this build, so we OCR the image and extract the most
+ * code-like token. Returns '' when nothing code-like is found (caller then
+ * asks for manual entry) — never invents a code.
+ */
+export async function extractCodeFromImage(uri: string, apiKey: string): Promise<string> {
+  const { rawText } = await ocrImageFile(uri, apiKey);
+  const candidates = rawText.match(/[A-Za-z0-9][A-Za-z0-9\-_/]{3,31}/g) || [];
+  const scored = candidates
+    .map((c) => ({
+      c: c.trim(),
+      score:
+        (/\d/.test(c) ? 2 : 0) +
+        (/[-_/]/.test(c) ? 2 : 0) +
+        (/^[A-Z0-9\-_/]+$/.test(c) ? 2 : 0) +
+        (c.length >= 6 && c.length <= 20 ? 1 : 0),
+    }))
+    .sort((a, b) => b.score - a.score);
+  return scored.length && scored[0].score >= 4 ? scored[0].c : '';
+}
+
+// ── QR images ──────────────────────────────────────────────────────────────────
+export async function qrDataUrl(text: string): Promise<string> {
+  return QRCode.toDataURL(text, {
+    margin: 1,
+    width: 512,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#0A0A0A', light: '#FFFFFF' },
+  });
+}
+
+// ── HTML / PDF generation ──────────────────────────────────────────────────────
+export function esc(s: string): string {
+  return (s || '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export async function printHtmlToPdf(html: string): Promise<string> {
+  const res = await Print.printToFileAsync({ html, width: 595, height: 842 });
+  return res.uri;
+}
+
+export async function printHtml(html: string): Promise<void> {
+  await Print.printAsync({ html, width: 595, height: 842 });
+  // Some Android printers only accept the file path; callers prefer printHtmlToPdf + share.
+}
+
+export interface InvoicePdfOpts {
+  upiQr?: string;
+  amountWords: string;
+  isEstimate?: boolean;
+}
+
+export function invoiceHtml(
+  shop: ShopSettings, invoice: Invoice, lines: InvoiceLine[], opts: InvoicePdfOpts,
+): string {
+  const lineRows = lines.map((l, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td><b>${esc(l.name)}</b><br/><span class="dim">${esc(l.sku)}</span></td>
+      <td class="r">${l.qty}</td>
+      <td class="r">${inr(l.price)}</td>
+      <td class="r">${inr(l.taxable)}</td>
+      <td class="r">${l.gstRate}%<br/><span class="dim">${inr(l.cgst + l.sgst + l.igst)}</span></td>
+      <td class="r"><b>${inr(l.amount)}</b></td>
+    </tr>`).join('');
+  const gstRows = invoice.intraState
+    ? `<tr><td>CGST</td><td class="r">${inr(invoice.cgst)}</td></tr><tr><td>SGST</td><td class="r">${inr(invoice.sgst)}</td></tr>`
+    : `<tr><td>IGST</td><td class="r">${inr(invoice.igst)}</td></tr>`;
+  return `<!doctype html><html><head><meta charset="utf-8"/>
+  <style>
+    *{font-family:Arial,Helvetica,sans-serif;color:#0A0A0A}
+    body{margin:24px;background:#fff}
+    .head{border:3px solid #0A0A0A;padding:16px;background:#C8FF00}
+    h1{margin:0;font-size:30px;letter-spacing:1px}
+    .shop{font-size:12px;margin-top:4px}
+    .meta{display:flex;justify-content:space-between;border:3px solid #0A0A0A;border-top:0;padding:10px 16px;font-size:12px}
+    table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12px}
+    th,td{border:2px solid #0A0A0A;padding:7px 8px;text-align:left}
+    th{background:#0A0A0A;color:#C8FF00}
+    .r{text-align:right}.dim{color:#555;font-size:10px}
+    .tot{border:3px solid #0A0A0A;margin-top:14px;padding:12px 16px;background:#F2F2ED;font-size:13px}
+    .tot table{margin:0}.tot td{border:0;padding:2px 0}
+    .grand{background:#0A0A0A;color:#C8FF00;font-weight:bold;font-size:18px;padding:8px 10px;margin-top:8px}
+    .words{font-size:12px;margin-top:10px;font-style:italic}
+    .foot{font-size:11px;color:#555;margin-top:18px;border-top:2px dashed #0A0A0A;padding-top:8px}
+    .qr{margin-top:14px;text-align:center}
+    .qr img{width:170px;height:170px;border:3px solid #0A0A0A}
+  </style></head><body>
+  <div class="head"><h1>${esc(shop.shopName || 'HASHMI')}</h1>
+    <div class="shop">${esc(shop.address)} ${esc(shop.city)} ${esc(shop.state)} &nbsp; ${esc(shop.phone)}
+    ${shop.gstin ? `<br/>GSTIN: ${esc(shop.gstin)}` : ''}</div></div>
+  <div class="meta">
+    <div><b>${opts.isEstimate ? 'ESTIMATE' : 'TAX INVOICE'}</b><br/>${esc(invoice.invoiceNo)}</div>
+    <div>Date: ${new Date(invoice.createdAt).toLocaleDateString('en-IN')}<br/>Mode: ${esc(invoice.paymentMode || '—')}</div>
+    <div>Customer: <b>${esc(invoice.customerName)}</b><br/>${esc(invoice.customerPhone)}${invoice.customerGstin ? `<br/>GSTIN: ${esc(invoice.customerGstin)}` : ''}</div>
+    <div>Status: <b>${esc(invoice.status)}</b><br/>Paid ${inr(invoice.paidAmount)} / ${inr(invoice.total)}</div>
+  </div>
+  <table><tr><th>#</th><th>Part</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Taxable</th><th class="r">GST</th><th class="r">Amount</th></tr>
+  ${lineRows}</table>
+  <div class="tot"><table>
+    <tr><td>Subtotal</td><td class="r">${inr(invoice.subtotal)}</td></tr>
+    <tr><td>Discount</td><td class="r">− ${inr(invoice.discount)}</td></tr>
+    <tr><td>Taxable value</td><td class="r">${inr(invoice.taxable)}</td></tr>
+    ${gstRows}
+    <tr><td>GST total</td><td class="r">${inr(invoice.gstTotal)}</td></tr>
+  </table><div class="grand">TOTAL &nbsp; ${inr(invoice.total)}</div>
+  <div class="words">Amount in words: ${esc(opts.amountWords)}</div></div>
+  ${invoice.total - invoice.paidAmount > 0 && opts.upiQr ? `<div class="qr"><div><b>Scan to pay due ${inr(invoice.total - invoice.paidAmount)} via UPI</b></div><img src="${opts.upiQr}"/></div>` : ''}
+  <div style="margin-top:16px;text-align:center"><div style="letter-spacing:3px;font-weight:bold;font-size:13px">${esc(invoice.invoiceNo)}</div><div style="height:38px;margin:4px auto 0;max-width:320px;background:repeating-linear-gradient(90deg,#000 0 2px,#fff 2px 3px,#000 3px 6px,#fff 6px 7px,#000 7px 8px,#fff 8px 11px,#000 11px 14px,#fff 14px 15px,#000 15px 17px,#fff 17px 19px)"></div></div>
+  <div class="foot">Thank you for your business. Goods once sold can be returned as per warranty terms.
+  ${shop.upiId ? `<br/>UPI: ${esc(shop.upiId)}` : ''}<br/>Generated by Hashmi · Stock. Scan. Sell. Sorted.</div>
+  </body></html>`;
+}
+
+export interface LabelData { name: string; sku: string; brand: string; price: number; location: string; qr: string }
+
+function barcodeStripes(code: string): string {
+  const bars: string[] = [];
+  let seed = 7;
+  for (let i = 0; i < (code || 'x').length * 3 && i < 42; i++) {
+    const ch = (code || 'x')[i % (code || 'x').length] || '0';
+    seed = (seed * 31 + ch.charCodeAt(0)) % 997;
+    const w = 2 + (seed % 5);
+    bars.push(`<i style="display:inline-block;width:${w}px;height:30px;background:#0A0A0A;margin-right:${1 + (seed % 3)}px"></i>`);
+  }
+  return bars.join('');
+}
+
+export function labelsHtml(labels: LabelData[]): string {
+  const cells = labels.map((l) => `
+    <div class="label">
+      <div class="brand">${esc(l.brand || 'HASHMI')}</div>
+      <div class="name">${esc(l.name)}</div>
+      <div class="sku">${esc(l.sku)}</div>
+      <img src="${l.qr}"/>
+      <div class="bars">${barcodeStripes(l.sku)}</div>
+      <div class="loc">${esc(l.location)}</div>
+      <div class="price">${inr(l.price)}</div>
+    </div>`).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"/><style>
+    *{font-family:Arial,sans-serif;color:#0A0A0A}
+    body{margin:12px}
+    .grid{display:flex;flex-wrap:wrap;gap:10px}
+    .label{width:230px;border:3px solid #0A0A0A;padding:10px;text-align:center;page-break-inside:avoid}
+    .brand{font-weight:bold;font-size:11px;letter-spacing:2px;text-transform:uppercase}
+    .name{font-weight:bold;font-size:15px;margin-top:2px}
+    .sku{font-size:12px;margin:2px 0 6px}
+    .label img{width:104px;height:104px}
+    .bars{margin:6px 0;min-height:30px}
+    .loc{font-size:10px;color:#444}
+    .price{font-size:18px;font-weight:bold;background:#C8FF00;border:2px solid #0A0A0A;display:inline-block;padding:2px 10px;margin-top:6px}
+  </style></head><body><div class="grid">${cells}</div></body></html>`;
+}
+
+export function simpleTableHtml(title: string, subtitle: string, headers: string[], rows: string[][]): string {
+  const th = headers.map((h) => `<th>${esc(h)}</th>`).join('');
+  const trs = rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"/><style>
+    *{font-family:Arial,sans-serif;color:#0A0A0A} body{margin:24px}
+    .head{border:3px solid #0A0A0A;background:#C8FF00;padding:14px}
+    h1{margin:0;font-size:24px} .sub{font-size:12px;margin-top:4px}
+    table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}
+    th,td{border:2px solid #0A0A0A;padding:6px 8px;text-align:left}
+    th{background:#7B2FFF;color:#fff}
+  </style></head><body>
+  <div class="head"><h1>${esc(title)}</h1><div class="sub">${esc(subtitle)}</div></div>
+  <table><tr>${th}</tr>${trs}</table></body></html>`;
+}
+
+// ── WhatsApp / UPI / speech ────────────────────────────────────────────────────
+export function whatsappLink(phone: string, message: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  const intl = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+}
+
+export async function openWhatsApp(phone: string, message: string): Promise<boolean> {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length < 10) return false;
+  try {
+    await Linking.openURL(whatsappLink(phone, message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function upiPayLink(upiId: string, amount: number, note: string): string {
+  const p = new URLSearchParams({
+    pa: upiId || '',
+    pn: 'Hashmi',
+    am: amount.toFixed(2),
+    cu: 'INR',
+    tn: note || 'Hashmi payment',
+  });
+  return `upi://pay?${p.toString()}`;
+}
+
+export async function openUpi(upiId: string, amount: number, note: string): Promise<boolean> {
+  if (!upiId.trim()) return false;
+  try {
+    await Linking.openURL(upiPayLink(upiId, amount, note));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Voice search: no speech-recognition module is bundled in this build, so
+ *  mic buttons explain honestly and fall back to typing/scanning (never fake
+ *  a transcript). If a future build adds STT, swap this text for real listening. */
+export function voiceSearchInfo(): string {
+  return 'Voice search is not available in this build (no speech-recognition engine is bundled with Hashmi v1.1.0). Type the name, SKU or OEM — or tap SCAN and use the camera. Search works fully offline either way.';
+}
+
+export function speak(text: string, lang: 'en' | 'hi'): void {
+  try {
+    Speech.stop();
+    Speech.speak(text, {
+      language: lang === 'hi' ? 'hi-IN' : 'en-IN',
+      rate: 0.95,
+      pitch: 1,
+    });
+  } catch { /* speech unavailable on device */ }
+}
+
+export function speakStop(): void {
+  try { Speech.stop(); } catch { /* noop */ }
+}
+
+// Location path text for labels / sharing.
+export function itemLocationText(item: Item): string {
+  return locationPath(item) || 'Location not set';
+}
+
+export { parseCsv };
