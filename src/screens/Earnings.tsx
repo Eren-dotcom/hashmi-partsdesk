@@ -1,7 +1,7 @@
 // Earnings (OWNER ONLY) — sales, net profit, collected, GST separate, charts,
 // top categories/parts, PDF/CSV export, daily closing. Staff never reach here.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Skeleton, StatTile, Sticker } from '../components';

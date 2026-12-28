@@ -4,7 +4,7 @@
 // purple / white / red fills on transparent. Used by category tiles, brand
 // tiles, photo placeholders, empty states, onboarding and the dashboard hero.
 
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { View } from 'react-native';
 import Svg, { Circle, G, Line, Path, Polygon, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import { BRAND_ACCENTS, COLORS } from './constants';

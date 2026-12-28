@@ -1,6 +1,6 @@
 // Locations — Warehouse › Rack › Shelf › Bin tree with live part/unit counts.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, EmptyState, F, NBButton, NBCard, NBInput, ScreenHeader, Skeleton, Sticker } from '../components';

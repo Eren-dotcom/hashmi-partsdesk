@@ -5,13 +5,18 @@
 --
 -- Conventions that the app depends on (do not rename):
 --   * Every business row carries shop_id = the OWNER's auth.users.id (uuid).
---     Row Level Security below makes each shop see only its own rows.
+--     Row Level Security below makes each shop see only its own rows. A staff
+--     user's profiles row maps their login to the owner's shop_id, and the
+--     policies let any shop member (owner or linked staff) read/write those
+--     rows — outsiders (other shops, anon) get nothing.
 --   * IDs are client-generated TEXT (the phone creates them offline).
 --   * created_at / updated_at are epoch MILLISECONDS (bigint), same as local.
 --   * items.qty exists for shape compatibility but the app NEVER trusts it
 --     from the server: quantity is always re-derived from stock_ledger rows.
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- NOTE: the phone's real settings stay ON-DEVICE (local SQLite). This remote
+-- table is only a connectivity probe for the app's "Test connection" button.
 create table if not exists public.settings (
   shop_id    uuid not null default auth.uid(),
   key        text not null,
@@ -33,7 +38,7 @@ create table if not exists public.items (
   sub_category    text default '', unit text default 'pcs', mrp numeric default 0,
   make            text default '', model text default '', year text default '', variant_engine text default '',
   shop_id         uuid not null default auth.uid(),
-  created_at      bigint, updated_at bigint, deleted_at int default 0
+  created_at      bigint, updated_at bigint, deleted_at bigint default 0
 );
 
 create table if not exists public.stock_ledger (
@@ -49,7 +54,7 @@ create table if not exists public.customers (
   name         text, phone text, address text, type text, gstin text,
   opening_due  numeric default 0, due_balance numeric default 0,
   shop_id      uuid not null default auth.uid(),
-  created_at   bigint, updated_at bigint, deleted_at int default 0
+  created_at   bigint, updated_at bigint, deleted_at bigint default 0
 );
 
 create table if not exists public.khata_entries (
@@ -86,7 +91,7 @@ create table if not exists public.suppliers (
   id         text primary key,
   name       text, phone text, email text, address text, gstin text,
   shop_id    uuid not null default auth.uid(),
-  created_at bigint, updated_at bigint, deleted_at int default 0
+  created_at bigint, updated_at bigint, deleted_at bigint default 0
 );
 
 create table if not exists public.purchase_orders (
@@ -146,7 +151,7 @@ create table if not exists public.locations (
   id         text primary key,
   type       text, name text, path text,
   shop_id    uuid not null default auth.uid(),
-  created_at bigint
+  created_at bigint, updated_at bigint default 0, deleted_at bigint default 0
 );
 
 create table if not exists public.stock_transfers (
@@ -166,6 +171,8 @@ create table if not exists public.daily_closings (
 );
 
 -- Staff directory: one row per Supabase Auth user; shop_id = owner's uuid.
+-- The app reads ONLY its own row (id = auth.uid()) to resolve which shop
+-- partition to sync to; the owner needs a row too (role 'owner').
 create table if not exists public.profiles (
   id           uuid primary key references auth.users (id) on delete cascade,
   shop_id      uuid not null,
@@ -186,13 +193,26 @@ create table if not exists public.part_catalog (
   source      text default '', source_url text default '',
   fetched_at  bigint default 0, updated_at bigint default 0,
   shop_id     uuid not null default auth.uid(),
-  created_at  bigint, created_by text default '', deleted_at int default 0
+  created_at  bigint, created_by text default '', deleted_at bigint default 0
 );
 create index if not exists idx_part_catalog_norm_code   on public.part_catalog (norm_code);
 create index if not exists idx_part_catalog_norm_oem    on public.part_catalog (norm_oem);
 create index if not exists idx_part_catalog_norm_sku    on public.part_catalog (norm_sku);
 create index if not exists idx_part_catalog_updated_at  on public.part_catalog (updated_at);
 create index if not exists idx_part_catalog_shop_id     on public.part_catalog (shop_id);
+
+-- Audit upgrades for installs that ran an older schema (idempotent, no data loss):
+-- deleted_at carries epoch MILLISECONDS, which overflow Postgres int4.
+alter table public.items         alter column deleted_at type bigint;
+alter table public.customers     alter column deleted_at type bigint;
+alter table public.suppliers     alter column deleted_at type bigint;
+alter table public.part_catalog  alter column deleted_at type bigint;
+-- Locations gained soft-delete tombstones + an updated_at pull watermark.
+alter table public.locations add column if not exists updated_at bigint default 0;
+alter table public.locations add column if not exists deleted_at bigint default 0;
+update public.locations set updated_at = created_at
+  where (updated_at is null or updated_at = 0) and created_at is not null;
+create index if not exists idx_locations_shop_updated on public.locations (shop_id, updated_at);
 
 -- Indexes for the sync pull query (shop + updated_at watermark).
 do $$
@@ -206,7 +226,7 @@ declare
   ];
 begin
   foreach t in array tables loop
-    if t in ('stock_ledger','khata_entries','invoice_lines','supplier_invoices','supplier_payments','returns','stock_transfers','daily_closings','locations') then
+    if t in ('stock_ledger','khata_entries','invoice_lines','supplier_invoices','supplier_payments','returns','stock_transfers','daily_closings') then
       ts := 'created_at';
     else
       ts := 'updated_at';
@@ -229,13 +249,13 @@ begin
   foreach t in array tables loop
     execute format('alter table public.%I enable row level security', t);
     execute format($q$drop policy if exists %I on public.%I$q$, t || '_select_own', t);
-    execute format($q$create policy %I on public.%I for select to authenticated using (shop_id = auth.uid())$q$, t || '_select_own', t);
+    execute format($q$create policy %I on public.%I for select to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()))$q$, t || '_select_own', t);
     execute format($q$drop policy if exists %I on public.%I$q$, t || '_insert_own', t);
-    execute format($q$create policy %I on public.%I for insert to authenticated with check (shop_id = auth.uid())$q$, t || '_insert_own', t);
+    execute format($q$create policy %I on public.%I for insert to authenticated with check (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()))$q$, t || '_insert_own', t);
     execute format($q$drop policy if exists %I on public.%I$q$, t || '_update_own', t);
-    execute format($q$create policy %I on public.%I for update to authenticated using (shop_id = auth.uid()) with check (shop_id = auth.uid())$q$, t || '_update_own', t);
+    execute format($q$create policy %I on public.%I for update to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid())) with check (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()))$q$, t || '_update_own', t);
     execute format($q$drop policy if exists %I on public.%I$q$, t || '_delete_own', t);
-    execute format($q$create policy %I on public.%I for delete to authenticated using (shop_id = auth.uid())$q$, t || '_delete_own', t);
+    execute format($q$create policy %I on public.%I for delete to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()))$q$, t || '_delete_own', t);
   end loop;
 end $$;
 

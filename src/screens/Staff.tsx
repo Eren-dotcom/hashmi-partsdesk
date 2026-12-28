@@ -1,7 +1,7 @@
 // Staff PINs (OWNER ONLY) — staff can work the shop but never see earnings
 // or purchase prices. PINs are stored hashed, per-member salted.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, ModalSheet, NBButton, NBCard, NBInput, ScreenHeader, Skeleton, Sticker } from '../components';

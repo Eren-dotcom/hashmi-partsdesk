@@ -5,7 +5,7 @@
 // file. Re-importing the same file never double-adds stock: rows already in
 // inventory are classified duplicate-in-inventory and never re-stock-IN.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, ModalSheet, NBButton, NBCard, ScreenHeader, Segmented, Sticker } from '../components';

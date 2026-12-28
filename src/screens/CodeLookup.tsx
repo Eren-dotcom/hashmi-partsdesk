@@ -1,7 +1,7 @@
 // Unknown-code fetch waterfall sheet — local → payload → barcode APIs → web
 // → label OCR → manual. Nothing saves without an explicit tap in Review.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';

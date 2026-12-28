@@ -3,7 +3,7 @@
 // scanner requests, toast, and sync status. SQLite (db.ts) remains the data
 // layer — this store only holds session/UI state.
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import NetInfo from '@react-native-community/netinfo';
 import * as SecureStore from 'expo-secure-store';
 import {
@@ -189,7 +189,9 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
           setOnboardingSeen(obSeen === '1');
         }
       } catch {
-        // DB init failure is surfaced by the ready gate + retry in App.
+        // DB init failure: still open the gate (onboarding/PIN will surface
+        // per-action errors) instead of trapping the user on the splash.
+        if (!cancelled) { setOnboardingSeen(false); setHasOwnerPin(false); }
       } finally {
         if (!cancelled) setReady(true);
       }

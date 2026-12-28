@@ -1,7 +1,7 @@
 // First-run owner PIN setup + unlock gate (owner / staff).
 // No PIN ships with the app — the owner creates theirs on first launch.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, HLogo, NBButton, NBInput, Segmented, Sticker } from '../components';
@@ -130,6 +130,15 @@ export function UnlockScreen() {
   const [selectedStaff, setSelectedStaff] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [failures, setFailures] = useState(0);
+  const [lockedUntil, setLockedUntil] = useState(0);
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    if (!lockedUntil) return;
+    const t = setInterval(() => setNowTick(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [lockedUntil]);
 
   useEffect(() => {
     listStaff().then((s) => {
@@ -139,20 +148,38 @@ export function UnlockScreen() {
     }).catch(() => undefined);
   }, []);
 
+  const lockSecsLeft = lockedUntil > nowTick ? Math.ceil((lockedUntil - nowTick) / 1000) : 0;
   const unlock = useCallback(async () => {
+    if (lockedUntil > Date.now()) return;
     if (pin.length < 4) { setErr('Enter your PIN'); return; }
     setBusy(true);
     setErr('');
     try {
       const ok = mode === 'owner' ? await store.unlockOwner(pin) : await store.unlockStaff(selectedStaff, pin);
-      if (!ok) setErr('Wrong PIN. Try again.');
-      else setPin('');
+      if (!ok) {
+        const next = failures + 1;
+        setFailures(next);
+        if (next >= 5) {
+          const cooldownMs = Math.min(5 * 60_000, 30_000 * 2 ** (Math.floor((next - 5) / 3)));
+          const until = Date.now() + cooldownMs;
+          setLockedUntil(until);
+          setNowTick(Date.now());
+          setErr(`Too many wrong PINs. Locked for ${Math.round(cooldownMs / 1000)}s.`);
+        } else {
+          setErr(`Wrong PIN. ${5 - next} attempt(s) left before a lockout.`);
+        }
+        setPin('');
+      } else {
+        setPin('');
+        setFailures(0);
+        setLockedUntil(0);
+      }
     } catch {
       setErr('Could not unlock. Try again.');
     } finally {
       setBusy(false);
     }
-  }, [pin, mode, selectedStaff, store]);
+  }, [pin, mode, selectedStaff, store, failures, lockedUntil]);
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.lime }} contentContainerStyle={{ paddingTop: insets.top + 28, paddingHorizontal: 22, paddingBottom: 30, alignItems: 'center' }}>
@@ -195,7 +222,13 @@ export function UnlockScreen() {
           <PinDots value={pin} />
           <PinPad value={pin} onChange={(v) => { setPin(v); setErr(''); }} />
         </View>
-        <NBButton title="Unlock 🔓" loading={busy} disabled={pin.length < 4 || (mode === 'staff' && !selectedStaff)} onPress={unlock} style={{ marginTop: 16 }} />
+        <NBButton
+          title={lockSecsLeft > 0 ? `Locked — ${lockSecsLeft}s` : 'Unlock 🔓'}
+          loading={busy}
+          disabled={lockSecsLeft > 0 || pin.length < 4 || (mode === 'staff' && !selectedStaff)}
+          onPress={unlock}
+          style={{ marginTop: 16 }}
+        />
         {err ? <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.red, textAlign: 'center', marginTop: 12 }}>{err}</Text> : null}
         <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, textAlign: 'center', marginTop: 12 }}>
           Forgot the owner PIN? Clear app data from Android Settings → Apps → Hashmi → Storage to reset the shop PIN setup (local data is wiped — cloud backup restores it).

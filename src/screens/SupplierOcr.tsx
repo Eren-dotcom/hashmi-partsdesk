@@ -1,7 +1,7 @@
 // Supplier invoice photo → OCR (OCR.space) → review → Add All stock-in.
 // Manual line entry is always available and works fully offline.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';

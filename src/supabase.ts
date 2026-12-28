@@ -7,6 +7,7 @@
 //      it never pretends to sync.
 
 import 'react-native-url-polyfill/auto';
+import { AppState } from 'react-native';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
@@ -20,11 +21,14 @@ export interface SupabaseConfig {
 }
 
 function looksConfigured(url: string, key: string): boolean {
+  const u = url.trim();
+  // Any https host (supabase.co, custom domain) or local dev Supabase.
+  const urlOk = /^https:\/\/[^/\s]+\/?$/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(u);
   return (
-    /^https:\/\/.+\.supabase\.co\/?$/.test(url.trim()) &&
+    urlOk &&
     key.trim().length >= 20 &&
     !key.includes('TODO-FILL') &&
-    !url.includes('TODO-FILL')
+    !u.includes('TODO-FILL')
   );
 }
 
@@ -68,16 +72,70 @@ export async function getSupabaseClient(): Promise<SupabaseClient | null> {
       detectSessionInUrl: false,
     },
   });
+  // React Native requirement: pause token auto-refresh while backgrounded and
+  // resume (refreshing if needed) on foreground, or sessions silently expire.
+  AppState.addEventListener('change', (state) => {
+    if (state === 'active') void client.auth.startAutoRefresh();
+    else void client.auth.stopAutoRefresh();
+  });
   cached = { key: cacheKey, client };
   return client;
+}
+
+function friendlyAuthError(msg: string): string {
+  if (/not confirmed/i.test(msg)) {
+    return 'Email not confirmed yet. Confirm it from the email Supabase sent, or create the user in the Supabase dashboard with “Auto confirm user” (see BACKEND-SETUP.md).';
+  }
+  if (/invalid login credentials/i.test(msg)) {
+    return 'Invalid email or password. If this account was just created, check it exists in Supabase → Authentication → Users.';
+  }
+  return msg;
 }
 
 export async function signIn(email: string, password: string): Promise<{ ok: boolean; error?: string; email?: string }> {
   const client = await getSupabaseClient();
   if (!client) return { ok: false, error: 'Backend not connected — add Supabase URL + anon key first' };
   const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password });
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: friendlyAuthError(error.message) };
   return { ok: true, email: data.user?.email };
+}
+
+/**
+ * Creates a NEW shop-owner account. Works immediately when the dashboard has
+ * “Confirm email” OFF (the setup BACKEND-SETUP.md recommends for a 2-phone
+ * shop). With confirmation ON, Supabase emails a link first and this returns
+ * needsConfirmation — the UI says so honestly instead of pretending success.
+ * Staff accounts for an EXISTING shop should be created by the owner in the
+ * dashboard + linked via profiles (see BACKEND-SETUP.md).
+ */
+export async function signUp(email: string, password: string): Promise<{ ok: boolean; needsConfirmation?: boolean; error?: string; email?: string }> {
+  const client = await getSupabaseClient();
+  if (!client) return { ok: false, error: 'Backend not connected — add Supabase URL + anon key and tap Save first' };
+  const { data, error } = await client.auth.signUp({ email: email.trim(), password });
+  if (error) return { ok: false, error: friendlyAuthError(error.message) };
+  if (!data.session) return { ok: true, needsConfirmation: true, email: data.user?.email || email.trim() };
+  return { ok: true, email: data.user?.email };
+}
+
+/**
+ * The shop partition this signed-in user syncs to. The OWNER's shop_id is
+ * their own auth uid; a STAFF user's profile row maps them to the owner's
+ * shop_id (run once in the SQL editor — BACKEND-SETUP.md step 6). Falls back
+ * to the user's own uid when no profile row exists (single-phone shops work
+ * with zero SQL beyond schema.sql).
+ */
+export async function resolveShopId(): Promise<string | null> {
+  const client = await getSupabaseClient();
+  if (!client) return null;
+  const { data } = await client.auth.getSession();
+  const user = data.session?.user;
+  if (!user) return null;
+  try {
+    const { data: profile } = await client.from('profiles').select('shop_id').eq('id', user.id).maybeSingle();
+    const shopId = profile?.shop_id ? String(profile.shop_id) : '';
+    if (shopId) return shopId;
+  } catch { /* profiles table missing (old schema) — fall through to own uid */ }
+  return user.id;
 }
 
 export async function signOut(): Promise<void> {

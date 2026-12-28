@@ -1,7 +1,7 @@
 // Bulk scan queue — duplicates merge, Confirm All = one transaction.
 // Modes: STOCK IN batch, STOCK OUT batch, or straight into the billing cart.
 
-import React, { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, ScreenHeader, Segmented, Sticker } from '../components';

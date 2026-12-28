@@ -1,6 +1,6 @@
 // (4) Part Detail — big photo, fitment/position/warranty grid, location, IN/OUT.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -71,7 +71,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
   const doDelete = useCallback(() => {
     if (!item) return;
     if (!store.isOwner) { store.toast('Only the owner can delete parts'); return; }
-    Alert.alert('Delete part?', `${item.name} (${item.sku}) will be removed from inventory. Past invoices keep their history.`, [
+    Alert.alert('Delete part?', `${item.name} (${item.sku}) will be removed from inventory. Past invoices keep their history.${item.qty > 0 ? ` Warning: ${item.qty} pcs in stock will also leave the counts (ledger history is kept; restore is possible from backup).` : ''}`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive',

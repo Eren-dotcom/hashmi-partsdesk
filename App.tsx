@@ -2,7 +2,7 @@
 // Splash shows the H logo + HASHMI name on lime (never blank). After unlock:
 // Home / Inventory / SCAN / Billing / More floating pill nav.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Pressable, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';

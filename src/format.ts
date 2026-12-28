@@ -141,6 +141,26 @@ export function gstSplit(taxable: number, gstRate: number, intraState: boolean):
   return { cgst: 0, sgst: 0, igst: gst, gst };
 }
 
+/** Split an invoice-level discount across lines proportionally to gross,
+ *  using cumulative rounding so the shares sum EXACTLY to the discount
+ *  (and Σ line taxable == invoice taxable to the paise). Discount is clamped
+ *  to [0, subtotal]. Pure + unit-tested (tests/db-logic.test.cjs). */
+export function discountShares(grosses: number[], discount: number): number[] {
+  const subtotal = round2(grosses.reduce((s, g) => s + (isFinite(g) ? g : 0), 0));
+  const d = Math.max(0, Math.min(round2(isFinite(discount) ? discount : 0), subtotal));
+  if (subtotal <= 0 || d <= 0) return grosses.map(() => 0);
+  const shares: number[] = [];
+  let cumGross = 0;
+  let cumShare = 0;
+  grosses.forEach((g, i) => {
+    cumGross = round2(cumGross + (isFinite(g) ? g : 0));
+    const target = i === grosses.length - 1 ? d : round2((d * cumGross) / subtotal);
+    shares.push(round2(target - cumShare));
+    cumShare = target;
+  });
+  return shares;
+}
+
 // ── Amount in words ────────────────────────────────────────────────────────────
 const EN_ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
 const EN_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];

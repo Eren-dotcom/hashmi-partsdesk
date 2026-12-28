@@ -1,6 +1,6 @@
 // Batch QR label printing — shelf labels with QR + barcode stripes + price.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, ItemPhoto, NBButton, NBCard, NBInput, QtyStepper, ScreenHeader, Sticker } from '../components';
@@ -77,7 +77,10 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
       for (let i = 0; i < copies; i++) {
         out.push({
           name: item.name, sku: item.sku, brand: item.brand || 'HASHMI',
-          price: item.sellingPrice, location: locationPath(item) || 'Location not set',
+          // Printed shelf price = MRP when set, else selling price. The QR
+          // payload intentionally keeps the ex-GST selling price, which is
+          // what scan-back (Add Part QR apply) is built around.
+          price: item.mrp && item.mrp > 0 ? item.mrp : item.sellingPrice, location: locationPath(item) || 'Location not set',
           qr: qrById[item.id] || '',
         });
       }

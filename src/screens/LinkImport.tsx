@@ -5,7 +5,7 @@
 // fallbacks. Nothing saves without the Review tap; both "Add to Inventory"
 // (part + stock-IN ledger movement) and "Save to catalog only" are explicit.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Sticker } from '../components';

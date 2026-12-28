@@ -6,7 +6,9 @@
 -- installs get the same table from the updated schema.sql.
 --
 -- Conventions match schema.sql exactly (the app depends on them):
---   * shop_id = the OWNER's auth.users.id; RLS keeps each shop to its own rows.
+--   * shop_id = the OWNER's auth.users.id; RLS (shared-shop form below) lets
+--     the owner and any profile-linked staff user of that shop read/write,
+--     and nobody else. Re-run this file after updating the app.
 --   * IDs are client-generated TEXT (phones create rows offline).
 --   * created_at / updated_at / fetched_at are epoch MILLISECONDS (bigint).
 --   * norm_* are the dedupe keys: UPPER(trimmed, spaces+hyphens stripped).
@@ -36,8 +38,11 @@ create table if not exists public.part_catalog (
   shop_id     uuid not null default auth.uid(),
   created_at  bigint,
   created_by  text default '',
-  deleted_at  int default 0
+  deleted_at  bigint default 0
 );
+
+-- Existing installs from the first catalog version: deleted_at holds epoch ms.
+alter table public.part_catalog alter column deleted_at type bigint;
 
 create index if not exists idx_part_catalog_norm_code   on public.part_catalog (norm_code);
 create index if not exists idx_part_catalog_norm_oem    on public.part_catalog (norm_oem);
@@ -49,13 +54,13 @@ create index if not exists idx_part_catalog_shop_id     on public.part_catalog (
 alter table public.part_catalog enable row level security;
 drop policy if exists part_catalog_select_own on public.part_catalog;
 create policy part_catalog_select_own on public.part_catalog
-  for select to authenticated using (shop_id = auth.uid());
+  for select to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()));
 drop policy if exists part_catalog_insert_own on public.part_catalog;
 create policy part_catalog_insert_own on public.part_catalog
-  for insert to authenticated with check (shop_id = auth.uid());
+  for insert to authenticated with check (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()));
 drop policy if exists part_catalog_update_own on public.part_catalog;
 create policy part_catalog_update_own on public.part_catalog
-  for update to authenticated using (shop_id = auth.uid()) with check (shop_id = auth.uid());
+  for update to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid())) with check (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()));
 drop policy if exists part_catalog_delete_own on public.part_catalog;
 create policy part_catalog_delete_own on public.part_catalog
-  for delete to authenticated using (shop_id = auth.uid());
+  for delete to authenticated using (shop_id = auth.uid() or shop_id in (select shop_id from public.profiles where id = auth.uid()));

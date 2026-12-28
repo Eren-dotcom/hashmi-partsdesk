@@ -1,6 +1,6 @@
 // (3) Inventory list — big photos, SKU/fitment/price, stock sticker, search.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, EmptyState, F, ItemPhoto, NBButton, NBCard, NBInput, PriceText, ScreenHeader, Skeleton, Sticker, stockSticker } from '../components';

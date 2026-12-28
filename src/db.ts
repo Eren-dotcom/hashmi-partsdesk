@@ -37,7 +37,7 @@ import {
   stockLevel,
 } from './types';
 import { DEFAULT_BRANDS, DEFAULT_CATEGORIES, LOCAL_SHOP_ID } from './constants';
-import { dayStart, gstSplit, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
+import { dayStart, discountShares, gstSplit, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
 
 export { hashPin };
 
@@ -215,7 +215,8 @@ export async function initDB(): Promise<void> {
       replacement_item_id TEXT, warranty_expiry INTEGER DEFAULT 0, created_by TEXT,
       shop_id TEXT, created_at INTEGER);
     CREATE TABLE IF NOT EXISTS locations (
-      id TEXT PRIMARY KEY, type TEXT, name TEXT, path TEXT, shop_id TEXT, created_at INTEGER);
+      id TEXT PRIMARY KEY, type TEXT, name TEXT, path TEXT, shop_id TEXT,
+      created_at INTEGER, updated_at INTEGER, deleted_at INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS stock_transfers (
       id TEXT PRIMARY KEY, item_id TEXT, item_name TEXT, qty INTEGER, from_path TEXT,
       to_path TEXT, note TEXT, shop_id TEXT, created_at INTEGER);
@@ -263,6 +264,13 @@ export async function initDB(): Promise<void> {
   if (!invCols.some((c) => String(c.name) === 'customer_gstin')) {
     await run("ALTER TABLE invoices ADD COLUMN customer_gstin TEXT DEFAULT ''");
   }
+  // Locations gained updated_at/deleted_at (Supabase audit): soft-delete
+  // tombstones must propagate, and pull watermarks need updated_at.
+  const locCols = await all<Row>("PRAGMA table_info(locations)");
+  const locColNames = new Set(locCols.map((c) => String(c.name)));
+  if (!locColNames.has('updated_at')) await run("ALTER TABLE locations ADD COLUMN updated_at INTEGER");
+  if (!locColNames.has('deleted_at')) await run("ALTER TABLE locations ADD COLUMN deleted_at INTEGER DEFAULT 0");
+  await run("UPDATE locations SET updated_at=created_at WHERE updated_at IS NULL");
   await ensureDefaults();
 }
 
@@ -305,7 +313,7 @@ async function ensureDefaults(): Promise<void> {
   for (const [k, v] of Object.entries(defaults)) {
     await run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', [k, v]);
   }
-  const locCount = await first<{ c: number }>('SELECT COUNT(*) AS c FROM locations');
+  const locCount = await first<{ c: number }>("SELECT COUNT(*) AS c FROM locations WHERE COALESCE(deleted_at,0)=0");
   if (!locCount || locCount.c === 0) {
     for (const n of DEFAULT_LOCATION_NODES) {
       await run('INSERT INTO locations(id,type,name,path,shop_id,created_at) VALUES(?,?,?,?,?,?)', [
@@ -518,7 +526,7 @@ export async function deleteItem(id: string, user: string): Promise<void> {
   await withTx(async () => {
     await run('UPDATE items SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
     const row = await itemRowInTx(id);
-    if (row) await enqueueInTx('items', id, 'delete', row);
+    if (row) await enqueueInTx('items', id, 'upsert', row); // tombstone: deleted_at propagates on pull
   });
   void user;
 }
@@ -617,6 +625,7 @@ async function adjustInTx(
   if (!row || +row.deleted_at !== 0) throw new Error('Part not found');
   const before = +row.qty || 0;
   const after = before + Math.floor(delta);
+  if (!isFinite(after)) throw new Error('Invalid quantity');
   if (after < 0) {
     throw new Error(`OVERSELL: only ${before} pcs available for ${row.name || 'this part'}`);
   }
@@ -682,6 +691,25 @@ export async function getLowStockItems(filter: 'ALL' | 'CRITICAL' | 'LOW' | 'OUT
 export async function recomputeQtyInTx(itemId: string): Promise<void> {
   const r = await first<{ s: number }>('SELECT COALESCE(SUM(delta),0) AS s FROM stock_ledger WHERE item_id=?', [itemId]);
   await run('UPDATE items SET qty=? WHERE id=?', [Math.floor(r?.s || 0), itemId]);
+}
+
+/**
+ * Re-derive every customer's due_balance from the khata ledger after a pull.
+ * LOCAL-ONLY update: no updated_at bump and no outbox entry — the ledger sum
+ * is the converged truth on every phone, so there is nothing to push.
+ */
+export async function recalcAllCustomerDues(): Promise<void> {
+  const rows = await all<Row>('SELECT id, opening_due FROM customers');
+  if (!rows.length) return;
+  await withTx(async () => {
+    for (const r of rows) {
+      const sum = await first<{ s: number }>(
+        'SELECT COALESCE(SUM(amount),0) AS s FROM khata_entries WHERE customer_id=?', [String(r.id)],
+      );
+      const due = round2((+r.opening_due || 0) + (sum ? (+sum.s || 0) : 0));
+      await run('UPDATE customers SET due_balance=? WHERE id=?', [due, String(r.id)]);
+    }
+  });
 }
 
 export async function recomputeAllQty(): Promise<void> {
@@ -870,7 +898,7 @@ export async function deleteCustomer(id: string): Promise<void> {
   await withTx(async () => {
     await run('UPDATE customers SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
     const row = await first<Row>('SELECT * FROM customers WHERE id=?', [id]);
-    if (row) await enqueueInTx('customers', id, 'delete', row);
+    if (row) await enqueueInTx('customers', id, 'upsert', row); // tombstone propagates
   });
 }
 
@@ -896,13 +924,17 @@ export async function recordKhataPayment(
 ): Promise<number> {
   const amt = round2(amount);
   if (!(amt > 0)) throw new Error('Enter a payment amount greater than 0');
-  const cust = await getCustomer(customerId);
-  if (!cust) throw new Error('Customer not found');
-  if (amt > cust.dueBalance + 0.001 && cust.dueBalance >= 0) {
-    throw new Error(`Payment cannot exceed due balance of ₹${cust.dueBalance}`);
-  }
+  const cust0 = await getCustomer(customerId);
+  if (!cust0) throw new Error('Customer not found');
   let invoiceIdUsed = '';
   await withTx(async () => {
+    // Re-check inside the transaction: a concurrent payment must not let the
+    // total paid exceed the due (the read above may already be stale).
+    const cust = await getCustomer(customerId);
+    if (!cust) throw new Error('Customer not found');
+    if (amt > cust.dueBalance + 0.001 && cust.dueBalance >= 0) {
+      throw new Error(`Payment cannot exceed due balance of ₹${cust.dueBalance}`);
+    }
     const kid = uid();
     await run(
       'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -983,22 +1015,22 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
       const item = await getItem(l.itemId);
       if (!item) throw new Error('A cart item no longer exists — review the cart');
       const qty = Math.floor(l.qty);
-      if (qty <= 0) throw new Error(`Invalid qty for ${item.name}`);
+      if (!isFinite(qty) || qty <= 0) throw new Error(`Invalid qty for ${item.name}`);
       if (qty > item.qty) throw new Error(`OVERSELL: only ${item.qty} pcs of ${item.name} in stock`);
       const unit = l.price !== undefined && l.price >= 0 ? round2(l.price) : item.sellingPrice;
       const gross = round2(unit * qty);
       subtotal = round2(subtotal + gross);
       resolved.push({ item, qty, gross, price: unit });
     }
-    const discount = Math.min(round2(input.discount || 0), subtotal);
+    const discount = Math.max(0, Math.min(round2(isFinite(input.discount) ? input.discount : 0), subtotal));
     const taxableTotal = round2(subtotal - discount);
-    const paid = Math.min(Math.max(0, round2(input.paidAmount || 0)), round2(taxableTotal));
-    void paid;
 
     let cgst = 0, sgst = 0, igst = 0, gstTotal = 0;
     const lineRows: Array<Row & { rl: RL }> = [];
-    for (const rl of resolved) {
-      const share = subtotal > 0 ? (discount * rl.gross) / subtotal : 0;
+    const shares = discountShares(resolved.map((r) => r.gross), discount);
+    for (let li = 0; li < resolved.length; li++) {
+      const rl = resolved[li];
+      const share = shares[li] || 0;
       const taxable = round2(rl.gross - share);
       const g = gstSplit(taxable, rl.item.gstRate, input.intraState);
       cgst = round2(cgst + g.cgst); sgst = round2(sgst + g.sgst); igst = round2(igst + g.igst); gstTotal = round2(gstTotal + g.gst);
@@ -1021,7 +1053,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
       `INSERT INTO invoices(id,invoice_no,customer_id,customer_name,customer_phone,customer_gstin,subtotal,discount,
         taxable,cgst,sgst,igst,gst_total,total,paid_amount,paid_at_sale,payment_mode,status,intra_state,
         photo_uri,notes,created_by,shop_id,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [invId, invoiceNo, input.customerId || '', input.customerName || 'Walk-in Customer',
         input.customerPhone || '', input.customerGstin || '', subtotal, discount, taxableTotal, cgst, sgst, igst, gstTotal,
         total, paidAmount, paidAmount, input.paymentMode || 'Cash', status, input.intraState ? 1 : 0,
@@ -1047,7 +1079,6 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
     if (invRow) await enqueueInTx('invoices', invId, 'upsert', invRow);
 
     if (input.customerId) {
-      const dueAmt = round2(total - paidAmount);
       const kid = uid();
       await run(
         'INSERT INTO khata_entries(id,customer_id,invoice_id,type,amount,mode,note,created_by,shop_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -1064,7 +1095,6 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
         const prow = await first<Row>('SELECT * FROM khata_entries WHERE id=?', [pid]);
         if (prow) await enqueueInTx('khata_entries', pid, 'upsert', prow);
       }
-      void dueAmt;
       await recalcCustomerDueInTx(input.customerId);
     }
     const saved = await first<Row>('SELECT * FROM invoices WHERE id=?', [invId]);
@@ -1108,11 +1138,15 @@ export async function applyInvoicePayment(
 ): Promise<Invoice> {
   const amt = round2(amount);
   if (!(amt > 0)) throw new Error('Enter an amount greater than 0');
-  const inv = await getInvoice(invoiceId);
-  if (!inv) throw new Error('Invoice not found');
-  const due = round2(inv.total - inv.paidAmount);
-  if (amt > due + 0.001) throw new Error(`Amount exceeds invoice due of ₹${due}`);
+  const inv0 = await getInvoice(invoiceId);
+  if (!inv0) throw new Error('Invoice not found');
   await withTx(async () => {
+    // Re-read inside the transaction so a double-tap / concurrent payment
+    // cannot both pass the due check against the same stale paid amount.
+    const inv = await getInvoice(invoiceId);
+    if (!inv) throw new Error('Invoice not found');
+    const due = round2(inv.total - inv.paidAmount);
+    if (amt > due + 0.001) throw new Error(`Amount exceeds invoice due of ₹${due}`);
     const newPaid = round2(inv.paidAmount + amt);
     const status: InvoiceStatus = newPaid >= inv.total - 0.001 ? 'Paid' : 'Partial';
     await run('UPDATE invoices SET paid_amount=?, status=?, updated_at=? WHERE id=?', [newPaid, status, Date.now(), invoiceId]);
@@ -1185,7 +1219,7 @@ export async function deleteSupplier(id: string): Promise<void> {
   await withTx(async () => {
     await run('UPDATE suppliers SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), id]);
     const row = await first<Row>('SELECT * FROM suppliers WHERE id=?', [id]);
-    if (row) await enqueueInTx('suppliers', id, 'delete', row);
+    if (row) await enqueueInTx('suppliers', id, 'upsert', row); // tombstone propagates
   });
 }
 
@@ -1250,12 +1284,14 @@ async function refreshPOStatusInTx(poId: string): Promise<void> {
 /** Receives qty against a PO line: creates the part if it does not exist yet, then stock-in. */
 export async function receivePOLine(poLineId: string, qty: number, user: string): Promise<POLine> {
   const q = Math.floor(qty);
-  if (q <= 0) throw new Error('Enter qty to receive');
+  if (!isFinite(q) || q <= 0) throw new Error('Enter qty to receive');
   let result: POLine | null = null;
   await withTx(async () => {
     const lrow = await first<Row>('SELECT * FROM po_lines WHERE id=?', [poLineId]);
     if (!lrow) throw new Error('PO line not found');
     const line = poLineFrom(lrow);
+    const poRow = await first<Row>('SELECT status FROM purchase_orders WHERE id=?', [line.poId]);
+    if (poRow && String(poRow.status) === 'Cancelled') throw new Error('This PO is cancelled — receiving is closed');
     const remaining = line.qtyOrdered - line.qtyReceived;
     if (q > remaining) throw new Error(`Only ${remaining} pcs pending on this line`);
     let itemId = line.itemId;
@@ -1429,7 +1465,7 @@ export async function createReturn(input: CreateReturnInput): Promise<ReturnReco
   const item = await getItem(input.itemId);
   if (!item) throw new Error('Part not found');
   const qty = Math.floor(input.qty);
-  if (qty <= 0) throw new Error('Enter qty');
+  if (!isFinite(qty) || qty <= 0) throw new Error('Enter qty');
   const inv = input.invoiceId ? await getInvoice(input.invoiceId) : null;
   let purchasePrice = item.purchasePrice;
   if (inv) {
@@ -1437,7 +1473,13 @@ export async function createReturn(input: CreateReturnInput): Promise<ReturnReco
     const sold = lines.find((l) => l.itemId === item.id);
     if (sold) {
       purchasePrice = sold.purchasePrice;
-      if (qty > sold.qty) throw new Error(`Only ${sold.qty} pcs were sold on this invoice`);
+      const prevRet = await first<{ q: number }>(
+        'SELECT COALESCE(SUM(qty),0) AS q FROM returns WHERE invoice_id=? AND item_id=?', [inv.id, item.id],
+      );
+      const alreadyReturned = +(prevRet?.q || 0);
+      if (qty + alreadyReturned > sold.qty) {
+        throw new Error(`Only ${Math.max(0, sold.qty - alreadyReturned)} pcs remain returnable on this invoice (${sold.qty} sold, ${alreadyReturned} already returned)`);
+      }
     }
   }
   const expiry = new Date();
@@ -1488,7 +1530,7 @@ export async function listReturns(limit = 50): Promise<ReturnRecord[]> {
 
 // ── Locations & Transfers ──────────────────────────────────────────────────────
 export async function listLocations(): Promise<LocationNode[]> {
-  const rows = await all<Row>('SELECT * FROM locations ORDER BY path ASC');
+  const rows = await all<Row>("SELECT * FROM locations WHERE COALESCE(deleted_at,0)=0 ORDER BY path ASC");
   return rows.map((r) => ({
     id: r.id, type: r.type || '', name: r.name || '', path: r.path || '',
     shopId: r.shop_id || LOCAL_SHOP_ID, createdAt: +r.created_at || 0,
@@ -1501,8 +1543,8 @@ export async function createLocation(type: string, name: string, parentPath: str
   const id = uid();
   const node: LocationNode = { id, type, name: clean, path, shopId: LOCAL_SHOP_ID, createdAt: Date.now() };
   await withTx(async () => {
-    await run('INSERT INTO locations(id,type,name,path,shop_id,created_at) VALUES(?,?,?,?,?,?)',
-      [id, type, clean, path, LOCAL_SHOP_ID, node.createdAt]);
+    await run('INSERT INTO locations(id,type,name,path,shop_id,created_at,updated_at,deleted_at) VALUES(?,?,?,?,?,?,?,0)',
+      [id, type, clean, path, LOCAL_SHOP_ID, node.createdAt, node.createdAt]);
     const row = await first<Row>('SELECT * FROM locations WHERE id=?', [id]);
     if (row) await enqueueInTx('locations', id, 'upsert', row);
   });
@@ -1510,8 +1552,10 @@ export async function createLocation(type: string, name: string, parentPath: str
 }
 export async function deleteLocation(id: string): Promise<void> {
   await withTx(async () => {
-    await run('DELETE FROM locations WHERE id=?', [id]);
-    await enqueueInTx('locations', id, 'delete', { id });
+    const now = Date.now();
+    await run('UPDATE locations SET deleted_at=?, updated_at=? WHERE id=?', [now, now, id]);
+    const row = await first<Row>('SELECT * FROM locations WHERE id=?', [id]);
+    if (row) await enqueueInTx('locations', id, 'upsert', row); // tombstone propagates
   });
 }
 export async function getLocationCounts(): Promise<Array<{ node: LocationNode; parts: number; units: number }>> {
@@ -1835,7 +1879,7 @@ export const BACKUP_TABLES: Record<string, string[]> = {
   supplier_invoices: ['id', 'supplier_id', 'supplier_name', 'invoice_no', 'photo_uri', 'total', 'notes', 'shop_id', 'created_at'],
   supplier_payments: ['id', 'supplier_id', 'amount', 'mode', 'note', 'created_by', 'shop_id', 'created_at'],
   returns: ['id', 'invoice_id', 'item_id', 'item_name', 'sku', 'customer_id', 'customer_name', 'qty', 'type', 'reason', 'refund_amount', 'purchase_price', 'restocked', 'replacement_item_id', 'warranty_expiry', 'created_by', 'shop_id', 'created_at'],
-  locations: ['id', 'type', 'name', 'path', 'shop_id', 'created_at'],
+  locations: ['id', 'type', 'name', 'path', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
   stock_transfers: ['id', 'item_id', 'item_name', 'qty', 'from_path', 'to_path', 'note', 'shop_id', 'created_at'],
   daily_closings: ['id', 'closing_date', 'sales_total', 'collected', 'invoices_count', 'returns_total', 'pending_udhaar', 'created_by', 'created_at'],
   part_catalog: ['id', 'code', 'oem', 'sku', 'norm_code', 'norm_oem', 'norm_sku', 'name', 'brand', 'category', 'fitment', 'image_url', 'image_local', 'price', 'currency', 'description', 'source', 'source_url', 'fetched_at', 'updated_at', 'shop_id', 'created_at', 'created_by', 'deleted_at'],
@@ -1857,10 +1901,9 @@ export async function exportAllData(): Promise<Record<string, any>> {
   };
 }
 
-function insertRowsSql(table: string, cols: string[], rows: Row[]): { sql: string; params: any[] } {
+function insertRowsSql(table: string, cols: string[]): { sql: string } {
   const placeholders = cols.map(() => '?').join(',');
-  return { sql: `INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})`, params: [] };
-  void rows;
+  return { sql: `INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})` };
 }
 
 export async function importAllData(data: any, mode: 'replace' | 'merge'): Promise<{ counts: Record<string, number> }> {
@@ -1873,11 +1916,14 @@ export async function importAllData(data: any, mode: 'replace' | 'merge'): Promi
       for (const t of Object.keys(BACKUP_TABLES)) {
         await run(`DELETE FROM ${t}`);
       }
+      // Purge pre-import outbox rows: they reference records that may no
+      // longer exist after a replace and would push ghost rows on next sync.
+      await run('DELETE FROM outbox');
     }
     for (const [t, cols] of Object.entries(BACKUP_TABLES)) {
       const rows: Row[] = Array.isArray(data.tables[t]) ? data.tables[t] : [];
       counts[t] = rows.length;
-      const { sql } = insertRowsSql(t, cols, rows);
+      const { sql } = insertRowsSql(t, cols);
       for (const r of rows) {
         const params = cols.map((c) => (r[c] === undefined ? null : r[c]));
         await run(sql, params);
@@ -1938,7 +1984,8 @@ export async function importCsvRows(table: 'items' | 'customers' | 'suppliers', 
           make: r.make || existing.make, model: r.model || existing.model,
           year: r.year || existing.year, variantEngine: r.variant_engine || existing.variantEngine,
           carFitment: r.car_fitment || existing.carFitment,
-          warehouse: r.warehouse || '', rack: r.rack || '', shelf: r.shelf || '', bin: r.bin || '',
+          warehouse: r.warehouse || existing.warehouse, rack: r.rack || existing.rack,
+          shelf: r.shelf || existing.shelf, bin: r.bin || existing.bin,
         }, user);
         const delta = qty - existing.qty;
         if (delta !== 0) await adjustStock(existing.id, delta, 'ADJUST', 'csv_import', existing.id, 'CSV import correction', user);
@@ -2156,8 +2203,10 @@ export async function countCatalog(): Promise<number> {
 
 export async function deleteCatalogEntry(id: string): Promise<void> {
   await withTx(async () => {
-    await run('DELETE FROM part_catalog WHERE id=?', [id]);
-    await enqueueInTx('part_catalog', id, 'delete', { id });
+    const now = Date.now();
+    await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, id]);
+    const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [id]);
+    if (row) await enqueueInTx('part_catalog', id, 'upsert', row); // tombstone propagates
   });
 }
 
@@ -2165,10 +2214,14 @@ export async function deleteCatalogEntry(id: string): Promise<void> {
 export async function clearCatalog(): Promise<number> {
   let n = 0;
   await withTx(async () => {
-    const rows = await all<Row>('SELECT id FROM part_catalog');
+    const rows = await all<Row>('SELECT * FROM part_catalog WHERE COALESCE(deleted_at,0)=0');
     n = rows.length;
-    for (const r of rows) await enqueueInTx('part_catalog', String(r.id), 'delete', { id: String(r.id) });
-    await run('DELETE FROM part_catalog');
+    const now = Date.now();
+    for (const r of rows) {
+      await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, String(r.id)]);
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [String(r.id)]);
+      if (row) await enqueueInTx('part_catalog', String(r.id), 'upsert', row); // tombstones propagate
+    }
   });
   return n;
 }
@@ -2258,8 +2311,9 @@ export async function dedupeCatalogLocal(): Promise<number> {
         mergedInput.imageLocal = fill(other.image_local, mergedInput.imageLocal);
         mergedInput.description = fill(other.description, mergedInput.description);
         if (!mergedInput.price && +other.price > 0) mergedInput.price = +other.price;
-        await run('DELETE FROM part_catalog WHERE id=?', [other.id]);
-        await enqueueInTx('part_catalog', String(other.id), 'delete', { id: String(other.id) });
+        await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), other.id]);
+        const lrow = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [other.id]);
+        if (lrow) await enqueueInTx('part_catalog', String(other.id), 'upsert', lrow); // loser tombstone
         merged++;
       }
       // rewrite survivor with merged fields (norms recomputed by upsert path logic)

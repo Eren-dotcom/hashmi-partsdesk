@@ -1,8 +1,8 @@
 // Settings — shop/GSTIN/UPI, language, Supabase backend, backup JSON/CSV,
 // cloud restore, security, danger zone. Every control does real work.
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Sticker } from '../components';
 import { APP_VERSION, COLORS } from '../constants';
@@ -14,7 +14,7 @@ import {
 import { dateTimeFmt, rowsToCsv, todayKey } from '../format';
 import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
-  currentUserEmail, getSupabaseConfig, signIn, signOut, testConnection,
+  currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
 import {
   pickBackupJson, pickCsvRows, shareFile, speak, writeExportFile,
@@ -119,6 +119,26 @@ export function SettingsScreen() {
         await store.refreshSyncStatus();
       } else {
         setBackendMsg(`✗ ${r.error || 'Sign-in failed'}`);
+      }
+    } finally { setBackendBusy(''); }
+  }, [email, password, sbUrl, sbKey, store]);
+
+  const doSignUp = useCallback(async () => {
+    if (!email.trim() || !password) { store.toast('Enter email + password'); return; }
+    if (password.length < 6) { store.toast('Password must be at least 6 characters'); return; }
+    setBackendBusy('signup');
+    try {
+      await saveShopSettings({ supabaseUrl: sbUrl.trim(), supabaseAnonKey: sbKey.trim() });
+      const r = await signUp(email, password);
+      if (!r.ok) {
+        setBackendMsg(`✗ ${r.error || 'Sign-up failed'}`);
+      } else if (r.needsConfirmation) {
+        setBackendMsg('Account created — check your inbox and confirm the email, then Sign in. (Faster setup: turn OFF “Confirm email” in Supabase → Authentication → Providers → Email — see BACKEND-SETUP.md.)');
+      } else {
+        setSignedEmail(r.email || email.trim());
+        setPassword('');
+        setBackendMsg('✓ Shop account created + signed in as ' + (r.email || email.trim()) + ' — tap Sync Now. Run the ONE owner-profile SQL snippet in BACKEND-SETUP.md step 6 so phone 2 can join this shop.');
+        await store.refreshSyncStatus();
       }
     } finally { setBackendBusy(''); }
   }, [email, password, sbUrl, sbKey, store]);
@@ -238,7 +258,7 @@ export function SettingsScreen() {
 
   const [upcKey, setUpcKeyState] = useState('');
   const [ogtKey, setOgtKeyState] = useState('');
-  const [cacheText, setCacheText] = useState('');
+
   const [queueRetryBusy, setQueueRetryBusy] = useState(false);
   const [queueTick, setQueueTick] = useState(0);
 
@@ -291,7 +311,6 @@ export function SettingsScreen() {
 
   const doClearLookupCache = useCallback(async () => {
     await clearLookupCache();
-    setCacheText('');
     setQueueTick((t) => t + 1);
     store.toast('Lookup cache cleared');
   }, [store]);
@@ -417,6 +436,10 @@ export function SettingsScreen() {
               <NBInput label="Email" value={email} onChangeText={setEmail} placeholder="you@yourshop.in" autoCapitalize="none" keyboardType="email-address" />
               <NBInput label="Password" value={password} onChangeText={setPassword} placeholder="••••••••" secureTextEntry />
               <NBButton title="Sign in" variant="purple" loading={backendBusy === 'signin'} onPress={() => void doSignIn()} />
+              <NBButton title="Create shop account" variant="white" loading={backendBusy === 'signup'} onPress={() => void doSignUp()} />
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+                New shop? Create account signs you in right away when Supabase email confirmation is OFF (BACKEND-SETUP.md). Phone 2 (staff) should sign in with an account the owner linked to this shop — steps in BACKEND-SETUP.md step 6.
+              </Text>
             </View>
           )}
           <View style={{ flexDirection: 'row', gap: 8 }}>

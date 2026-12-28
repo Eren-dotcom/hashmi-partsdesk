@@ -1,6 +1,6 @@
 // Invoice history — search HSH numbers / customers, tap to open.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState, F, NBCard, NBInput, ScreenHeader, Segmented, Skeleton, Sticker } from '../components';

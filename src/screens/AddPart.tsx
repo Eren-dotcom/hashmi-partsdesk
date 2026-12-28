@@ -1,6 +1,6 @@
 // (6) Add / Edit part — photo, SKU scan, internet auto-fill, chips, location.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, ModalSheet, NBButton, NBInput, ScreenHeader, Sticker } from '../components';

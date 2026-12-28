@@ -3,7 +3,7 @@
 // white / electric purple #7B2FFF on off-white #F2F2ED. Thick black borders,
 // hard offset shadows, rotated sticker badges, chunky type, big tap targets.
 
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -429,8 +429,8 @@ export function ItemPhoto({ item, size = 84 }: { item: Item; size?: number }) {
 }
 
 export function SuccessCheckPop({ popKey, size = 112 }: { popKey: number; size?: number }) {
-  const scale = React.useRef(new Animated.Value(0.3)).current;
-  const opacity = React.useRef(new Animated.Value(0)).current;
+  const scale = useRef(new Animated.Value(0.3)).current;
+  const opacity = useRef(new Animated.Value(0)).current;
   const [show, setShow] = useState(false);
   useEffect(() => {
     if (!popKey) return;

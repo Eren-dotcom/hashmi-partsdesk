@@ -1,10 +1,14 @@
 // ── Offline-first sync engine ──────────────────────────────────────────────────
 // Local SQLite is the source of truth. Mutations append to the outbox (in the
-// same transaction); sync pushes the outbox, then pulls remote changes since
-// the per-table watermark. Last-write-wins per record EXCEPT quantity:
-// remote items.qty is ignored on pull and quantities are recomputed from
-// stock_ledger rows. Nothing here fakes success — every failure is surfaced
-// with the pending count intact for the UI badge.
+// same transaction); sync pulls, then pushes the outbox, then pulls again.
+// Both phones sync into ONE shop partition: the owner's shop_id (a staff
+// user's profiles row maps them there — see resolveShopId in supabase.ts).
+// Last-write-wins per record EXCEPT quantity and customer dues, which are
+// re-derived locally after every pull (qty from stock_ledger Σdelta, dues
+// from khata_entries Σamount) so retries/re-syncs can never double-count.
+// Deletes travel as soft-delete tombstones (deleted_at) so they propagate;
+// a legacy hard-'delete' outbox op is still flushed correctly if queued.
+// Nothing here fakes success — failures stay queued with the pending count.
 
 import {
   applyRemoteRow,
@@ -19,11 +23,12 @@ import {
   listOutbox,
   pendingOutboxCount,
   recomputeAllQty,
+  recalcAllCustomerDues,
   resetOutboxAttempts,
   setLastPullMap,
   setLastSyncAt,
 } from './db';
-import { getSupabaseClient, uploadPhotoToStorage } from './supabase';
+import { getSupabaseClient, resolveShopId, uploadPhotoToStorage } from './supabase';
 
 export type SyncStateName =
   | 'not-configured'
@@ -46,17 +51,17 @@ const PULL_ORDER = [
   'suppliers', 'customers', 'items', 'part_catalog', 'stock_ledger',
   'purchase_orders', 'po_lines', 'supplier_invoices',
   'invoices', 'invoice_lines', 'khata_entries',
-  'returns', 'locations', 'stock_transfers', 'daily_closings', 'supplier_payments', 'settings',
+  'returns', 'locations', 'stock_transfers', 'daily_closings', 'supplier_payments',
 ];
 
 // Tables whose row clock is created_at (no updated_at column).
-const CREATED_AT_TABLES = new Set(['stock_ledger', 'khata_entries', 'invoice_lines', 'supplier_invoices', 'returns', 'stock_transfers', 'daily_closings', 'locations']);
+const CREATED_AT_TABLES = new Set(['stock_ledger', 'khata_entries', 'invoice_lines', 'supplier_invoices', 'returns', 'stock_transfers', 'daily_closings']); // locations uses updated_at (tombstones)
 
 function isNetworkError(msg: string): boolean {
   return /network|fetch|internet|connection|timeout|timed out|failed to fetch|econn/i.test(msg);
 }
 
-async function pushOutbox(userId: string): Promise<{ pushed: number; error?: string }> {
+async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: number; error?: string }> {
   const client = await getSupabaseClient();
   if (!client) return { pushed: 0, error: 'Backend not connected' };
   const entries = await listOutbox(1000);
@@ -67,8 +72,8 @@ async function pushOutbox(userId: string): Promise<{ pushed: number; error?: str
     if (!(client as any).from(e.tableName)) continue;
     let payload: Record<string, any> = {};
     try { payload = JSON.parse(e.payload || '{}'); } catch { payload = {}; }
-    // RLS keys every row to the signed-in shop owner.
-    if ('shop_id' in payload || e.tableName !== 'settings') payload.shop_id = userId;
+    // Every row lands in the shared shop partition (owner's shop_id).
+    if ('shop_id' in payload || e.tableName !== 'settings') payload.shop_id = shopId;
     if (e.tableName === 'items') {
       // Quantity travels ONLY as stock_ledger rows — never as a qty overwrite.
       delete payload.qty;
@@ -100,7 +105,7 @@ async function pushOutbox(userId: string): Promise<{ pushed: number; error?: str
   return { pushed };
 }
 
-async function pullAll(userId: string): Promise<{ pulled: number; error?: string }> {
+async function pullAll(shopId: string): Promise<{ pulled: number; error?: string }> {
   const client = await getSupabaseClient();
   if (!client) return { pulled: 0, error: 'Backend not connected' };
   const lastPull = await getLastPullMap();
@@ -112,14 +117,13 @@ async function pullAll(userId: string): Promise<{ pulled: number; error?: string
     const since = lastPull[table] || 0;
     let query = client.from(table).select('*').order(tsCol, { ascending: true }).limit(1000);
     if (since > 0) query = query.gt(tsCol, since);
-    if (table !== 'settings') query = query.eq('shop_id', userId);
+    query = query.eq('shop_id', shopId);
     const { data, error } = await query;
     if (error) return { pulled, error: `${table}: ${error.message}` };
     let maxTs = since;
     for (const row of data || []) {
       const ts = +row[tsCol] || +row.created_at || 0;
       if (ts > maxTs) maxTs = ts;
-      if (table === 'settings') continue; // shop settings stay device-local
       const res = await applyRemoteRow(table, row as Record<string, any>);
       if (res === 'applied') pulled++;
     }
@@ -129,7 +133,9 @@ async function pullAll(userId: string): Promise<{ pulled: number; error?: string
   // Catalog rows created independently on both phones converge by normalized
   // code/OEM/SKU here (newest wins, blanks filled) — see dedupeCatalogLocal.
   if (catalogEnabled) await dedupeCatalogLocal().catch(() => 0);
-  // Quantities are always re-derived from the ledger after a pull.
+  // Quantities and customer dues are always re-derived locally after a pull
+  // (ledger Σdelta / khata Σamount) — never trusted from remote payloads.
+  await recalcAllCustomerDues();
   await recomputeAllQty();
   return { pulled };
 }
@@ -147,6 +153,9 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
   }
   const { data: sessionData } = await client.auth.getSession();
   const user = sessionData.session?.user;
+  // Shared-shop partition: staff users resolve to the owner's shop_id via
+  // their profiles row; falls back to their own uid (single-phone shops).
+  const shopId = user ? (await resolveShopId().catch(() => null)) || user.id : '';
   if (!user) {
     return {
       state: 'auth-required',
@@ -169,7 +178,7 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
       }
     }
     if (opts.force || opts.fullBackup) await resetOutboxAttempts();
-    const pull1 = await pullAll(user.id);
+    const pull1 = await pullAll(shopId);
     if (pull1.error) {
       return {
         state: isNetworkError(pull1.error) ? 'offline' : 'error',
@@ -177,7 +186,7 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
         pushed: 0, pulled: pull1.pulled, pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
       };
     }
-    const push = await pushOutbox(user.id);
+    const push = await pushOutbox(shopId, user.id);
     if (push.error) {
       return {
         state: isNetworkError(push.error) ? 'offline' : 'error',
@@ -185,7 +194,7 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
         pushed: push.pushed, pulled: pull1.pulled, pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
       };
     }
-    const pull2 = await pullAll(user.id).catch(() => ({ pulled: 0 }));
+    const pull2 = await pullAll(shopId).catch(() => ({ pulled: 0 }));
     const now = Date.now();
     await setLastSyncAt(now);
     if ((await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0') {

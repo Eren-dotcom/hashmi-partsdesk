@@ -1,6 +1,6 @@
 // Global stock ledger — every IN/OUT ever recorded, searchable.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState, F, NBInput, ScreenHeader, Skeleton, Sticker, ledgerReasonLabel } from '../components';

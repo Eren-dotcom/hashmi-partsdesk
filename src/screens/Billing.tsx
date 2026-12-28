@@ -1,6 +1,6 @@
 // (5) Fast Billing — scan/search/bulk add, GST split, words, UPI/Cash/Card, CHARGE.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -179,6 +179,19 @@ export function BillingScreen() {
       setCharging(false);
     }
   }, [lines, customer, calc, quickName, quickPhone, payMode, intra, store, loadCartItems]);
+
+  // Double-submit guard: the ref flips synchronously on first tap, closing
+  // the window where the async pre-checks run before `charging` state lands.
+  const chargeRef = useRef(false);
+  const chargeOnce = useCallback(async () => {
+    if (chargeRef.current) return;
+    chargeRef.current = true;
+    try {
+      await charge();
+    } finally {
+      chargeRef.current = false;
+    }
+  }, [charge]);
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
@@ -400,7 +413,7 @@ export function BillingScreen() {
             <NBButton
               title={`CHARGE ${inr(calc.total)} →`}
               loading={charging}
-              onPress={() => void charge()}
+              onPress={() => void chargeOnce()}
             />
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, textAlign: 'center' }}>
               Invoice number HSH-#### auto-generates · stock decreases immediately · PDF + WhatsApp on the next screen.

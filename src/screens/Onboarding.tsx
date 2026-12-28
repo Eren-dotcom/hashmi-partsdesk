@@ -1,7 +1,7 @@
 // First-run onboarding — 3 neo-brutalist slides, skippable, shown once.
 // Persisted via the `onboarding_seen` setting (store.completeOnboarding).
 
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, Sticker } from '../components';

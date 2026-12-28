@@ -3,7 +3,7 @@
 // from its source URL (rate-limited, only when the source is a URL), delete it.
 // Entries older than 90 days are flagged STALE — never auto-refreshed.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';

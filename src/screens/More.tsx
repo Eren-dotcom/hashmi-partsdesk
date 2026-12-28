@@ -1,6 +1,5 @@
 // More hub — every remaining module in one thumb-friendly grid.
 
-import React from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, ScreenHeader, Sticker, SyncBadge } from '../components';

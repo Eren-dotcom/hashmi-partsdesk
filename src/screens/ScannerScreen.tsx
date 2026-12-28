@@ -5,7 +5,7 @@
 // a proper explanation screen with manual entry + gallery fallback — the
 // scanner NEVER opens as a blank black view.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -44,6 +44,7 @@ export function ScannerScreen() {
   const [galleryBusy, setGalleryBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (req) {
@@ -58,6 +59,7 @@ export function ScannerScreen() {
 
   const handleCode = useCallback(async (rawCode: string) => {
     if (!req) return;
+    if (req.mode !== 'bulk' && inFlightRef.current) return; // one apply at a time
     const raw = (rawCode || '').trim();
     if (!raw) return;
     const parsed = parseScannedCode(raw);
@@ -81,13 +83,17 @@ export function ScannerScreen() {
       speak(`${code} added`, store.lang);
       return;
     }
+    inFlightRef.current = true;
     try {
       await req.onCode(code, qty, direction);
       store.closeScanner();
     } catch (e:any) {
       setError(e?.message || 'Could not apply scan');
       setLastCode('');
+    } finally {
+      inFlightRef.current = false;
     }
+    return;
   }, [req, qty, direction, store]);
 
   const handleGallery = useCallback(async () => {

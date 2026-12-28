@@ -1,6 +1,6 @@
 // (1) Bento dashboard + (2) brand-wise home section. All numbers live from DB.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, HLogo, ItemPhoto, NBButton, NBCard, Skeleton, Sticker, StatTile, SyncBadge } from '../components';

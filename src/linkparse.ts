@@ -222,8 +222,6 @@ export function domainOfUrl(url: string): string {
 export function parseProductHtml(htmlIn: string, pageUrl: string): LinkMetadata {
   const html = (htmlIn || '').slice(0, 2_000_000);
   const domain = domainOfUrl(pageUrl);
-  let origin = pageUrl;
-  try { origin = new URL(pageUrl).origin; } catch { /* keep raw */ }
 
   const meta = metaMap(html);
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
