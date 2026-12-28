@@ -182,7 +182,7 @@ export function LinkImportScreen() {
   }, [url, meta, review, store]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
       <ScreenHeader
         title="Import from link"
         subtitle="Paste any supplier product URL — public metadata only"

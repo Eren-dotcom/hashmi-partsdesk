@@ -263,7 +263,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const wentOffline = steps.some((s) => s.status === 'offline');
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
       <ScreenHeader
         title="Fetching details…"
         subtitle={code ? `Code: ${code.length > 42 ? `${code.slice(0, 42)}…` : code}` : 'No code given'}

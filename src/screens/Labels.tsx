@@ -111,6 +111,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
     try {
       await printHtml(labelsHtml(labelData.filter((l) => l.qr)));
     } catch {
+      store.toast('Printing unavailable on this device — sharing the PDF instead');
       await sharePdf();
     } finally { setBusy(false); }
   }, [labelData, sharePdf]);
@@ -134,7 +135,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
   }, [store, toggle]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title="QR Labels"
         subtitle="Shelf labels staff can scan back instantly"

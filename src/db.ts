@@ -39,6 +39,7 @@ import {
 import { DEFAULT_BRANDS, DEFAULT_CATEGORIES, LOCAL_SHOP_ID } from './constants';
 import { dayStart, discountShares, gstSplit, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
 
+import { buildSeedCatalog, SEED_CATALOG_FLAG } from './seedcatalog';
 export { hashPin };
 
 type Row = Record<string, any>;
@@ -248,6 +249,9 @@ export async function initDB(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_catalog_norm_oem ON part_catalog(norm_oem);
     CREATE INDEX IF NOT EXISTS idx_catalog_norm_sku ON part_catalog(norm_sku);
     CREATE INDEX IF NOT EXISTS idx_catalog_updated ON part_catalog(updated_at);
+    CREATE TABLE IF NOT EXISTS catalog_price_history (
+      id TEXT PRIMARY KEY, catalog_id TEXT, source_url TEXT, price REAL, fetched_at INTEGER);
+    CREATE INDEX IF NOT EXISTS idx_cph_catalog ON catalog_price_history(catalog_id, fetched_at);
   `);
   // Additive migrations for installs created by earlier builds.
   const itemCols = await all<Row>("PRAGMA table_info(items)");
@@ -313,6 +317,7 @@ async function ensureDefaults(): Promise<void> {
   for (const [k, v] of Object.entries(defaults)) {
     await run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', [k, v]);
   }
+  try { await installSeedCatalog(false); } catch (e:any) { await run('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', ['seed_catalog_error', String(e?.message || e)]).catch(() => undefined); }
   const locCount = await first<{ c: number }>("SELECT COUNT(*) AS c FROM locations WHERE COALESCE(deleted_at,0)=0");
   if (!locCount || locCount.c === 0) {
     for (const n of DEFAULT_LOCATION_NODES) {
@@ -2135,6 +2140,10 @@ export async function upsertCatalogEntry(input: CatalogInput, user: string): Pro
       );
       const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [existing.id]);
       if (row) await enqueueInTx('part_catalog', String(existing.id), 'upsert', row);
+      if (+merged.price !== (+existing.price || 0)) {
+        await run('INSERT INTO catalog_price_history(id,catalog_id,source_url,price,fetched_at) VALUES(?,?,?,?,?)',
+          [uid(), String(existing.id), merged.source_url || String(existing.source_url || ''), +merged.price || 0, now]);
+      }
       result = { entry: catalogParse(row || existing), created: false };
     } else {
       const merged = mergeCatalogRow({}, input, norms, now);
@@ -2150,6 +2159,10 @@ export async function upsertCatalogEntry(input: CatalogInput, user: string): Pro
       );
       const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [id]);
       if (row) await enqueueInTx('part_catalog', id, 'upsert', row);
+      if (+merged.price > 0) {
+        await run('INSERT INTO catalog_price_history(id,catalog_id,source_url,price,fetched_at) VALUES(?,?,?,?,?)',
+          [uid(), id, merged.source_url || '', +merged.price, now]);
+      }
       result = { entry: catalogParse(row || ({ id, ...merged } as Row)), created: true };
     }
   });
@@ -2183,8 +2196,9 @@ export async function searchCatalog(query: string, limit = 30): Promise<CatalogE
     `SELECT * FROM part_catalog WHERE deleted_at=0 AND (
        norm_code=? OR norm_oem=? OR norm_sku=?
        OR lower(name) LIKE ? OR lower(brand) LIKE ? OR lower(oem) LIKE ? OR lower(sku) LIKE ? OR lower(code) LIKE ?
+       OR lower(category) LIKE ? OR lower(fitment) LIKE ? OR lower(description) LIKE ?
      ) ORDER BY updated_at DESC LIMIT ?`,
-    [nq, nq, nq, like, like, like, like, like, limit],
+    [nq, nq, nq, like, like, like, like, like, like, like, like, limit],
   );
   return rows.map(catalogParse);
 }
@@ -2337,6 +2351,133 @@ export async function dedupeCatalogLocal(): Promise<number> {
     }
   });
   return merged;
+}
+
+
+// ── Seed reference catalog (source='seed'; see seedcatalog.ts honesty rules) ──
+export async function installSeedCatalog(force = false): Promise<number> {
+  if (!force) {
+    const flag = await getSetting(SEED_CATALOG_FLAG, '');
+    if (flag === '1') return 0;
+  }
+  const rows = buildSeedCatalog();
+  const now = Date.now();
+  let inserted = 0;
+  let restored = 0;
+  await withTx(async () => {
+    for (const r of rows) {
+      const existing = await first<Row>('SELECT id FROM part_catalog WHERE id=?', [r.id]);
+      if (existing) {
+        if (!force) continue; // tombstones (user deletions) are respected
+        await run('UPDATE part_catalog SET deleted_at=0, updated_at=? WHERE id=?', [now, r.id]);
+        const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [r.id]);
+        if (row) await enqueueInTx('part_catalog', r.id, 'upsert', row);
+        restored++;
+        continue;
+      }
+      await run(
+        `INSERT INTO part_catalog(id,code,oem,sku,norm_code,norm_oem,norm_sku,name,brand,category,fitment,
+          image_url,image_local,price,currency,description,source,source_url,fetched_at,updated_at,shop_id,created_at,created_by,deleted_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [r.id, '', '', '', '', '', '', r.name, r.brand, r.category, r.fitment,
+          '', '', 0, '', r.description, 'seed', '', now, now, LOCAL_SHOP_ID, now, 'seed', 0],
+      );
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [r.id]);
+      if (row) await enqueueInTx('part_catalog', r.id, 'upsert', row);
+      inserted++;
+    }
+  });
+  await setSetting(SEED_CATALOG_FLAG, '1');
+  await setSetting('seed_catalog_error', '');
+  return force ? restored : inserted;
+}
+
+/** Soft-delete ONLY seed rows. The installed flag stays set, so seeds do not
+ *  resurrect on restart — only an explicit Re-seed tap (force) restores them. */
+export async function clearSeedCatalog(): Promise<number> {
+  let n = 0;
+  await withTx(async () => {
+    const rows = await all<Row>("SELECT * FROM part_catalog WHERE source='seed' AND COALESCE(deleted_at,0)=0");
+    n = rows.length;
+    const now = Date.now();
+    for (const r of rows) {
+      await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, String(r.id)]);
+      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [String(r.id)]);
+      if (row) await enqueueInTx('part_catalog', String(r.id), 'upsert', row);
+    }
+  });
+  return n;
+}
+
+export async function countSeedCatalog(): Promise<number> {
+  const r = await first<{ c: number }>("SELECT COUNT(*) AS c FROM part_catalog WHERE source='seed' AND deleted_at=0");
+  return r ? +r.c || 0 : 0;
+}
+
+export interface CatalogPricePoint { price: number; sourceUrl: string; fetchedAt: number }
+
+/** Device-local price history (recorded whenever a re-fetch/re-import changes
+ *  a catalog entry's price). Not synced — it is this phone's audit trail. */
+export async function getCatalogPriceHistory(catalogId: string): Promise<CatalogPricePoint[]> {
+  const rows = await all<Row>(
+    'SELECT price, source_url, fetched_at FROM catalog_price_history WHERE catalog_id=? ORDER BY fetched_at DESC LIMIT 20',
+    [catalogId],
+  );
+  return rows.map((r) => ({ price: +r.price || 0, sourceUrl: String(r.source_url || ''), fetchedAt: +r.fetched_at || 0 }));
+}
+
+export interface CrossReference { id: string; name: string; brand: string; category: string; source: string; price: number; currency: string }
+
+function crossRefFrom(r: Row): CrossReference {
+  return {
+    id: String(r.id), name: String(r.name || ''), brand: String(r.brand || ''),
+    category: String(r.category || ''), source: String(r.source || ''),
+    price: +r.price || 0, currency: String(r.currency || ''),
+  };
+}
+
+/**
+ * Alternate brands / cross-references for a catalog entry: same normalized
+ * OEM/code (true cross-reference) OR same part name in the same category
+ * under a different brand. Excludes the entry itself and tombstones.
+ */
+export async function getCrossReferencesForEntry(entryId: string): Promise<CrossReference[]> {
+  const e = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [entryId]);
+  if (!e) return [];
+  const norms = [String(e.norm_oem || ''), String(e.norm_code || ''), String(e.norm_sku || '')].filter(Boolean);
+  const byId = new Map<string, Row>();
+  if (norms.length) {
+    const marks = norms.map(() => '?').join(',');
+    const rows = await all<Row>(
+      `SELECT * FROM part_catalog WHERE deleted_at=0 AND id<>? AND (norm_oem IN (${marks}) OR norm_code IN (${marks}) OR norm_sku IN (${marks}))`,
+      [entryId, ...norms, ...norms, ...norms],
+    );
+    rows.forEach((r) => byId.set(String(r.id), r));
+  }
+  const sameName = await all<Row>(
+    'SELECT * FROM part_catalog WHERE deleted_at=0 AND id<>? AND lower(name)=lower(?) AND lower(category)=lower(?) LIMIT 24',
+    [entryId, String(e.name || ''), String(e.category || '')],
+  );
+  sameName.forEach((r) => byId.set(String(r.id), r));
+  return Array.from(byId.values()).filter((r) => String(r.brand || '') !== String(e.brand || '')).slice(0, 12).map(crossRefFrom);
+}
+
+/** Supplier-wise purchase prices for a part (from PO history) — owner-facing. */
+export async function getSupplierPricesForPart(sku: string, name: string): Promise<Array<{ supplierName: string; purchasePrice: number; sku: string; name: string; at: number }>> {
+  const s = (sku || '').trim();
+  const n = (name || '').trim();
+  if (!s && !n) return [];
+  const rows = await all<Row>(
+    `SELECT po.supplier_name AS supplier_name, pl.purchase_price AS purchase_price, pl.sku AS sku, pl.name AS name, po.created_at AS created_at
+     FROM po_lines pl JOIN purchase_orders po ON po.id = pl.po_id
+     WHERE (? <> '' AND lower(pl.sku) = lower(?)) OR (? <> '' AND lower(pl.name) = lower(?))
+     ORDER BY po.created_at DESC LIMIT 20`,
+    [s, s, n, n],
+  );
+  return rows.map((r) => ({
+    supplierName: String(r.supplier_name || 'Supplier'), purchasePrice: +r.purchase_price || 0,
+    sku: String(r.sku || ''), name: String(r.name || ''), at: +r.created_at || 0,
+  }));
 }
 
 // ── Remote-apply helpers for sync.ts ───────────────────────────────────────────

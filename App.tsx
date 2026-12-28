@@ -3,7 +3,7 @@
 // Home / Inventory / SCAN / Billing / More floating pill nav.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, Pressable, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, BackHandler, Pressable, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -422,6 +422,16 @@ function Toast() {
 
 function Shell({ fontsReady }: { fontsReady: boolean }) {
   const store = useStore();
+  // Android hardware back: close scanner → pop route → exit at root.
+  // (Without this, Back exited the app from every screen, losing place.)
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (store.scanner) { store.closeScanner(); return true; }
+      if (store.navDepth > 1) { store.goBack(); return true; }
+      return false;
+    });
+    return () => sub.remove();
+  }, [store]);
   const [splashDone, setSplashDone] = useState(false);
   const dataReady = fontsReady && store.ready && store.onboardingSeen !== null;
   const handleSplashDone = useCallback(() => setSplashDone(true), []);

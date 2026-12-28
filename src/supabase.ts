@@ -10,8 +10,7 @@ import 'react-native-url-polyfill/auto';
 import { AppState } from 'react-native';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import Constants from 'expo-constants';
-import * as SecureStore from 'expo-secure-store';
-import { getShopSettings } from './db';
+import { getSetting, getShopSettings, setSetting } from './db';
 
 export interface SupabaseConfig {
   url: string;
@@ -50,11 +49,21 @@ export async function getSupabaseConfig(): Promise<SupabaseConfig> {
   return { url: '', anonKey: '', configured: false, source: 'none' };
 }
 
-// Persist the Supabase Auth session in SecureStore (no AsyncStorage dependency).
+// Persist the Supabase Auth session in the local SQLite settings table.
+// (SecureStore was tried first: on real devices its writes can silently
+// fail / hit size limits, losing the session and stranding sync in
+// "auth-required" with no explanation. SQLite settings are unbounded,
+// transactional and already proven by every other app flow.)
 const authStorage = {
-  getItem: async (k: string) => { try { return await SecureStore.getItemAsync(k); } catch { return null; } },
-  setItem: async (k: string, v: string) => { try { await SecureStore.setItemAsync(k, v); } catch { /* full/locked keystore */ } },
-  removeItem: async (k: string) => { try { await SecureStore.deleteItemAsync(k); } catch { /* noop */ } },
+  getItem: async (k: string) => {
+    try { const v = await getSetting(`auth:${k}`, ''); return v || null; } catch { return null; }
+  },
+  setItem: async (k: string, v: string) => {
+    try { await setSetting(`auth:${k}`, v); } catch { /* session still lives in memory for this run */ }
+  },
+  removeItem: async (k: string) => {
+    try { await setSetting(`auth:${k}`, ''); } catch { /* noop */ }
+  },
 };
 
 let cached: { key: string; client: SupabaseClient } | null = null;

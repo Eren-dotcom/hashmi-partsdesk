@@ -141,7 +141,7 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, selectedLine, invoice, type, reason, refundStr, restock, replacement, store, load]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title="Returns / Warranty"
         subtitle="Refund · restock · exchange"
@@ -187,7 +187,7 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
               ))}
             </NBCard>
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {invoices.slice(0, 12).map((inv) => (
                 <Chip key={inv.id} label={`${inv.invoiceNo} · ${inr(inv.total)}`} small onPress={() => void pickInvoice(inv)} />
               ))}
@@ -284,6 +284,27 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
             Restocked returns go back into stock via a RETURN_IN ledger entry. Refunds on billed customers reduce their khata due automatically.
           </Text>
         </View>
+
+        {/* Warranty service reminders (in-app due list) */}
+        {(() => {
+          const now = Date.now();
+          const dueSoon = history.filter((r) => r.warrantyExpiry > 0 && r.warrantyExpiry <= now + 30 * 24 * 3600 * 1000 && r.warrantyExpiry >= now - 7 * 24 * 3600 * 1000);
+          if (!dueSoon.length) return null;
+          return (
+            <NBCard style={{ gap: 6, backgroundColor: COLORS.bg }}>
+              <Text style={{ fontFamily: F.black, fontSize: 13, color: COLORS.black }}>⛨ WARRANTY DUE SOON — SERVICE REMINDER</Text>
+              {dueSoon.map((r) => (
+                <View key={r.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Sticker text={r.warrantyExpiry < now ? 'EXPIRED' : 'DUE'} variant={r.warrantyExpiry < now ? 'red' : 'lime'} />
+                  <Text style={{ flex: 1, fontFamily: F.body, fontSize: 12, color: COLORS.black }} numberOfLines={1}>
+                    {r.itemName} · {r.customerName} · till {dateFmt(r.warrantyExpiry)}
+                  </Text>
+                </View>
+              ))}
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>In-app reminder list — Hashmi does not send background notifications.</Text>
+            </NBCard>
+          );
+        })()}
 
         {/* History */}
         <View style={{ marginTop: 4 }}>

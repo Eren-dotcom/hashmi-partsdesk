@@ -14,7 +14,7 @@ import {
   type DashboardStats,
 } from '../db';
 import { inr, num, timeFmt } from '../format';
-import { speak } from '../services';
+import { speakOrNotify } from '../services';
 import { BrandMark, CategoryArt, Halftone } from '../art';
 import { Item } from '../types';
 
@@ -28,10 +28,14 @@ export function DashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
-    const [s, b] = await Promise.all([getDashboardStats(), getBrandCounts()]);
-    setStats(s);
-    setBrands(b);
-  }, []);
+    try {
+      const [s, b] = await Promise.all([getDashboardStats(), getBrandCounts()]);
+      setStats(s);
+      setBrands(b);
+    } catch (e:any) {
+      store.toast(`Could not load dashboard — ${e?.message || 'pull to retry'}`);
+    }
+  }, [store]);
 
   useEffect(() => { void load(); }, [load, store.version]);
 
@@ -83,7 +87,7 @@ export function DashboardScreen() {
   const visibleBrands = showAllBrands ? brands : brands.slice(0, 8);
 
   return (
-    <ScrollView
+    <ScrollView keyboardShouldPersistTaps="handled"
       style={{ flex: 1, backgroundColor: COLORS.bg }}
       contentContainerStyle={{ paddingTop: insets.top + 6, paddingBottom: 120 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}
@@ -101,7 +105,7 @@ export function DashboardScreen() {
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>Let&apos;s run the shop.</Text>
           </View>
           <Pressable
-            onPress={() => stats && speak(`Total stock ${stats.partCount} parts. Today sale ${inr(stats.todaySales)}. ${stats.lowCount} parts running low. Total udhaar ${inr(store.lang === 'hi' ? stats.totalUdhaar : stats.totalUdhaar)}.`, store.lang)}
+            onPress={() => stats && speakOrNotify(`Total stock ${stats.partCount} parts. Today sale ${inr(stats.todaySales)}. ${stats.lowCount} parts running low. Total udhaar ${inr(store.lang === 'hi' ? stats.totalUdhaar : stats.totalUdhaar)}.`, store.lang, (m) => store.toast(m))}
             style={{
               width: 44, height: 44, borderRadius: 12, borderWidth: 3, borderColor: COLORS.black,
               backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
@@ -256,7 +260,7 @@ export function DashboardScreen() {
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>See all →</Text>
           </Pressable>
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 10, marginTop: 10 }}>
+        <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 10, marginTop: 10 }}>
           {(stats?.categoryCounts || []).map((c, idx) => (
             <Pressable
               key={c.name}

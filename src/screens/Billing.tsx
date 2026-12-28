@@ -13,7 +13,7 @@ import {
   createCustomer, createInvoice, getItem, getItemByCode, listCustomers, searchItemsSimple,
 } from '../db';
 import { amountInWordsEn, amountInWordsHi, gstSplit, inr, parseMoney, round2 } from '../format';
-import { speak, voiceSearchInfo } from '../services';
+import { speakOrNotify, voiceSearchInfo } from '../services';
 import type { Customer, Item } from '../types';
 import { CUSTOMER_TYPES } from '../constants';
 
@@ -194,14 +194,14 @@ export function BillingScreen() {
   }, [charge]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader
         title="Fast Billing"
         subtitle={store.t('billIn10')}
         badge={<Sticker text={`CART (${lines.reduce((s, l) => s + l.qty, 0)})`} variant="black" />}
         right={
           <Pressable
-            onPress={() => speak(`Total ${inr(calc.total)}. ${store.lang === 'hi' ? amountInWordsHi(calc.total) : amountInWordsEn(calc.total)}`, store.lang)}
+            onPress={() => speakOrNotify(`Total ${inr(calc.total)}. ${store.lang === 'hi' ? amountInWordsHi(calc.total) : amountInWordsEn(calc.total)}`, store.lang, (m) => store.toast(m))}
             style={{
               width: 48, height: 48, borderRadius: 13, borderWidth: 3, borderColor: COLORS.black,
               backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
@@ -427,7 +427,7 @@ export function BillingScreen() {
         <View style={{ gap: 10 }}>
           <NBButton title="Walk-in Customer (cash bill)" variant="white" onPress={() => { setCustomer(null); setCustOpen(false); }} />
           <NBInput value={custSearch} onChangeText={(v) => { setCustSearch(v); void listCustomers(v).then(setCustList); }} placeholder="Search name / mobile…" />
-          <ScrollView style={{ maxHeight: 240 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 240 }}>
             {custList.map((c) => (
               <Pressable key={c.id} onPress={() => { setCustomer(c); setCustOpen(false); }} style={{ marginBottom: 8 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 3, borderColor: COLORS.black, borderRadius: 13, backgroundColor: COLORS.white, padding: 10 }}>
@@ -480,7 +480,7 @@ export function BillingScreen() {
               <Text style={{ fontSize: 20 }}>🎤</Text>
             </Pressable>
           </View>
-          <ScrollView style={{ maxHeight: 420 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }}>
             {itemResults.map((it) => (
               <View key={it.id} style={{
                 flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 3, borderColor: COLORS.black,

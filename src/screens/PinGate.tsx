@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, HLogo, NBButton, NBInput, Segmented, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
+import * as SecureStore from 'expo-secure-store';
 import { listStaff } from '../db';
 import type { StaffMember } from '../types';
 
@@ -76,7 +77,7 @@ export function PinSetupScreen() {
   }, [pin, confirm, name, store]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.lime }} contentContainerStyle={{ paddingTop: insets.top + 28, paddingHorizontal: 22, paddingBottom: 30, alignItems: 'center' }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.lime }} contentContainerStyle={{ paddingTop: insets.top + 28, paddingHorizontal: 22, paddingBottom: 30, alignItems: 'center' }}>
       <HLogo size={104} />
       <Text style={{ fontFamily: F.black, fontSize: 40, color: COLORS.black, marginTop: 14, letterSpacing: 1 }}>HASHMI</Text>
       <Text style={{ fontFamily: F.bodyBold, fontSize: 14, color: COLORS.black }}>Mechanical & Car Spare Parts</Text>
@@ -140,6 +141,23 @@ export function UnlockScreen() {
     return () => clearInterval(t);
   }, [lockedUntil]);
 
+  // Lockout survives app restarts (in-memory state alone reset on force-quit).
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const [f, u] = await Promise.all([
+        SecureStore.getItemAsync('hashmi_pin_fails').catch(() => null),
+        SecureStore.getItemAsync('hashmi_pin_lock_until').catch(() => null),
+      ]);
+      if (!alive) return;
+      const fails = parseInt(f || '0', 10);
+      const until = parseInt(u || '0', 10);
+      if (isFinite(fails) && fails > 0) setFailures(fails);
+      if (isFinite(until) && until > Date.now()) { setLockedUntil(until); setNowTick(Date.now()); }
+    })();
+    return () => { alive = false; };
+  }, []);
+
   useEffect(() => {
     listStaff().then((s) => {
       const active = s.filter((m) => m.active === 1 && m.role === 'staff');
@@ -159,10 +177,12 @@ export function UnlockScreen() {
       if (!ok) {
         const next = failures + 1;
         setFailures(next);
+        void SecureStore.setItemAsync('hashmi_pin_fails', String(next)).catch(() => undefined);
         if (next >= 5) {
           const cooldownMs = Math.min(5 * 60_000, 30_000 * 2 ** (Math.floor((next - 5) / 3)));
           const until = Date.now() + cooldownMs;
           setLockedUntil(until);
+          void SecureStore.setItemAsync('hashmi_pin_lock_until', String(until)).catch(() => undefined);
           setNowTick(Date.now());
           setErr(`Too many wrong PINs. Locked for ${Math.round(cooldownMs / 1000)}s.`);
         } else {
@@ -173,6 +193,8 @@ export function UnlockScreen() {
         setPin('');
         setFailures(0);
         setLockedUntil(0);
+        void SecureStore.deleteItemAsync('hashmi_pin_fails').catch(() => undefined);
+        void SecureStore.deleteItemAsync('hashmi_pin_lock_until').catch(() => undefined);
       }
     } catch {
       setErr('Could not unlock. Try again.');
@@ -182,7 +204,7 @@ export function UnlockScreen() {
   }, [pin, mode, selectedStaff, store, failures, lockedUntil]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.lime }} contentContainerStyle={{ paddingTop: insets.top + 28, paddingHorizontal: 22, paddingBottom: 30, alignItems: 'center' }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.lime }} contentContainerStyle={{ paddingTop: insets.top + 28, paddingHorizontal: 22, paddingBottom: 30, alignItems: 'center' }}>
       <HLogo size={92} />
       <Text style={{ fontFamily: F.black, fontSize: 36, color: COLORS.black, marginTop: 12, letterSpacing: 1 }}>HASHMI</Text>
       <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>Stock. Scan. Sell. Sorted.</Text>

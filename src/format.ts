@@ -41,14 +41,27 @@ export function num(n: number): string {
   return `${neg ? '-' : ''}${v.toLocaleString('en-IN')}`;
 }
 
+// Device keyboards in Hindi/regional locales may emit Devanagari, Arabic-
+// Indic, Extended Arabic or fullwidth digits. parseFloat('१२३') is NaN, which
+// used to zero-out prices/qtys typed on such phones — normalize first.
+export function normalizeDigits(v: string): string {
+  return (v || '').replace(/[\u0966-\u096F\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (ch) => {
+    const c = ch.codePointAt(0) || 0;
+    if (c >= 0x0966 && c <= 0x096f) return String(c - 0x0966);
+    if (c >= 0x0660 && c <= 0x0669) return String(c - 0x0660);
+    if (c >= 0x06f0 && c <= 0x06f9) return String(c - 0x06f0);
+    return String(c - 0xff10);
+  });
+}
+
 export function parseMoney(v: string): number {
-  const cleaned = (v || '').replace(/[^0-9.\-]/g, '');
+  const cleaned = normalizeDigits(v || '').replace(/[^0-9.\-]/g, '');
   const n = parseFloat(cleaned);
   return isFinite(n) ? n : 0;
 }
 
 export function parseQty(v: string): number {
-  const n = parseInt((v || '').replace(/[^0-9\-]/g, ''), 10);
+  const n = parseInt(normalizeDigits(v || '').replace(/[^0-9\-]/g, ''), 10);
   return isFinite(n) ? n : 0;
 }
 

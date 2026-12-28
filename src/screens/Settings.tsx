@@ -10,6 +10,7 @@ import { useStore } from '../store';
 import {
   BACKUP_TABLES, clearBusinessData, countCatalog, clearCatalog, exportAllData, getSetting, importAllData,
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
+  countSeedCatalog, clearSeedCatalog, installSeedCatalog,
 } from '../db';
 import { dateTimeFmt, rowsToCsv, todayKey } from '../format';
 import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
@@ -17,7 +18,7 @@ import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
 import {
-  pickBackupJson, pickCsvRows, shareFile, speak, writeExportFile,
+  pickBackupJson, pickCsvRows, shareFile, speakOrNotify, writeExportFile,
 } from '../services';
 import type { Lang } from '../i18n';
 
@@ -357,7 +358,7 @@ export function SettingsScreen() {
   })();
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader title="Settings" subtitle="Shop · GST · Backend · Backup" onBack={store.goBack} badge={<Sticker text={`v${APP_VERSION}`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 14 }}>
 
@@ -392,11 +393,10 @@ export function SettingsScreen() {
           <NBButton
             title="🔊 Voice test — hear totals"
             variant="white"
-            onPress={() => speak(
+            onPress={() => speakOrNotify(
               store.lang === 'hi'
                 ? 'नमस्ते! कुल राशि है पाँच सौ रुपये। स्टॉक स्कैन बिक्री तय।'
-                : 'Hello! Total amount is five hundred rupees. Stock, scan, sell, sorted.',
-              store.lang,
+                : 'Hello! Total amount is five hundred rupees. Stock, scan, sell, sorted.', store.lang, (m) => store.toast(m)
             )}
           />
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
@@ -539,6 +539,7 @@ export function SettingsScreen() {
         {/* Part catalog (Addendum 5) */}
         <Section title="PART CATALOG">
           <CatalogStatus tick={queueTick} />
+          <SeedCatalogControls tick={queueTick} />
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
             {store.syncStatus.state === 'not-configured'
               ? 'Catalog is LOCAL-ONLY right now — configure Supabase (Backend section above, run supabase/catalog-migration.sql once) to share it between both phones.'
@@ -608,6 +609,48 @@ function LookupCacheStatus({ tick }: { tick: number }) {
     <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
       {text}
     </Text>
+  );
+}
+
+
+function SeedCatalogControls({ tick }: { tick: number }) {
+  const store = useStore();
+  const [count, setCount] = useState<number | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const reload = useCallback(async () => {
+    const [c, e] = await Promise.all([countSeedCatalog().catch(() => 0), getSetting('seed_catalog_error', '')]);
+    setCount(c); setErr(e || '');
+  }, []);
+  useEffect(() => { void reload(); }, [tick, reload]);
+  const doClear = () => {
+    Alert.alert('Clear SEED reference rows?', 'Only seed reference rows are removed — your own catalog imports stay. Seeds will NOT come back on restart; use Re-seed to restore them.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Clear seed rows', style: 'destructive', onPress: () => { void (async () => {
+        setBusy(true);
+        try { const n = await clearSeedCatalog(); store.toast(`Cleared ${n} seed rows — your own catalog kept`); await reload(); store.bump(); }
+        catch (e:any) { store.toast(e?.message || 'Clear seed failed'); }
+        finally { setBusy(false); }
+      })(); } },
+    ]);
+  };
+  const doReseed = () => { void (async () => {
+    setBusy(true);
+    try { await installSeedCatalog(true); await reload(); store.toast('Reference seed catalog restored ✓'); store.bump(); }
+    catch (e:any) { store.toast(e?.message || 'Re-seed failed'); }
+    finally { setBusy(false); }
+  })(); };
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+        {count === null ? 'Seed reference catalog: loading…' : `Seed reference catalog: ${count} reference rows (SEED — generic names, no OEMs/prices; verify fitment before ordering)`}
+      </Text>
+      {err ? <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.red }}>Seed install error: {err} — tap Re-seed to retry.</Text> : null}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <NBButton title="🌱 Clear SEED rows only" variant="white" loading={busy} onPress={doClear} style={{ flex: 1 }} />
+        <NBButton title="🌱 Re-seed reference" variant="lime" loading={busy} onPress={doReseed} style={{ flex: 1 }} />
+      </View>
+    </View>
   );
 }
 

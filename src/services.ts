@@ -31,15 +31,25 @@ export function hashmiPhotosDir(): Directory {
 export async function persistPhoto(uri: string, prefix = 'part'): Promise<string> {
   if (!uri) return '';
   if (uri.startsWith(Paths.document.uri)) return uri;
+  const ext = (uri.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const dest = new File(hashmiPhotosDir(), `${prefix}-${uid()}.${ext}`);
   try {
     const src = new File(uri);
     if (!src.exists) return uri;
-    const ext = (uri.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-    const dest = new File(hashmiPhotosDir(), `${prefix}-${uid()}.${ext}`);
     await src.copy(dest);
     return dest.uri;
   } catch {
-    return uri;
+    // Fallback: stream the bytes across (picker cache URIs can be finicky).
+    try {
+      const bytes = new Uint8Array(await new File(uri).arrayBuffer());
+      if (bytes.length) {
+        try { if (dest.exists) dest.delete(); } catch { /* noop */ }
+        dest.create({ intermediates: true });
+        await dest.write(bytes);
+        return dest.uri;
+      }
+    } catch { /* give up below */ }
+    return uri; // last resort: original URI (may be cache-scoped)
   }
 }
 
@@ -620,18 +630,52 @@ export async function openUpi(upiId: string, amount: number, note: string): Prom
  *  mic buttons explain honestly and fall back to typing/scanning (never fake
  *  a transcript). If a future build adds STT, swap this text for real listening. */
 export function voiceSearchInfo(): string {
-  return 'Voice search is not available in this build (no speech-recognition engine is bundled with Hashmi v1.1.0). Type the name, SKU or OEM — or tap SCAN and use the camera. Search works fully offline either way.';
+  return 'Voice search is not available in this build (no speech-recognition engine is bundled with Hashmi). Type the name, SKU or OEM — or tap SCAN and use the camera. Search works fully offline either way.';
 }
 
-export function speak(text: string, lang: 'en' | 'hi'): void {
+let voicesCache: Promise<Set<string>> | null = null;
+function availableVoices(): Promise<Set<string>> {
+  if (!voicesCache) {
+    voicesCache = Speech.getAvailableVoicesAsync()
+      .then((voices) => new Set((voices || []).map((v: { language?: string }) => String(v.language || '').toLowerCase()).filter(Boolean)))
+      .catch(() => new Set<string>());
+  }
+  return voicesCache as Promise<Set<string>>;
+}
+
+/**
+ * Speaks text in the requested language when the device actually has that
+ * voice. Returns true when speech was queued; false when this phone has no
+ * usable TTS voice (callers MUST toast instead of failing silently — on
+ * phones without a Hindi voice, Hindi text would otherwise vanish).
+ */
+export async function speak(text: string, lang: 'en' | 'hi'): Promise<boolean> {
   try {
+    const avail = await availableVoices();
+    if (!avail.size) return false; // no TTS engine/voices on this device
+    const wanted = lang === 'hi' ? 'hi-in' : 'en-in';
+    if (!avail.has(wanted)) {
+      // Hindi text in an English voice is unintelligible — say so honestly.
+      if (lang === 'hi') return false;
+      if (!avail.has('en-us') && !avail.has('en-gb')) return false;
+    }
     Speech.stop();
     Speech.speak(text, {
-      language: lang === 'hi' ? 'hi-IN' : 'en-IN',
+      language: wanted === 'hi-in' ? 'hi-IN' : 'en-IN',
       rate: 0.95,
       pitch: 1,
     });
-  } catch { /* speech unavailable on device */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Fire-and-forget speak with a visible fallback (no silent failures). */
+export function speakOrNotify(text: string, lang: 'en' | 'hi', notify: (msg: string) => void): void {
+  void speak(text, lang).then((ok) => {
+    if (!ok) notify('🔇 Voice not available on this phone — amounts are shown on screen');
+  });
 }
 
 export function speakStop(): void {

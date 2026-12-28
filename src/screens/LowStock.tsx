@@ -111,7 +111,7 @@ export function LowStockScreen() {
   }, [store]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title="Low Stock"
         subtitle="DON'T LOSE SALES"
@@ -252,7 +252,7 @@ export function LowStockScreen() {
               No suppliers saved yet — the PO will be booked as “Local Purchase”. Add suppliers any time from the Suppliers screen.
             </Text>
           ) : null}
-          <ScrollView style={{ maxHeight: 180 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 180 }}>
             {poTargets.map((i) => (
               <Text key={i.id} style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black, paddingVertical: 3 }}>
                 {i.name} × {qtyMap[i.id] ?? suggestionQty(i)}

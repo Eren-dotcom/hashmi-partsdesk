@@ -6,13 +6,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
+import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
 import { CategoryBadge } from '../art';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { countCatalog, deleteCatalogEntry, getCatalogEntry, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry } from '../db';
+import { countCatalog, deleteCatalogEntry, getCatalogEntry, getCatalogPriceHistory, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry, type CatalogPricePoint } from '../db';
 import { fetchProductLink, LinkFetchError } from '../linkfetch';
-import { dateFmt } from '../format';
+import { dateFmt, inr} from '../format';
 
 const STALE_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -23,11 +23,14 @@ export function CatalogScreen() {
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
   const [selected, setSelected] = useState<CatalogEntry | null>(null);
+  const [priceHistory, setPriceHistory] = useState<CatalogPricePoint[]>([]);
   const [refreshingId, setRefreshingId] = useState('');
 
   const load = useCallback(async (q: string) => {
     setLoading(true);
+    setLoadErr('');
     try {
       const [list, count] = await Promise.all([
         q.trim() ? searchCatalog(q.trim(), 150) : listCatalog(150),
@@ -35,14 +38,22 @@ export function CatalogScreen() {
       ]);
       setEntries(list);
       setTotal(count);
-    } catch {
+    } catch (e:any) {
       setEntries([]);
+      setLoadErr(e?.message || 'Could not load the catalog');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { void load(query); }, [query, load]);
+
+  useEffect(() => {
+    if (!selected) { setPriceHistory([]); return; }
+    let alive = true;
+    void getCatalogPriceHistory(selected.id).then((h) => { if (alive) setPriceHistory(h); }).catch(() => { if (alive) setPriceHistory([]); });
+    return () => { alive = false; };
+  }, [selected?.id]);
   useEffect(() => {
     if (selected) {
       void getCatalogEntry(selected.id).then((e) => { if (e) setSelected(e); }).catch(() => undefined);
@@ -95,7 +106,7 @@ export function CatalogScreen() {
   const now = Date.now();
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
       <ScreenHeader
         title="Part Catalog"
         subtitle={`${total} saved entr${total === 1 ? 'y' : 'ies'} · works offline · syncs when configured`}
@@ -109,6 +120,11 @@ export function CatalogScreen() {
           placeholder="Search code, OEM, SKU, name, brand…"
           returnKeyType="search"
         />
+        <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {['Swift', 'Baleno', 'Creta', 'Nexon', 'Scorpio', 'XUV700', 'Innova', 'City', 'Punch', 'Venue'].map((mdl) => (
+            <Chip key={mdl} label={mdl} selected={query === mdl} onPress={() => setQuery(query === mdl ? '' : mdl)} small />
+          ))}
+        </ScrollView>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 10, minHeight: 46 }} />
           <NBButton title="▦ Bulk import" variant="white" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 10, minHeight: 46 }} />
@@ -116,19 +132,27 @@ export function CatalogScreen() {
 
         {selected ? (
           <CatalogDetail
+            priceHistory={priceHistory}
             entry={selected}
             refreshing={refreshingId === selected.id}
             onClose={() => setSelected(null)}
             onAdd={() => {
               const code = selected.code || selected.oem || selected.sku;
               if (code) store.navigate('CodeLookup', { code });
-              else Alert.alert('No code on this entry', 'This catalog entry has no code/OEM/SKU to look up. Add it from a scan instead.');
+              else store.navigate('AddPart', { lookupDraft: { name: selected.name, brand: selected.brand, category: selected.category, fitment: selected.fitment, price: selected.price > 0 ? selected.price : undefined } });
             }}
             onRefresh={() => void refreshEntry(selected)}
             onDelete={() => deleteEntry(selected)}
           />
         ) : null}
 
+        {loadErr ? (
+          <NBCard style={{ gap: 8 }}>
+            <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.red }}>⚠ LOAD FAILED</Text>
+            <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>{loadErr}</Text>
+            <NBButton title="↻ Retry" onPress={() => void load(query)} />
+          </NBCard>
+        ) : null}
         {loading ? (
           <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', padding: 8 }}>
             <ActivityIndicator size="small" color={COLORS.purple} />
@@ -151,7 +175,7 @@ export function CatalogScreen() {
             <CatalogRow
               key={e.id}
               entry={e}
-              stale={e.fetchedAt > 0 && now - e.fetchedAt > STALE_MS}
+              stale={e.source !== 'seed' && e.fetchedAt > 0 && now - e.fetchedAt > STALE_MS}
               selected={selected?.id === e.id}
               onPress={() => setSelected(selected?.id === e.id ? null : e)}
             />
@@ -182,7 +206,7 @@ function CatalogRow({ entry, stale, selected, onPress }: { entry: CatalogEntry; 
         <View style={{ flex: 1, gap: 3 }}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
             <Sticker text="CATALOG" variant="purple" />
-            {entry.source ? <Sticker text={entry.source.toUpperCase().slice(0, 26)} variant="black" /> : null}
+            {entry.source ? <Sticker text={entry.source === 'seed' ? 'SEED · REFERENCE' : entry.source.toUpperCase().slice(0, 26)} variant={entry.source === 'seed' ? 'purple' : 'black'} /> : null}
             {stale ? <Sticker text="STALE >90D" variant="red" /> : null}
           </View>
           <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.black }} numberOfLines={2}>{entry.name || '(no name saved)'}</Text>
@@ -197,11 +221,11 @@ function CatalogRow({ entry, stale, selected, onPress }: { entry: CatalogEntry; 
   );
 }
 
-function CatalogDetail({ entry, refreshing, onClose, onAdd, onRefresh, onDelete }: {
-  entry: CatalogEntry; refreshing: boolean;
+function CatalogDetail({ entry, refreshing, priceHistory, onClose, onAdd, onRefresh, onDelete }: {
+  entry: CatalogEntry; refreshing: boolean; priceHistory?: CatalogPricePoint[];
   onClose: () => void; onAdd: () => void; onRefresh: () => void; onDelete: () => void;
 }) {
-  const stale = entry.fetchedAt > 0 && Date.now() - entry.fetchedAt > STALE_MS;
+  const stale = entry.source !== 'seed' && entry.fetchedAt > 0 && Date.now() - entry.fetchedAt > STALE_MS;
   const isUrl = /^https?:\/\//i.test(entry.sourceUrl || '');
   const rows: Array<[string, string]> = [
     ['Code / GTIN', entry.code], ['OEM', entry.oem], ['SKU', entry.sku],
@@ -216,6 +240,7 @@ function CatalogDetail({ entry, refreshing, onClose, onAdd, onRefresh, onDelete 
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>CATALOG ENTRY</Text>
         <View style={{ flexDirection: 'row', gap: 6 }}>
+          {entry.source === 'seed' ? <Sticker text="SEED · REFERENCE" variant="purple" /> : null}
           {stale ? <Sticker text="STALE >90D" variant="red" /> : null}
           <Pressable onPress={onClose} hitSlop={8} accessibilityLabel="Close catalog entry">
             <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.red }}>✕</Text>
@@ -237,6 +262,16 @@ function CatalogDetail({ entry, refreshing, onClose, onAdd, onRefresh, onDelete 
       ) : null}
       {entry.description ? (
         <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }} numberOfLines={5}>{entry.description}</Text>
+      ) : null}
+      {priceHistory && priceHistory.length > 0 ? (
+        <View style={{ gap: 3 }}>
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted }}>PRICE HISTORY (this phone)</Text>
+          {priceHistory.map((pt, i) => (
+            <Text key={i} style={{ fontFamily: F.body, fontSize: 12, color: COLORS.black }}>
+              {inr(pt.price)}{pt.sourceUrl ? ` · ${pt.sourceUrl}` : ''} · {dateFmt(pt.fetchedAt)}
+            </Text>
+          ))}
+        </View>
       ) : null}
       <NBButton title="＋ Add to inventory (review first)" onPress={onAdd} style={{ minHeight: 50 }} />
       <View style={{ flexDirection: 'row', gap: 8 }}>

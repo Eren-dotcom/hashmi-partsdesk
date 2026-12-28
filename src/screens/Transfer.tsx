@@ -95,7 +95,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, warehouse, rack, shelf, bin, note, store, load]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader title="Stock Transfer" subtitle="Shop ⇄ godown ⇄ rack" onBack={store.goBack} badge={<Sticker text="MOVE" variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -140,7 +140,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
             <View style={{ gap: 8 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>TO LOCATION</Text>
               {nodes.length ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
                   {nodes.slice(0, 14).map((n) => (
                     <Chip key={n.id} label={n.path} small onPress={() => applyNode(n.path, n.type)} />
                   ))}

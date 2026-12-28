@@ -9,10 +9,10 @@ import {
 } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { adjustStock, deleteItem, getItem, getItemLedger, getSupplier, restoreItem, updateItem } from '../db';
+import { adjustStock, deleteItem, getCrossReferencesForEntry, getItem, getItemLedger, getSupplier, getSupplierPricesForPart, restoreItem, searchCatalog, updateItem } from '../db';
 import { dateFmt, dateTimeFmt, inr, num } from '../format';
 import { locationPath, type Item, type LedgerEntry } from '../types';
-import { searchInternet, speak, type InternetSuggestion } from '../services';
+import { searchInternet, speakOrNotify, type InternetSuggestion } from '../services';
 
 export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
   const store = useStore();
@@ -26,6 +26,31 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
   const [webLoading, setWebLoading] = useState(false);
   const [webError, setWebError] = useState('');
   const [webResults, setWebResults] = useState<InternetSuggestion[]>([]);
+  const [crossRefs, setCrossRefs] = useState<Array<{ id: string; name: string; brand: string; category: string; source: string; price: number; currency: string }>>([]);
+  const [supplierPrices, setSupplierPrices] = useState<Array<{ supplierName: string; purchasePrice: number; sku: string; name: string; at: number }>>([]);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (!item) return;
+      try {
+        const hits = await searchCatalog(item.sku || item.oem || item.barcode || item.name, 30);
+        const merged = new Map<string, { id: string; name: string; brand: string; category: string; source: string; price: number; currency: string }>();
+        hits.filter((h) => (h.category || '').toLowerCase() === (item.category || '').toLowerCase()
+          && (h.brand || '').toLowerCase() !== (item.brand || '').toLowerCase())
+          .slice(0, 6).forEach((h) => merged.set(h.id, { id: h.id, name: h.name, brand: h.brand, category: h.category, source: h.source, price: h.price, currency: h.currency }));
+        const first = hits[0];
+        if (first && ((item.sku && first.sku === item.sku) || (item.oem && first.oem === item.oem))) {
+          const refs = await getCrossReferencesForEntry(first.id);
+          refs.forEach((r) => merged.set(r.id, r));
+        }
+        if (alive) setCrossRefs(Array.from(merged.values()).slice(0, 8));
+      } catch { /* sections stay hidden */ }
+      if (store.isOwner) {
+        try { const sp = await getSupplierPricesForPart(item.sku, item.name); if (alive) setSupplierPrices(sp); } catch { /* hidden */ }
+      }
+    })();
+    return () => { alive = false; };
+  }, [item?.id, store.isOwner]);
 
   const load = useCallback(async () => {
     if (!params.itemId) return;
@@ -155,7 +180,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
     : 0;
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title="Part Detail"
         onBack={store.goBack}
@@ -298,9 +323,29 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
         </View>
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <NBButton title="QR Label" variant="white" onPress={() => store.navigate('Labels', { itemId: item.id })} style={{ flex: 1 }} />
-          <NBButton title="🔊 Hear summary" variant="white" onPress={() => speak(`${item.name}. ${item.sku}. ${item.qty} pieces in stock. Price ${inr(item.sellingPrice)}.`, store.lang)} style={{ flex: 1 }} />
+          <NBButton title="🔊 Hear summary" variant="white" onPress={() => speakOrNotify(`${item.name}. ${item.sku}. ${item.qty} pieces in stock. Price ${inr(item.sellingPrice)}.`, store.lang, (m) => store.toast(m))} style={{ flex: 1 }} />
         </View>
         <NBButton title="🌐 Internet search by SKU/OEM" variant="white" onPress={() => void runWebSearch()} />
+        {crossRefs.length > 0 ? (
+          <NBCard style={{ gap: 6 }}>
+            <Text style={{ fontFamily: F.black, fontSize: 13, color: COLORS.black }}>ALTERNATE BRANDS · CATALOG CROSS-REFERENCE</Text>
+            {crossRefs.map((r) => (
+              <Text key={r.id} style={{ fontFamily: F.body, fontSize: 12, color: COLORS.black }}>
+                {r.brand || '—'} — {r.name}{r.price > 0 ? ` · ${r.currency || '₹'}${r.price}` : ''}{r.source ? ` · ${r.source}` : ''}
+              </Text>
+            ))}
+          </NBCard>
+        ) : null}
+        {store.isOwner && supplierPrices.length > 0 ? (
+          <NBCard style={{ gap: 6 }}>
+            <Text style={{ fontFamily: F.black, fontSize: 13, color: COLORS.black }}>SUPPLIER PRICES PAID (PO HISTORY)</Text>
+            {supplierPrices.map((sp, i) => (
+              <Text key={i} style={{ fontFamily: F.body, fontSize: 12, color: COLORS.black }}>
+                {sp.supplierName} · {inr(sp.purchasePrice)} · {dateFmt(sp.at)}
+              </Text>
+            ))}
+          </NBCard>
+        ) : null}
         {store.isOwner ? (
           <NBButton title="🗑 Delete part" variant="black" onPress={doDelete} />
         ) : (
@@ -354,7 +399,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>Nothing was auto-filled. Edit the part manually instead.</Text>
           </View>
         ) : (
-          <ScrollView style={{ maxHeight: 420 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }}>
             {webResults.map((s, i) => (
               <Pressable key={i} onPress={() => void applySuggestion(s)} style={{ marginBottom: 10 }}>
                 <NBCard style={{ padding: 12 }}>

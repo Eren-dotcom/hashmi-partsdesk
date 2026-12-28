@@ -305,7 +305,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
   }, [f, fitments, openingQty, isEdit, isOwner, params.itemId, store]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title={isEdit ? 'Edit Part' : 'Add New Part'}
         onBack={store.goBack}
@@ -362,7 +362,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         {/* Brand */}
         <View style={{ gap: 8 }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6 }}>BRAND</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
             {brands.map((b) => (
               <Chip key={b} label={b} selected={f.brand === b} onPress={() => set({ brand: f.brand === b ? '' : b })} />
             ))}
@@ -496,7 +496,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         <View style={{ gap: 8 }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6 }}>STOCK LOCATION · WAREHOUSE › RACK › SHELF › BIN</Text>
           {locations.length ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {locations.slice(0, 12).map((n) => (
                 <Chip key={n.id} label={n.path} small onPress={() => applyLocationNode(n)} />
               ))}
@@ -566,7 +566,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>Fill the fields manually below — they work fully offline.</Text>
           </View>
         ) : (
-          <ScrollView style={{ maxHeight: 420 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }}>
             {webResults.map((s, i) => (
               <Pressable key={i} onPress={() => applySuggestion(s)} style={{ marginBottom: 10 }}>
                 <View style={{

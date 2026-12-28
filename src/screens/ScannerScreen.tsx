@@ -135,7 +135,7 @@ export function ScannerScreen() {
   // ── Permission states (never a blank black screen) ───────────────────────────
   if (!permission || !permission.granted) {
     return (
-      <View style={{ flex: 1, backgroundColor: COLORS.bg, paddingTop: topPadding, paddingHorizontal: 18 }}>
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: topPadding, paddingHorizontal: 18, paddingBottom: insets.bottom + 30 }} keyboardShouldPersistTaps="handled">
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ fontFamily: F.black, fontSize: 22, color: COLORS.black }}>{req.title}</Text>
           <Pressable onPress={store.closeScanner} style={closeBtn}>
@@ -172,7 +172,7 @@ export function ScannerScreen() {
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.red }}>{error}</Text>
             </View> : null}
         </View>
-      </View>
+      </ScrollView>
     );
   }
 
@@ -270,7 +270,7 @@ export function ScannerScreen() {
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>
               QUEUE · {queue.length} CODE(S) · {queue.reduce((s, e) => s + e.qty, 0)} PCS
             </Text>
-            <ScrollView style={{ maxHeight: 118 }} nestedScrollEnabled>
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 118 }} nestedScrollEnabled>
               {queue.map((e, idx) => (
                 <View key={`${e.code}-${e.direction}-${idx}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
                   <Sticker text={e.direction} variant={e.direction === 'IN' ? 'lime' : 'red'} />
@@ -326,7 +326,7 @@ const corner = {
   position: 'absolute' as const, width: 44, height: 44, borderColor: COLORS.lime,
 };
 const closeBtn = {
-  width: 40, height: 40, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+  width: 44, height: 44, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
   backgroundColor: COLORS.red, alignItems: 'center' as const, justifyContent: 'center' as const,
 };
 const miniBtn = {

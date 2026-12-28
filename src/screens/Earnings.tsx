@@ -10,7 +10,7 @@ import { useStore } from '../store';
 import { getEarnings, listClosings, saveDailyClosing, type EarningsResult } from '../db';
 import type { DailyClosing } from '../types';
 import { dateFmt, inr, num, pctChange, rangeFor, rowsToCsv, todayKey } from '../format';
-import { esc, printHtmlToPdf, shareFile, speak, writeExportFile } from '../services';
+import { esc, printHtmlToPdf, shareFile, speakOrNotify, writeExportFile } from '../services';
 
 type Preset = 'today' | 'yesterday' | 'last7' | 'lastMonth' | 'month' | 'year' | 'custom';
 
@@ -29,17 +29,22 @@ export function EarningsScreen() {
 
   const load = useCallback(async () => {
     if (!isOwner) return;
-    const r = rangeFor(preset, fromKey, toKeyStr);
-    const [e, t, c] = await Promise.all([
-      getEarnings(r.from, r.to),
-      getEarnings(...Object.values(rangeFor('today')) as [number, number]),
-      listClosings(14),
-    ]);
-    setData(e);
-    setTodayData(t);
-    setClosings(c);
-    setLoaded(true);
-  }, [isOwner, preset, fromKey, toKeyStr]);
+    try {
+      const r = rangeFor(preset, fromKey, toKeyStr);
+      const [e, t, c] = await Promise.all([
+        getEarnings(r.from, r.to),
+        getEarnings(...Object.values(rangeFor('today')) as [number, number]),
+        listClosings(14),
+      ]);
+      setData(e);
+      setTodayData(t);
+      setClosings(c);
+    } catch (err:any) {
+      store.toast(`Could not load earnings — ${err?.message || 'pull to retry'}`);
+    } finally {
+      setLoaded(true);
+    }
+  }, [isOwner, preset, fromKey, toKeyStr, store]);
 
   useEffect(() => { void load(); }, [load, store.version]);
 
@@ -147,7 +152,7 @@ export function EarningsScreen() {
 
   if (!isOwner) {
     return (
-      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 10 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 10 }}>
         <ScreenHeader title="Earnings" onBack={store.goBack} />
         <View style={{ paddingHorizontal: 16, alignItems: 'center', gap: 12, paddingTop: 30 }}>
           <Sticker text="OWNER ONLY" variant="black" />
@@ -165,7 +170,7 @@ export function EarningsScreen() {
   const maxCat = Math.max(1, ...(data?.byCategory.map((c) => c.revenue) || [1]));
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader title="Earnings" subtitle={rangeLabel} onBack={store.goBack} badge={<Sticker text="OWNER" variant="black" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <Segmented
@@ -234,7 +239,7 @@ export function EarningsScreen() {
             <NBCard>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>DAILY SALES</Text>
-                <Pressable onPress={() => speak(`Total billed ${inr(data.totalBilled)}. Net earning ${inr(data.netEarning)}. Collected ${inr(data.collected)}. Pending udhaar ${inr(data.pendingUdhaar)}.`, store.lang)}>
+                <Pressable onPress={() => speakOrNotify(`Total billed ${inr(data.totalBilled)}. Net earning ${inr(data.netEarning)}. Collected ${inr(data.collected)}. Pending udhaar ${inr(data.pendingUdhaar)}.`, store.lang, (m) => store.toast(m))}>
                   <Text style={{ fontSize: 18 }}>🔊</Text>
                 </Pressable>
               </View>

@@ -155,7 +155,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
 
   return (
     <View style={{ flex: 1 }}>
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title={inv.invoiceNo}
         subtitle={dateTimeFmt(inv.createdAt)}
@@ -220,7 +220,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black }}>
               {inr(due)} · UPI {store.settings.upiId}
             </Text>
-            <NBButton title="Pay with UPI app →" onPress={() => void openUpi(store.settings!.upiId, due, inv.invoiceNo)} style={{ alignSelf: 'stretch' }} />
+            <NBButton title="Pay with UPI app →" onPress={() => { void openUpi(store.settings!.upiId, due, inv.invoiceNo).then((ok) => { if (!ok) store.toast('No UPI app found on this phone — pay using the UPI ID shown above'); }); }} style={{ alignSelf: 'stretch' }} />
           </NBCard>
         ) : due > 0.001 ? (
           <NBCard>

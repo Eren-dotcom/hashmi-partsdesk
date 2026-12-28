@@ -5,6 +5,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import NetInfo from '@react-native-community/netinfo';
+import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import {
   getCart,
@@ -68,6 +69,7 @@ interface StoreValue {
   onboardingSeen: boolean | null;
   completeOnboarding: () => Promise<void>;
   route: Route;
+  navDepth: number;
   navigate: (name: RouteName, params?: Record<string, any>) => void;
   goBack: () => void;
   resetTo: (name: RouteName, params?: Record<string, any>) => void;
@@ -202,6 +204,15 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!ready) return;
     void refreshSyncStatus();
+    // Sync on launch when online (previously only on offline→online toggles,
+    // so a fresh launch with pending changes never synced until reconnect).
+    void NetInfo.fetch().then((st) => {
+      if (st.isConnected && st.isInternetReachable !== false) void runSync(false);
+    }).catch(() => undefined);
+    // …and again whenever the app comes back to the foreground.
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void runSync(false);
+    });
     const unsub = NetInfo.addEventListener((state) => {
       const online = !!state.isConnected && state.isInternetReachable !== false;
       if (online && wasOffline.current) {
@@ -212,7 +223,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
       }
       wasOffline.current = !online;
     });
-    return unsub;
+    return () => { unsub(); appSub.remove(); };
   }, [ready, refreshSyncStatus, runSync]);
 
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -348,7 +359,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value: StoreValue = {
-    ready, onboardingSeen, completeOnboarding, route, navigate, goBack, resetTo,
+    ready, onboardingSeen, completeOnboarding, route, navDepth: stack.length, navigate, goBack, resetTo,
     user, isOwner: user?.role === 'owner', hasOwnerPin,
     setupOwner, unlockOwner, unlockStaff, lock, changeOwnerPin,
     settings, reloadSettings, setLanguage, lang, t,

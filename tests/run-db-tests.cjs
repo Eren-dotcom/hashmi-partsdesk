@@ -82,6 +82,10 @@ function freshModules() {
     ok(fmt.discountShares([100, 100], -50).every((s) => s === 0), 'negative discount clamped to 0');
     ok(approx(fmt.discountShares([100, 100], 500).reduce((a, b) => a + b, 0), 200), 'oversized discount clamped to subtotal');
     ok(fmt.inr(12345678) === '₹1,23,45,678', 'inr indian grouping');
+    ok(approx(fmt.parseMoney('\u0967\u0968\u096f\u096f.\u096b\u0966'), 1299.5), 'parseMoney Devanagari digits');
+    ok(approx(fmt.parseMoney('\u0661\u0662\u0663'), 123), 'parseMoney Arabic-Indic digits');
+    ok(fmt.parseQty('\u096a\u0968') === 42, 'parseQty Devanagari digits');
+    ok(approx(fmt.parseMoney('1,299.50'), 1299.5), 'parseMoney comma grouping');
     ok(fmt.amountInWordsEn(123456) === 'Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six Only', 'words en');
   }
 
@@ -89,6 +93,8 @@ function freshModules() {
   {
     const { db, fmt } = freshModules();
     await db.initDB();
+    ok((await db.listItems({})).length === 0, 'fresh install: inventory empty (0 parts)');
+    ok((await db.countSeedCatalog()) >= 1000, `fresh install: seed catalog present (${await db.countSeedCatalog()} rows)`);
     const user = 'Owner';
     const a = await db.addItem({ name: 'Brake Pad', sku: 'A-1', sellingPrice: 1299, gstRate: 18, purchasePrice: 900 }, 10, user);
     const b = await db.addItem({ name: 'Oil Filter', sku: 'B-1', sellingPrice: 499, gstRate: 28, purchasePrice: 300 }, 5, user);
@@ -214,7 +220,7 @@ function freshModules() {
     const second = await db.upsertCatalogEntry({ oem: '55810 63J00', brand: 'StopWell' }, 'Owner');
     ok(second.created === false && second.entry.id === first.entry.id, 'catalog dedupe by normalized OEM (space variant)');
     ok(second.entry.brand === 'StopWell' && second.entry.name === 'Brake Pad', 'catalog merge fills blanks, keeps facts');
-    ok((await db.countCatalog()) === 1, 'catalog still one entry');
+    ok((await db.countCatalog()) === (await db.countSeedCatalog()) + 1, 'catalog still one entry (+seed reference rows)');
 
     const item = await db.addItem({ name: 'Clutch', sku: 'CSV-1', warehouse: 'Godown', rack: 'R9', sellingPrice: 500 }, 3, 'Owner');
     await db.importCsvRows('items', [{ name: 'Clutch', sku: 'CSV-1', selling_price: '550', qty: '3' }], 'Owner');
@@ -254,7 +260,7 @@ function freshModules() {
     const { db } = globalThis.__testCtx;
     const exported2 = await db.exportAllData();
     const tomb = async (table, id) => {
-      const e = (await db.listOutbox(1000)).filter((x) => x.tableName === table && x.recordId === id).pop();
+      const e = (await db.listOutbox(100000)).filter((x) => x.tableName === table && x.recordId === id).pop();
       if (!e) return null;
       try { return { op: e.op, payload: JSON.parse(e.payload || '{}') }; } catch { return { op: e.op, payload: {} }; }
     };
@@ -285,14 +291,58 @@ function freshModules() {
     }
     // post-pull dues recompute: corrupt due via remote apply, recompute restores Σ, no outbox churn
     const custRow = exported2.tables.customers.find((c) => c.id === exported2.tables.khata_entries[0].customer_id);
-    const outboxBefore = (await db.listOutbox(1000)).filter((e) => e.tableName === 'customers').length;
+    const outboxBefore = (await db.listOutbox(100000)).filter((e) => e.tableName === 'customers').length;
     await db.applyRemoteRow('customers', { ...custRow, due_balance: 99999, updated_at: Date.now() + 60000 });
     ok(approx((await db.getCustomerHisab(custRow.id)).due, 99999), 'remote due applied verbatim before recompute');
     await db.recalcAllCustomerDues();
     const dueAfter = (await db.getCustomerHisab(custRow.id)).due;
     ok(!approx(dueAfter, 99999), `post-pull dues re-derived from khata ledger (${dueAfter})`);
-    const outboxAfter = (await db.listOutbox(1000)).filter((e) => e.tableName === 'customers').length;
+    const outboxAfter = (await db.listOutbox(100000)).filter((e) => e.tableName === 'customers').length;
     ok(outboxAfter === outboxBefore, 'dues recompute is local-only (no outbox churn)');
+  }
+
+
+  console.log('== seed catalog + search order + cross-refs + price history ==');
+  {
+    const { db } = globalThis.__testCtx;
+    // fresh-install invariants were checked at init (see top); here: integrity of seed data
+    const all = await db.exportAllData();
+    const seedRows = all.tables.part_catalog.filter((r) => r.source === 'seed');
+    ok(seedRows.length >= 1000, `seed rows installed (${seedRows.length})`);
+    ok(new Set(seedRows.map((r) => r.category)).size === 18, 'seed covers all 18 categories');
+    ok(seedRows.every((r) => !r.oem && !r.code && !r.sku && (+r.price || 0) === 0), 'no seed row fabricates OEM/code/price');
+    // search: Hindi alias, fitment token, brand, partial name — catalog before internet
+    ok((await db.searchCatalog('ब्रेक पैड', 5)).length > 0, 'Hindi alias search hits seed (ब्रेक पैड)');
+    ok((await db.searchCatalog('Creta', 5)).some((e) => /Creta/.test(e.fitment || '')), 'fitment-token search hits seed (Creta)');
+    ok((await db.searchCatalog('Bosch', 5)).every((e) => (e.brand || '').toLowerCase().includes('bosch') || (e.name || '').toLowerCase().includes('bosch')), 'brand search returns Bosch rows');
+    // normalized OEM punctuation/case + partial name on a user entry
+    await db.upsertCatalogEntry({ oem: 'TEST-123-ABC', name: 'Widgetset Pro', brand: 'Acme' }, 'Owner');
+    ok((await db.searchCatalog('test123abc', 5)).length > 0, 'OEM search ignores case/punctuation');
+    ok((await db.searchCatalog('WIDG', 5)).some((e) => /Widgetset/.test(e.name || '')), 'partial name search hits');
+    // cross-references: alternate brands for a seed brake-pad entry
+    const bpBosch = seedRows.find((r) => r.name.startsWith('Brake Pad Set') && r.brand === 'Bosch');
+    ok(!!bpBosch, 'seed Brake Pad Set (Bosch) present');
+    if (bpBosch) {
+      const refs = await db.getCrossReferencesForEntry(bpBosch.id);
+      ok(refs.length >= 1 && refs.every((r) => r.brand !== 'Bosch'), `cross-refs are other brands (${refs.map((r) => r.brand).join(',')})`);
+    }
+    // supplier prices from PO history (Filter X / FX-1 @ 300 created earlier)
+    const sps = await db.getSupplierPricesForPart('FX-1', 'Filter X');
+    ok(sps.length >= 1 && approx(sps[0].purchasePrice, 300), `supplier PO price history (${sps.length} row(s))`);
+    // price history tracking on re-import price change
+    const ph1 = await db.upsertCatalogEntry({ code: 'PH-1', name: 'History Widget', price: 100 }, 'Owner');
+    await db.upsertCatalogEntry({ code: 'PH-1', price: 150 }, 'Owner');
+    const hist = await db.getCatalogPriceHistory(ph1.entry.id);
+    ok(hist.length >= 1 && approx(hist[0].price, 150), `price history recorded latest-first (${hist.map((h) => h.price).join('→')})`);
+    // clear-seed: removes only seed rows, never resurrects on restart, explicit re-seed restores
+    const cleared = await db.clearSeedCatalog();
+    ok(cleared >= 1000, `clearSeedCatalog removed seed rows (${cleared})`);
+    ok((await db.countSeedCatalog()) === 0, 'seed count 0 after clear');
+    await db.initDB(); // simulated restart
+    ok((await db.countSeedCatalog()) === 0, 'seeds do NOT resurrect on restart');
+    ok((await db.searchCatalog('Widgetset', 3)).length > 0, 'user catalog entries survive clear-seed');
+    await db.installSeedCatalog(true);
+    ok((await db.countSeedCatalog()) >= 1000, 'explicit re-seed restores reference rows');
   }
 
   console.log(`\nTOTAL: ${passes} passed, ${failures} failed`);

@@ -14,7 +14,7 @@ import {
 } from '../db';
 import { dateFmt, dateTimeFmt, inr, num, parseMoney } from '../format';
 import type { Customer, KhataEntry } from '../types';
-import { openWhatsApp, parseScannedCode, qrDataUrl, speak } from '../services';
+import { openWhatsApp, parseScannedCode, qrDataUrl, speakOrNotify } from '../services';
 
 export function KhataScreen() {
   const store = useStore();
@@ -166,7 +166,7 @@ export function KhataScreen() {
   }, [store, customers, selectCustomer]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader
         title="Udhaar Ledger"
         subtitle="HISAB CLEAR = BUSINESS CLEAR"
@@ -265,7 +265,7 @@ export function KhataScreen() {
             </View>
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
               <NBButton title="💬 WhatsApp reminder" variant="black" onPress={() => void remind(selected)} style={{ flex: 1 }} textStyle={{ color: COLORS.lime }} />
-              <NBButton title="🔊 Hear balance" variant="white" onPress={() => speak(`${selected.name} ka udhaar balance ${inr(hisab.due)} hai.`, store.lang)} style={{ flex: 1 }} />
+              <NBButton title="🔊 Hear balance" variant="white" onPress={() => speakOrNotify(`${selected.name} ka udhaar balance ${inr(hisab.due)} hai.`, store.lang, (m) => store.toast(m))} style={{ flex: 1 }} />
             </View>
             {selected.dueBalance <= 0 ? (
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>

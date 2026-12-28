@@ -39,7 +39,7 @@ export function MoreScreen() {
     : 'pending';
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
       <ScreenHeader title="More" subtitle={`${store.user?.name || ''} · ${store.isOwner ? 'Owner' : 'Staff'} role`} badge={<Sticker text="MENU" variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

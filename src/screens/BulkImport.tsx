@@ -298,7 +298,7 @@ export function BulkImportScreen() {
   };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 60 }}>
       <ScreenHeader
         title="Bulk import"
         subtitle="Supplier CSV / Excel / PDF list → catalog (+ inventory)"
@@ -495,7 +495,7 @@ export function BulkImportScreen() {
       </View>
 
       <ModalSheet visible={pickField !== null} onClose={() => setPickField(null)} title={pickField ? `Map: ${BULK_FIELDS.find((f) => f.key === pickField)?.label}` : ''}>
-        <ScrollView style={{ maxHeight: 380 }}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 380 }}>
           <Pressable onPress={() => { if (pickField) setFieldMapping(pickField, -1); setPickField(null); }} style={{ paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: COLORS.borderSoft }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.muted }}>— Ignore this field —</Text>
           </Pressable>

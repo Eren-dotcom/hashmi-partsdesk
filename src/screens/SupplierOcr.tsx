@@ -112,7 +112,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
   }, [lines, suppliers, supplierId, invoiceNo, photoUri, store]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 40 }}>
       <ScreenHeader title="Supplier Invoice OCR" subtitle="Photo → read lines → stock in" onBack={store.goBack} badge={<Sticker text="OCR" variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBInput label="Supplier invoice no." value={invoiceNo} onChangeText={setInvoiceNo} placeholder="As printed on the bill" />

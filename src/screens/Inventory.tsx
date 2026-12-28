@@ -23,6 +23,7 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
   const [sort, setSort] = useState<SortKey>('name');
   const [items, setItems] = useState<Item[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [loadErr, setLoadErr] = useState('');
   const [cats, setCats] = useState<string[]>(['All']);
   const [brands, setBrands] = useState<string[]>(['All']);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,6 +49,7 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
   }, [query, items]);
 
   const load = useCallback(async () => {
+    try {
     const [list, c, b] = await Promise.all([
       listItems({
         query,
@@ -66,7 +68,12 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
     setCats(['All', ...Array.from(new Set([...c, ...extraCats]))]);
     setBrands(['All', ...Array.from(new Set([...b, ...extraBrands]))]);
     setItems(list);
-    setLoaded(true);
+    setLoadErr('');
+    } catch (e:any) {
+      setLoadErr(e?.message || 'Could not load inventory');
+    } finally {
+      setLoaded(true);
+    }
   }, [query, category, brand, onlyLow, sort, params.locationPathPrefix]);
 
   useEffect(() => { void load(); }, [load, store.version]);
@@ -207,7 +214,13 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 130, gap: 10 }}
         ListEmptyComponent={
-          loaded ? (
+          loadErr ? (
+            <NBCard style={{ gap: 8 }}>
+              <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.red }}>⚠ LOAD FAILED</Text>
+              <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>{loadErr}</Text>
+              <NBButton title="↻ Retry" onPress={() => void load()} />
+            </NBCard>
+          ) : loaded ? (
             items.length === 0 ? (
               <EmptyState
                 stickerText="0 PARTS" art={query || category !== 'All' || brand !== 'All' ? 'search' : 'inventory'}
