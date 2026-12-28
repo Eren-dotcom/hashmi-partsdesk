@@ -43,6 +43,24 @@ export async function persistPhoto(uri: string, prefix = 'part'): Promise<string
   }
 }
 
+export async function fetchImageToFile(url: string): Promise<string | null> {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (!buf.length) return null;
+    const ext = (url.split('?')[0].split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const dest = new File(hashmiPhotosDir(), `web-${uid()}.${ext}`);
+    try { if (dest.exists) dest.delete(); } catch { /* noop */ }
+    dest.create({ intermediates: true });
+    await dest.write(buf);
+    return dest.uri;
+  } catch {
+    return null;
+  }
+}
+
 export async function writeExportFile(filename: string, content: string): Promise<string> {
   const dir = ensureDir(new Directory(Paths.cache, 'HashmiExports'));
   const f = new File(dir, filename);

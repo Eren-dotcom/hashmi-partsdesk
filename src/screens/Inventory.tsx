@@ -69,8 +69,8 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
         if (item) {
           store.navigate('ItemDetail', { itemId: item.id });
         } else {
-          store.navigate('AddPart', { prefillCode: code });
-          store.toast('Not in stock list — add this new part');
+          store.navigate('CodeLookup', { code });
+          store.toast('Not in stock list — fetching real details…');
         }
       },
     });

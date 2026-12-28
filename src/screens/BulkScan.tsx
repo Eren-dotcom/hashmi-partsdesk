@@ -133,7 +133,7 @@ export function BulkScanScreen({ params }: { params: Record<string, any> }) {
                     <NBButton
                       title="＋ Add part"
                       variant="lime"
-                      onPress={() => store.navigate('AddPart', { prefillCode: code })}
+                      onPress={() => store.navigate('CodeLookup', { code })}
                       style={{ paddingVertical: 8, minHeight: 40 }}
                     />
                   </View>

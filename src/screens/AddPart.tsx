@@ -18,7 +18,8 @@ import {
   updateItem,
 } from '../db';
 import { parseMoney, parseQty, inr } from '../format';
-import { parseScannedCode, persistPhoto, pickPhoto, searchInternet, type InternetSuggestion } from '../services';
+import { fetchImageToFile, parseScannedCode, persistPhoto, pickPhoto, searchInternet, type InternetSuggestion } from '../services';
+import { recordCodeMapping, type LookupDraft } from '../lookup';
 import type { Item, LocationNode, Supplier } from '../types';
 
 interface FormState {
@@ -96,6 +97,28 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
   // Auto-details from a scanned QR/code: fill ONLY what the code actually carries.
   useEffect(() => {
     if (appliedPrefill.current) return;
+    const draft = params.lookupDraft as LookupDraft | undefined;
+    if (draft) {
+      appliedPrefill.current = true;
+      setF((prev) => ({
+        ...prev,
+        name: draft.name || prev.name,
+        brand: draft.brand || prev.brand,
+        category: draft.category || prev.category,
+        oem: draft.oem || prev.oem,
+        sku: draft.sku || prev.sku,
+        selling: draft.price ? String(draft.price) : prev.selling,
+        notes: draft.notes || prev.notes,
+      }));
+      if (draft.fitment) {
+        setFitments(draft.fitment.split(',').map((s) => s.trim()).filter(Boolean));
+      }
+      if (draft.imageUrl) {
+        fetchImageToFile(draft.imageUrl).then((uri) => { if (uri) setF((prev) => ({ ...prev, photoUri: uri })); }).catch(() => undefined);
+      }
+      store.toast('Fetched details filled in — review & save');
+      return;
+    }
     const codeRaw: string = params.prefillCode || params.suggestion?.sku || '';
     const sug = params.suggestion as InternetSuggestion | undefined;
     if (codeRaw) {
@@ -122,7 +145,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         selling: sug.price > 0 ? String(sug.price) : prev.selling,
       }));
     }
-  }, [params.prefillCode, params.suggestion, store]);
+  }, [params.prefillCode, params.suggestion, params.lookupDraft, store]);
 
   const pickPhotoFlow = useCallback(async (source: 'camera' | 'gallery') => {
     try {
@@ -235,6 +258,9 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         await updateItem(params.itemId, patch, store.user?.name || 'Owner');
         store.bump();
         store.toast('Part saved ✓');
+        for (const c of [params.lookupCode as string | undefined, f.sku, f.oem]) {
+          if (c && c.trim()) void recordCodeMapping(c, params.itemId).catch(() => undefined);
+        }
         store.goBack();
       } else {
         const item = await addItem({
@@ -250,6 +276,9 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         }, Math.max(0, parseQty(openingQty)), store.user?.name || 'Owner');
         store.bump();
         store.toast(`Part saved ✓ ${item.name} · stock ${item.qty}`);
+        for (const c of [params.lookupCode as string | undefined, f.sku, f.oem]) {
+          if (c && c.trim()) void recordCodeMapping(c, item.id).catch(() => undefined);
+        }
         store.goBack();
         store.navigate('ItemDetail', { itemId: item.id });
       }

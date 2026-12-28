@@ -12,6 +12,7 @@ import {
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
 } from '../db';
 import { dateTimeFmt, rowsToCsv, todayKey } from '../format';
+import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, testConnection,
 } from '../supabase';
@@ -235,6 +236,51 @@ export function SettingsScreen() {
     store.toast('Owner PIN changed ✓');
   }, [curPin, newPin, newPin2, store]);
 
+  const [upcKey, setUpcKeyState] = useState('');
+  const [ogtKey, setOgtKeyState] = useState('');
+  const [cacheText, setCacheText] = useState('');
+  const [queueRetryBusy, setQueueRetryBusy] = useState(false);
+  const [queueTick, setQueueTick] = useState(0);
+
+  useEffect(() => {
+    void (async () => {
+      const keys = await getLookupKeys().catch(() => ({ upcKey: '', gtinKey: '' }));
+      setUpcKeyState(keys.upcKey || '');
+      setOgtKeyState(keys.gtinKey || '');
+    })();
+  }, []);
+
+  const doSaveLookupKeys = useCallback(async () => {
+    await saveLookupKeys(upcKey.trim(), ogtKey.trim());
+    store.toast('Barcode API keys saved');
+  }, [upcKey, ogtKey, store]);
+
+  const clearLookupKeys = useCallback(async () => {
+    await saveLookupKeys('', '');
+    setUpcKeyState('');
+    setOgtKeyState('');
+    store.toast('Barcode API keys cleared — free/trial limits apply');
+  }, [store]);
+
+  const doClearLookupCache = useCallback(async () => {
+    await clearLookupCache();
+    setCacheText('');
+    setQueueTick((t) => t + 1);
+    store.toast('Lookup cache cleared');
+  }, [store]);
+
+  const doLookupQueueRetry = useCallback(async () => {
+    setQueueRetryBusy(true);
+    try {
+      const res = await processLookupQueue().catch(() => ({ resolved: 0, remaining: 0 }));
+      const pending = (await listQueue().catch(() => [])).length;
+      setQueueTick((t) => t + 1);
+      store.toast(res.resolved > 0 ? `Queued lookups resolved: ${res.resolved}` : pending > 0 ? `Still queued: ${pending} (check connection)` : 'Nothing queued');
+    } finally {
+      setQueueRetryBusy(false);
+    }
+  }, [store]);
+
   const doClear = useCallback(() => {
     Alert.alert('Clear ALL shop data?', 'All parts, bills, khata, POs, returns and counters are deleted. Shop settings, staff PINs and your owner PIN stay. This cannot be undone — export a JSON backup first if unsure.', [
       { text: 'Keep data', style: 'cancel' },
@@ -402,6 +448,44 @@ export function SettingsScreen() {
           <NBButton title="🔒 Lock app now" variant="black" onPress={() => store.lock()} textStyle={{ color: COLORS.lime }} />
         </Section>
 
+        {/* Barcode lookups — API keys, cache, offline queue */}
+        <Section title="BARCODE LOOKUP APIs">
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+            Both keys optional. Without them Hashmi uses the free trial limits (UPCitemdb trial, OpenGTIN free) and label OCR via OCR.space.
+            Keys are stored on this device only.
+          </Text>
+          <NBInput
+            label="UPCitemdb API key (paid plans, optional)"
+            value={upcKey}
+            onChangeText={setUpcKeyState}
+            placeholder="Paste user_key — uses /prod/v1"
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <NBInput
+            label="OpenGTIN API key (optional)"
+            value={ogtKey}
+            onChangeText={setOgtKeyState}
+            placeholder="Paste API key, or leave blank for free"
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <NBButton title="Save keys" variant="lime" onPress={() => void doSaveLookupKeys()} style={{ flex: 1 }} />
+            <NBButton title="Clear keys" variant="white" onPress={() => void clearLookupKeys()} style={{ flex: 1 }} />
+          </View>
+          <LookupCacheStatus tick={queueTick} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <NBButton title="↻ Retry queued lookups" variant="white" loading={queueRetryBusy} onPress={() => void doLookupQueueRetry()} style={{ flex: 1 }} />
+            <NBButton title="Clear lookup cache" variant="black" textStyle={{ color: COLORS.lime }} onPress={() => void doClearLookupCache()} style={{ flex: 1 }} />
+          </View>
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            Cached results are labelled with their date. Clearing the cache never touches parts, stock or code→part mappings.
+          </Text>
+        </Section>
+
         {/* Danger zone */}
         <Section title="DANGER ZONE">
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
@@ -430,3 +514,26 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     </View>
   );
 }
+
+function LookupCacheStatus({ tick }: { tick: number }) {
+  const [text, setText] = useState('Loading lookup cache…');
+  useEffect(() => {
+    void (async () => {
+      try {
+        const q = await listQueue().catch(() => []);
+        const map = await readCodeMap().catch(() => ({}));
+        const mapCount = Object.keys(map || {}).length;
+        const qText = q.length ? q.slice(0, 3).map((x) => `${x.code} ×${x.attempts}`).join(', ') : 'none';
+        setText(`Queued (offline): ${q.length} (${qText}) · Remembered code→part mappings: ${mapCount}. Cached entries appear as “CACHED · date” in the lookup sheet.`); void getCachedCandidates;
+      } catch {
+        setText('Lookup cache unavailable on this device.');
+      }
+    })();
+  }, [tick]);
+  return (
+    <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+      {text}
+    </Text>
+  );
+}
+

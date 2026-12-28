@@ -103,9 +103,10 @@ export function BillingScreen() {
         const item = await getItemByCode(code);
         if (!item) {
           store.closeScanner();
-          Alert.alert('New part code', `${code} is not in inventory yet. Add it first, then bill it.`, [
+          Alert.alert('New part code', `${code} is not in inventory yet. Fetch its real details, or add it manually — then bill it.`, [
             { text: 'Cancel', style: 'cancel' },
-            { text: 'Add part', onPress: () => store.navigate('AddPart', { prefillCode: code }) },
+            { text: 'Add manually', onPress: () => store.navigate('AddPart', { prefillCode: code }) },
+            { text: 'Fetch details', onPress: () => store.navigate('CodeLookup', { code }) },
           ]);
           return;
         }

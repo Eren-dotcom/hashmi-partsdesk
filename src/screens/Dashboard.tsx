@@ -54,8 +54,8 @@ export function DashboardScreen() {
         const item = await getItemByCode(code);
         if (!item) {
           store.closeScanner();
-          store.navigate('AddPart', { prefillCode: code });
-          store.toast('New code — add the part details');
+          store.navigate('CodeLookup', { code });
+          store.toast('Unknown code — fetching real details…');
           return;
         }
         const delta = dir === 'IN' ? qty : -qty;

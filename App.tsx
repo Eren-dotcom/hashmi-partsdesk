@@ -34,6 +34,7 @@ import { LocationsScreen } from './src/screens/Locations';
 import { TransferScreen } from './src/screens/Transfer';
 import { LabelsScreen } from './src/screens/Labels';
 import { BulkScanScreen } from './src/screens/BulkScan';
+import { CodeLookupScreen } from './src/screens/CodeLookup';
 import { MovementsScreen } from './src/screens/Movements';
 import { EarningsScreen } from './src/screens/Earnings';
 import { StaffScreen } from './src/screens/Staff';
@@ -285,6 +286,7 @@ function RouteRenderer() {
     case 'Transfer': return <TransferScreen params={params} />;
     case 'Labels': return <LabelsScreen params={params} />;
     case 'BulkScan': return <BulkScanScreen params={params} />;
+    case 'CodeLookup': return <CodeLookupScreen params={params} />;
     case 'Movements': return <MovementsScreen />;
     case 'Earnings': return <EarningsScreen />;
     case 'Staff': return <StaffScreen />;

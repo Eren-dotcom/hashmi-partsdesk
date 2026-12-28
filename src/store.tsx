@@ -28,7 +28,7 @@ export type RouteName =
   | 'ItemDetail' | 'AddPart' | 'Invoices' | 'InvoiceView'
   | 'LowStock' | 'Khata' | 'Suppliers' | 'SupplierOcr'
   | 'Returns' | 'Locations' | 'Transfer' | 'Labels'
-  | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan';
+  | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup';
 
 export interface Route {
   name: RouteName;
@@ -204,6 +204,8 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
       if (online && wasOffline.current) {
         // Came back online — try a real sync once (fails honestly if not configured).
         void runSync(false);
+        // Also retry any queued barcode lookups (cache-only, never overwrites parts).
+        void import('./lookup').then((m) => m.processLookupQueue()).catch(() => undefined);
       }
       wasOffline.current = !online;
     });

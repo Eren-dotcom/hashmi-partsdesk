@@ -212,3 +212,65 @@ assets/               icon / adaptive icon / splash (H logo)
   splash (`SplashStatic`) shows instead of holding the animation or going blank — screens
   then hand off to the sticker skeletons. Reduce Motion shows the static composition
   (exit at ready or 1.2s). Gate order is unchanged: splash → onboarding (first run) → PIN → app.
+
+
+## Unknown-code details fetch waterfall (Addendum 4)
+
+Scanning or typing a code that is not in inventory now opens a **“Fetching details…”**
+sheet (`src/screens/CodeLookup.tsx`) that works through sources in order and records
+what each one actually said. Nothing is invented and nothing saves without an explicit
+tap — every candidate lands in an editable Review form (or the full Add Part form)
+first. Every step can be skipped; manual entry is always available.
+
+1. **Local match** — remembered code→part mapping first, then exact SKU/OEM/barcode
+   match, then normalised (trim/case/space/hyphen-insensitive) match. A hit opens the
+   part and wins over everything below, including cache.
+2. **Payload parse** — the scanned text itself: JSON, URLs, `key=value` / `key:value`
+   pairs, and GS1 Application Identifiers `(01)` GTIN, `(10)` batch/lot, `(17)` expiry
+   (YYMMDD → date), `(21)` serial, plus `(00)` SSCC, `240/241` part numbers, `400/401`
+   order numbers and quantity where present. Unknown AIs never break parsing. Batch,
+   expiry, serial and GTIN are shown and carried into the saved part’s notes.
+3. **Barcode APIs** (8 s timeout each, honest 404/429/timeout/offline errors):
+   - UPCitemdb — free trial `GET https://api.upcitemdb.com/prod/trial/lookup?upc=<code>`;
+     with a key, `GET https://api.upcitemdb.com/prod/v1/lookup?upc=<code>` with
+     `user_key` + `key_type` headers.
+   - OpenGTINDB — `GET https://opengtindb.org/?ean=<gtin>&cmd=query&queryid=<id>`
+     (plain-text reply; the Settings “OpenGTIN key” is your query id — blank uses the
+     public test id `400000000`, which is rate-limited and often replies `error=5`).
+4. **Internet search** — keylessly via the DuckDuckGo Instant Answer API
+   (`api.duckduckgo.com`, quoted code + `OEM spare part`), plus one-tap browser
+   link-outs to Google / DuckDuckGo / Bing. No search-engine scraping is performed;
+   link-out results stay in the browser. DDG Instant Answers are frequently empty for
+   raw codes — the link-outs are the dependable part of this step.
+5. **Label photo OCR** — “Scan label” / “Pick photo” runs the photo through the existing
+   OCR.space service (`ocrImageFile`, needs internet + OCR key in `app.json`), shows the
+   raw OCR text unedited, and extracts candidate OEM/name/brand/fitment lines with
+   transparent heuristics. OCR guesses are **never auto-saved**; offline, the guidance
+   is to type the label manually (which works fully offline). There is no on-device OCR.
+6. **Manual fallback + remember** — Add Part prefilled with everything genuinely
+   obtained. After save, the code→part mapping is persisted, so re-scanning resolves
+   locally at step 1.
+
+**Candidate actions:** *Apply* fills the in-sheet Review form, *Edit* opens Add Part
+prefilled, and Review’s **Add to Inventory** saves the part *and* records a stock-IN
+movement through the normal ledger (quantity editable, default 1).
+
+**Cache:** results are cached per normalised code (timestamp + source, max 80 entries)
+and shown instantly labelled “CACHED · <date>” with a Refresh button. Local/mapped
+parts always override cache.
+
+**Offline:** network steps report offline honestly; the lookup is queued persistently
+and retried on reconnect (NetInfo), on app open, or via the Retry buttons (lookup sheet
++ Settings). Queued retries only update the cache — they never duplicate or overwrite
+saved parts. Payload parse, local match, manual entry and (with a photo already taken)
+manual label transcription work offline.
+
+**Settings → BARCODE LOOKUP APIs:** optional UPCitemdb key and OpenGTIN query id
+(masked entry, clearable; app works with no keys on free/trial limits), queued-lookup
+status + retry, and cache clear. Keys live in the existing on-device settings store.
+
+Limitations: OpenGTINDB’s success-response shape could not be sampled live (the test
+query id returns `error=5` for probed codes), so that parser is generic/defensive and
+only surfaces fields the service actually sends. DDG Instant Answer coverage for raw
+part codes is thin. OCR is cloud OCR.space, not on-device. Candidate photos download
+best-effort at save time.
