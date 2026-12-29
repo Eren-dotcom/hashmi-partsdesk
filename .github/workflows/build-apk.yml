@@ -50,6 +50,26 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Patch native libs for Gradle 9 (VersionNumber removed)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          pat = re.compile(r"VersionNumber\.parse\([^)]*\)\s*(?:>=|<=|>|<|==)\s*VersionNumber\.parse\([^)]*\)")
+          for p in pathlib.Path('node_modules').rglob('build.gradle'):
+              try:
+                  s = p.read_text(errors='ignore')
+              except Exception:
+                  continue
+              if 'VersionNumber' in s:
+                  print('found', p, [l.strip() for l in s.splitlines() if 'VersionNumber' in l])
+                  s2 = pat.sub('true', s)
+                  s2 = re.sub(r'^\s*import\s+org\.gradle\.util\.VersionNumber\s*$', '', s2, flags=re.M)
+                  if s2 != s:
+                      p.write_text(s2)
+                      print('patched', p)
+          PY
+          grep -rn VersionNumber node_modules/onnxruntime-react-native/android/build.gradle && echo "STILL PRESENT" || echo "onnxruntime VersionNumber patched OK"
+
       - name: Typecheck
         run: npx tsc --noEmit
 
