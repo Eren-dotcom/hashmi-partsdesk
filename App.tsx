@@ -10,6 +10,7 @@ import { AccessibilityInfo, Animated, BackHandler, Image, Pressable, Text, View 
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
+import { ErrorBoundary } from './src/ErrorBoundary';
 import { useFonts } from 'expo-font';
 import { Inter_400Regular, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold, Inter_900Black } from '@expo-google-fonts/inter';
 import { HashmiProvider, useStore } from './src/store';
@@ -51,6 +52,7 @@ import { MovementsScreen } from './src/screens/Movements';
 import { EarningsScreen } from './src/screens/Earnings';
 import { StaffScreen } from './src/screens/Staff';
 import { SettingsScreen } from './src/screens/Settings';
+import { SupabaseSetupScreen } from './src/screens/SupabaseSetup';
 import { MoreScreen } from './src/screens/More';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
@@ -405,6 +407,7 @@ function RouteRenderer() {
     case 'Earnings': return <EarningsScreen />;
     case 'Staff': return <StaffScreen />;
     case 'Settings': return <SettingsScreen />;
+    case 'SupabaseSetup': return <SupabaseSetupScreen params={params} />;
     default: return <DashboardScreen />;
   }
 }
@@ -532,7 +535,11 @@ function Shell({ fontsReady }: { fontsReady: boolean }) {
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <StatusBar style="dark" />
-      <RouteRenderer />
+      {/* v1.2.5: app-root safety net. Any uncaught render/effect error shows a
+          recoverable screen (logged locally) instead of force-closing. */}
+      <ErrorBoundary where="app-root" title="Hashmi hit a problem">
+        <RouteRenderer />
+      </ErrorBoundary>
       <BottomNav />
       {store.scanner ? (
         <View style={{ position: 'absolute', inset: 0, zIndex: 50 }}>

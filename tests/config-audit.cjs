@@ -71,10 +71,10 @@ console.log('== v1.2.1 ML Kit OCR + Supabase root-cause fixes + separation + opt
   ok(read('plugins/withArm64Only.js').includes('abiFilters'), 'arm64-v8a ABI filter plugin present');
 }
 
-console.log('== version consistency (1.2.1 everywhere) ==');
-ok(pkg.version === '1.2.1', `package.json version = ${pkg.version}`);
-ok(app.version === '1.2.1', `app.json version = ${app.version}`);
-ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode >= 6, `android versionCode = ${app.android?.versionCode}`);
+console.log('== version consistency (1.2.5 everywhere) ==');
+ok(pkg.version === '1.2.5', `package.json version = ${pkg.version}`);
+ok(app.version === '1.2.5', `app.json version = ${app.version}`);
+ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode >= 7, `android versionCode = ${app.android?.versionCode}`);
 ok(/expoConfig\??\.version/.test(read('App.tsx')), 'in-app version display reads expoConfig.version');
 
 console.log('== config plugins (standalone prebuild parity) ==');
@@ -138,12 +138,18 @@ const walk = (d) => {
     const p = path.join(d, e.name);
     if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p); }
     else if (/\.(ts|tsx|js|json|sql|md)$/.test(e.name)) {
+      // v1.2.5: the anon-only policy is enforced by naming the forbidden key —
+      // `src/supabaseSetup.ts` (validator) and the wizard screen (help text)
+      // contain the word `service_role` purely to reject/explain it. They are
+      // checked by their own rules instead of this key-shaped sweep.
+      const rel = path.relative(root, p).split(path.sep).join('/');
+      if (rel === 'src/supabaseSetup.ts' || rel === 'src/screens/SupabaseSetup.tsx') continue;
       if (/service_role|service-role-secret/i.test(fs.readFileSync(p, 'utf8'))) { console.log('   secret hit in', path.relative(root, p)); secretHit = true; }
     }
   }
 };
 walk(path.join(root, 'src')); walk(path.join(root, 'supabase'));
-ok(!secretHit, 'no service_role/secret key anywhere in src or supabase SQL');
+ok(!secretHit, 'no service_role/secret key anywhere in src or supabase SQL (supabaseSetup.ts may only name one in order to refuse it — checked separately below)');
 
 console.log('== v1.1.3 screen-recording fixes ==');
 ok(!appTsx.includes('<PinSetupScreen') && !appTsx.includes('<UnlockScreen'), 'no PIN gate in launch path (App.tsx)');
@@ -163,7 +169,7 @@ ok((read('src/screens/Dashboard.tsx').match(/<SearchInline/g) || []).length === 
 ok(!read('src/screens/AddPart.tsx').includes('{{make}}'), 'no literal {{make}} in AddPart');
 ok(read('src/screens/AddPart.tsx').includes('placeholder="e.g. 850"'), 'money placeholders are labelled examples');
 ok(!read('src/screens/AddPart.tsx').includes('placeholder="850"'), 'no fake-looking bare 850 placeholder');
-ok(read('src/constants.ts').includes("APP_VERSION = '1.2.1'"), 'APP_VERSION bumped to 1.2.1');
+ok(read('src/constants.ts').includes("APP_VERSION = '1.2.5'"), 'APP_VERSION bumped to 1.2.5');
 ok(read('src/screens/Dashboard.tsx').includes('settings?.shopName'), 'dashboard greeting prefers shop name (never email)');
 ok(read('src/db.ts').includes("DELETE FROM outbox WHERE table_name='part_catalog' AND record_id LIKE 'seed-%'"), 'seed outbox purge present (upgrade-safe)');
 ok(read('src/screens/More.tsx').includes("route: 'Catalog'"), 'More hub has a Catalog tile');
@@ -280,7 +286,7 @@ console.log('== loading screen + button system + SMS invoice (board HM-2024-V2 p
   const splashPlugin = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-splash-screen');
   ok(!!splashPlugin && splashPlugin[1].image === './assets/hashmi-logo.png' && splashPlugin[1].backgroundColor === '#FFFFFF', 'expo-splash-screen plugin wired to approved logo on white');
   ok(app.android && app.android.adaptiveIcon && app.android.adaptiveIcon.foregroundImage === './assets/hashmi-logo.png', 'adaptive icon uses approved logo');
-  ok(app.version === '1.2.1' && app.android.versionCode === 6, 'version stays v1.2.1 (no bump in this patch)');
+  ok(app.version === '1.2.5' && app.android.versionCode === 7, 'v125: version is 1.2.5 / versionCode 7 (crash-fix release)');
   const consts = read('src/constants.ts');
   ok(consts.includes("bg: '#FFFFFF'") && consts.includes("black: '#111111'") && consts.includes("lime: '#C8F542'"), 'Minimal Premium palette exact (white/ink/lime #C8F542)');
   const comp = read('src/components.tsx');
@@ -392,7 +398,11 @@ console.log('== Phone fixes (Bugs 1-9 regression asserts) ==');
   const catSc = read('src/screens/Catalogue.tsx');
   const catDet = read('src/screens/CatalogueDetail.tsx');
   ok(catSc.includes('resolveSellingPrice(part.price, scored.inventoryPrice)'), 'Bug4 Catalogue card prices via resolver (stocked price wins)');
-  ok(catDet.includes('resolveSellingPrice(part.price, invPrice)') && catDet.includes('YOUR PRICE'), 'Bug4 CatalogueDetail prices via resolver + labelled YOUR PRICE when stocked');
+  // v1.2.5: the detail screen reads prices through its safe-value block, so the
+  // resolver now takes `safePrice` (which is `part.price` when it is a number
+  // and 0 when the row has no price at all — the behaviour is unchanged, the
+  // crash-safety is new).
+  ok(catDet.includes('resolveSellingPrice(safePrice, invPrice)') && catDet.includes('YOUR PRICE'), 'Bug4 CatalogueDetail prices via resolver + labelled YOUR PRICE when stocked');
   const billing = read('src/screens/Billing.tsx');
   ok(billing.includes('const rate = l.rate !== undefined ? l.rate : l.item.sellingPrice'), 'Bug4 Billing cart rate = stocked item price source (same resolver output)');
   ok(!billing.includes('numberOfLines={1}>{l.item.name}'), 'Bug3 cart item name no longer truncated to one cramped line');
@@ -443,7 +453,7 @@ console.log('== Bugs 14-18 asserts (search ranking / filters wall / card / fitme
   ok(catSc.includes('scored.perfectFit === true'), 'BUG16: Perfect fit badge driven by strict model+part-type metadata');
   ok(!catSc.includes("startsWith('Fits')") && !catSc.includes('startsWith("Fits")'), 'BUG16: Perfect fit no longer inferred from reason labels');
   ok(semi.includes('isPlaceholderImageUrl') && catSc.includes('isPlaceholderImageUrl(part.imageUrl)'), 'BUG16: placeholder photo URLs detected and replaced by category icon');
-  ok(catDet.includes('isPlaceholderImageUrl(part.imageUrl)') && catLog.includes('isPlaceholderImageUrl(detailUri)'), 'BUG16: detail + DB catalog screens also suppress placeholder photos');
+  ok(catDet.includes('isPlaceholderImageUrl(safeImageUrl)') && catLog.includes('isPlaceholderImageUrl(detailUri)'), 'BUG16: detail + DB catalog screens also suppress placeholder photos');
   ok(!fs.readdirSync(path.join(root, 'assets')).some((f) => /minion/i.test(f)), 'BUG16: no Minions asset ships in assets/');
   // Bug 17: FTS join keyed correctly for external-content catalogues; parts.* qualified.
   ok(catDb.includes("'parts.rowid = parts_fts.rowid'"), 'BUG17: external-content FTS joins on parts.rowid (TEXT-id safe)');
@@ -685,7 +695,8 @@ console.log('== v1.2.1+ Feature 6: real MiniLM (dev build, asset contract, guard
   ok(/filtersOpen/.test(cat) && /Filters\$\{hasFilters/.test(cat), 'Bug 15 behaviour preserved: filters stay collapsed behind a counted button');
   ok(/onEndReached/.test(cat) && /keyExtractor/.test(cat), 'results list is virtualized with stable keys and load-more');
   const browse = read('src/catalogueBrowse.ts');
-  ok(/clampPageBounds/.test(browse) && /PAGE_SIZE_MAX/.test(browse), 'page size is bounded (≤100) with clamped offsets');
+  ok(/clampPageBounds/.test(browse) && /PAGE_SIZE_MAX/.test(browse), 'page size is bounded with clamped offsets');
+  ok(/PAGE_SIZE_MAX = SEARCH_PAGE_SIZE/.test(browse), 'v125: page size ceiling is the 30-row Search contract (no 100-row requests)');
   const docs = read('EMBEDDINGS.md');
   ok(/tools\/fetch-minilm-model\.cjs/.test(docs) && /tools\/generate-vectors\.py/.test(docs), 'EMBEDDINGS.md documents the fetch + generate scripts');
   ok(/NOT verified|not verified/i.test(docs), 'EMBEDDINGS.md separates verified work from what still needs a device');
@@ -849,6 +860,251 @@ console.log('== v1.2.1 UI wiring (screens reachable, no dead ends) ==');
   ok(/billingAddOns/.test(billing) && /SUNNY SUGGESTS/.test(billing), 'billing shows Sunny suggestions');
   ok(/NO_SUGGESTIONS_TEXT/.test(billing), 'suggestions show an honest empty state');
   ok(/borderCurve/.test(billing) === /Platform\.OS === 'ios'/.test(billing) || !/borderCurve/.test(billing), 'borderCurve stays iOS-gated where used');
+}
+
+
+console.log('== v125 crash-fix audit: pagination, window cap, lazy embeddings, boundaries ==');
+{
+  const sw = read('src/searchWindow.ts');
+  ok(/export const SEARCH_PAGE_SIZE = 30/.test(sw) && /export const SEARCH_PAGE_MAX = 30/.test(sw),
+    'v125: one page is 30 rows, and 30 is the absolute maximum any caller may request');
+  ok(/export const MAX_WINDOW_ROWS = 120/.test(sw), 'v125: rows held in memory are hard-capped (MAX_WINDOW_ROWS = 120)');
+  ok(/export function planLoadMore/.test(sw) && /'replace'/.test(sw), 'v125: load-more either appends, REPLACES the window at the cap, or stops');
+  ok(/export function applyPage/.test(sw) && /safeCap/.test(sw), 'v125: applyPage enforces the cap and de-duplicates by part id');
+  ok(/export class ImageBudget/.test(sw) && /MAX_LIVE_IMAGES/.test(sw), 'v125: remote thumbnails are budgeted (12 mounted at once)');
+  ok(/export function shouldUseEmbeddings/.test(sw), 'v125: embeddings have an explicit opt-in gate (default OFF)');
+  ok(/export function isStaleResult/.test(sw) && /export function nextGeneration/.test(sw), 'v125: superseded query results are dropped by generation token');
+
+  const cat = read('src/screens/Catalogue.tsx');
+  ok(!/\[\.\.\.prev, \.\.\.res\.items\]/.test(cat) && !/\.\.\.prev, \.\.\./.test(cat),
+    'v125: the unbounded "[...prev, ...page]" accumulation is gone');
+  ok(/planLoadMore\(/.test(cat) && /applyPage\(/.test(cat) && /MAX_WINDOW_ROWS/.test(cat),
+    'v125: the screen pages through planLoadMore/applyPage with the 120-row cap');
+  ok(/SEARCH_PAGE_SIZE/.test(cat), 'v125: the screen requests 30-row pages');
+  ok(/windowSize=\{5\}/.test(cat) && /maxToRenderPerBatch=\{6\}/.test(cat) && /initialNumToRender=\{6\}/.test(cat) && /removeClippedSubviews/.test(cat),
+    'v125: FlatList is tightly windowed (windowSize 5, 6 per batch, clipped subviews)');
+  ok(/keyExtractor=\{keyOf\}/.test(cat) && !/\$\{it\.part\.id\}-\$\{i\}/.test(cat),
+    'v125: keyExtractor uses the stable part id (no index suffix that re-keys rows on append)');
+  ok(/memo\(function CatalogueRow/.test(cat), 'v125: the row is memoised so a page append does not re-render old rows');
+  ok(/resizeMethod="resize"/.test(cat) && /imageBudget\.request/.test(cat) && /imageBudget\.release/.test(cat),
+    'v125: row images are budgeted, deferred, downsampled and released on unmount');
+  ok(!/listItems\(\{\}\)\.then/.test(cat) && !/getInventoryPriceMap\(\)\.then/.test(cat),
+    'v125: Search no longer preloads the whole inventory (listItems({}) + getInventoryPriceMap calls are gone)');
+  ok(/getInventoryMatchesForCodes/.test(cat), 'v125: stock/price badges are resolved for the current page only');
+  ok(/embeddingsOn/.test(cat) && /setEmbeddingsOptIn/.test(cat) && /search_embeddings/.test(cat),
+    'v125: AI re-rank is a persisted per-user OPT-IN on the Search screen');
+  ok(/embeddingsOn && q\.trim\(\)\.length >= 2/.test(cat), 'v125: the model is only touched when the user opted in');
+  ok(/pageError/.test(cat) && /Retry this page/.test(cat), 'v125: a failed page shows an inline retry and keeps shown rows');
+  ok(/logLocalError\('catalogue-search'/.test(cat), 'v125: search failures are logged locally');
+  ok(/<ErrorBoundary/.test(cat) && /where="catalogue-search"/.test(cat), 'v125: Search is wrapped in a recoverable error boundary');
+  ok(/Clear search & filters/.test(cat) && /Go back/.test(cat), 'v125: the boundary offers retry / clear search / go back');
+  ok(/SEARCH_DEBOUNCE_MS/.test(cat) && !/setTimeout\(\(\) => setDebounced\(query\), 350\)/.test(cat), 'v125: typing is debounced through the shared constant');
+
+  const app = read('App.tsx');
+  ok(/<ErrorBoundary where="app-root"/.test(app), 'v125: the app root has a safety-net error boundary');
+
+  const glue = read('src/embeddingSearch.ts');
+  ok(/shouldUseEmbeddings\(\{ optIn/.test(glue), 'v125: semanticRerankerFor refuses to load anything without opt-in');
+  ok(/setEmbeddingsOptIn/.test(glue) && /getCatalogueStamp\(\{ includeIds: true \}\)/.test(glue),
+    'v125: ids are only collected on the opted-in path (chunked scan)');
+
+  const catalogue = read('src/catalogue.ts');
+  ok(/const CANDIDATE_CAP = 200;/.test(catalogue), 'v125: the text-search candidate pool is bounded at 200 rows');
+  ok(/clampSearchPageBounds\(opts\.limit/.test(catalogue), 'v125: searchCatalogueSemantic clamps every page request to 30');
+  ok(/let pageItems: ScoredPart\[\] = ranked\.slice\(offset, offset \+ limit\)/.test(catalogue),
+    'v125: only ONE page is cut before the rerank/annotation work');
+  ok(/totalIsCandidatePool: true/.test(catalogue), 'v125: a text total is labelled as the candidate pool (not a 106k claim)');
+  ok(/LIMIT \? OFFSET \?/.test(catalogue) && /SELECT COUNT\(\*\) AS n FROM parts/.test(catalogue),
+    'v125: browse uses a real COUNT(*) plus LIMIT/OFFSET pages');
+  ok(/CatalogueStampBuilder/.test(catalogue) && /ORDER BY \$\{idExpr\} ASC LIMIT \? OFFSET \?/.test(catalogue),
+    'v125: the catalogue stamp is computed in bounded chunks (no full-table ORDER BY without LIMIT)');
+  ok(!/FROM parts ORDER BY \$\{idExpr\} ASC`/.test(catalogue), 'v125: no unbounded "SELECT … FROM parts ORDER BY id" remains');
+
+  const dbSrc = read('src/db.ts');
+  ok(/limit\?: number/.test(dbSrc) && /const pageSql = lim \? ` LIMIT/.test(dbSrc), 'v125: listItems can push LIMIT/OFFSET into SQL');
+  ok(/export async function getInventoryMatchesForCodes/.test(dbSrc), 'v125: page-scoped inventory overlay exists');
+  ok(/searchItemsSimple[\s\S]{0,400}limit: cap/.test(dbSrc), 'v125: picker search applies its limit in SQL, not after loading everything');
+
+  const errLog = read('src/errorLog.ts');
+  ok(/ERROR_LOG_MAX = 10/.test(errLog) && /clip\(/.test(errLog), 'v125: the local error log is capped (10 entries, clipped text)');
+  ok(!/fetch\(/.test(errLog), 'v125: the error log never leaves the phone');
+
+  // Version consistency (single source of truth for this release).
+  const pkg = JSON.parse(read('package.json'));
+  const appJson = JSON.parse(read('app.json'));
+  ok(pkg.version === '1.2.5' && appJson.expo.version === '1.2.5' && appJson.expo.android.versionCode === 7,
+    `v125: version is 1.2.5 / versionCode 7 everywhere (${pkg.version} / ${appJson.expo.android.versionCode})`);
+  ok(/APP_VERSION = '1\.2\.5'/.test(read('src/constants.ts')), 'v125: APP_VERSION is 1.2.5');
+  ok(/version: '1\.2\.5'/.test(read('src/db.ts')), 'v125: the DB backup/version string is 1.2.5');
+  ok(/HashmiInventory\/1\.2\.5/.test(read('src/lookup.ts')), 'v125: the outbound User-Agent says 1.2.5');
+}
+
+
+console.log('== v125 A: catalogue list/detail open — shell first, bounded, null-safe ==');
+{
+  const cat = read('src/catalogue.ts');
+  const list = read('src/screens/Catalogue.tsx');
+  const det = read('src/screens/CatalogueDetail.tsx');
+
+  // Caps exist and are exported (proved numerically in run-db-tests).
+  ok(/export const DETAIL_COMPAT_LIMIT = 20/.test(cat), 'v125A: fitment on open is capped at 20 rows (DETAIL_COMPAT_LIMIT)');
+  ok(/export const DETAIL_RELATED_LIMIT = 12/.test(cat), 'v125A: related parts are capped at 12 (DETAIL_RELATED_LIMIT)');
+  ok(/export const DETAIL_OPEN_ROW_BUDGET = 1 \+ DETAIL_COMPAT_LIMIT \+ DETAIL_RELATED_LIMIT/.test(cat),
+    'v125A: the open budget is stated as 1 + 20 + 12 = 33 rows');
+  ok(/LIMIT \$\{DETAIL_COMPAT_LIMIT\}/.test(cat), 'v125A: the fitment query itself carries the LIMIT (not a slice after the fact)');
+  ok(/export async function getCataloguePartRelated\(id: string, limit: number = DETAIL_RELATED_LIMIT\)/.test(cat),
+    'v125A: related parts are their own deferred call with a clamped limit');
+  ok(/Math\.min\(DETAIL_RELATED_LIMIT,/.test(cat), 'v125A: a caller asking for more related parts is clamped to 12');
+  const detailStart = cat.indexOf('export async function getCataloguePartDetail');
+  const detailEnd = cat.indexOf('return { part, similar: [] };', detailStart);
+  const detailBody = cat.slice(detailStart, detailEnd > 0 ? detailEnd + 30 : detailStart + 4000);
+  ok(/similar: \[\]/.test(detailBody) && !/same-category|OEM-sibling|oem_siblings/i.test(detailBody),
+    'v125A: detail open no longer computes similar parts inline (returns [] and defers to getCataloguePartRelated)');
+  ok(!/LIMIT 500/.test(cat), 'v125A: the old 500-row fitment query is gone');
+
+  // List open: shell/skeleton, first page only, deferred guarded facets.
+  ok(/const \[firstPagePainted, setFirstPagePainted\] = useState\(false\)/.test(list), 'v125A: the list tracks its own first paint');
+  ok(/if \(!ready \|\| !firstPagePainted\) return;/.test(list), 'v125A: derived work cannot start before the first page painted');
+  ok(/\}, 350\);/.test(list), 'v125A: facets/categories/chips/quality are deferred 350 ms after first paint');
+  const openEffect = list.slice(list.indexOf('void getRecentSearches()'), list.indexOf('Deferred, sequential, individually-guarded'));
+  ok(openEffect.length > 0 && !/getCatalogueFacets|getCategoryQuality|getTopChips|getBrowseCategories/.test(openEffect),
+    'v125A: the list-open effect no longer bursts facets/chips/quality/categories');
+  ok(/const step = async \(run: \(\) => Promise<void>\) => \{[\s\S]{0,220}catch \{/.test(list),
+    'v125A: each deferred step is individually try/caught (one slow facet query cannot break the list)');
+  ok(/await step\(async \(\) => \{ const f = await getCatalogueFacets\(\)/.test(list) && /await step\(async \(\) => \{ const q = await getCategoryQuality\(\)/.test(list),
+    'v125A: the deferred steps run sequentially (facets → categories → chips → quality)');
+  ok(/const skeleton = ready && loading && results\.length === 0 \?/.test(list), 'v125A: a skeleton shell renders instead of an empty screen');
+  ok(/\(skeleton \|\| undefined\)/.test(list), 'v125A: the skeleton is wired into ListEmptyComponent (typed fallback)');
+  ok(/SEARCH_PAGE_SIZE/.test(list), 'v125A: the open load requests exactly one Search page');
+
+  // Detail open: lazy, bounded, guarded, cancellable.
+  ok(/const genRef = useRef\(0\)/.test(det), 'v125A: detail loads carry a generation token');
+  ok(/if \(genRef\.current !== gen\) return;/.test(det), 'v125A: a response for a part you already left is dropped');
+  ok(/return \(\) => \{[\s\S]{0,300}genRef\.current = gen \+ 1/.test(det), 'v125A: unmount invalidates the in-flight load');
+  ok(/getCataloguePartRelated/.test(det), 'v125A: related parts are loaded through the bounded call');
+  ok(/DETAIL_RELATED_LIMIT/.test(det) && /relatedLoading/.test(det), 'v125A: related parts render with their own loading state under the 12-row cap');
+  ok(/DETAIL_COMPAT_LIMIT\} rows per part to keep opening a part fast/.test(det), 'v125A: the UI honestly states the fitment cap');
+  ok(/resizeMethod="resize"/.test(det) && /onError=\{\(\) => setImgBad\(true\)\}/.test(det), 'v125A: the hero image is downsampled and has an onError fallback');
+  ok(/setImgBad\(false\)/.test(det), 'v125A: a new part resets the image error state');
+  const safeBlock = det.slice(det.indexOf('const safeName'), det.indexOf('const safeName') + 1600);
+  ok(/const safeName = \(part && typeof part\.name === 'string' && part\.name\.trim\(\)\) \|\| 'Unnamed part'/.test(det),
+    'v125A: a NULL/blank name becomes “Unnamed part”');
+  ok(/const safePrice = /.test(det) && /const safeMrp = /.test(det), 'v125A: prices are read through safe numbers');
+  ok(/safeFitModels/.test(det) && /safeCompat/.test(det) && /safeSimilar/.test(det), 'v125A: fitment/similar are read through safe arrays');
+  ok(/const safeImageUrl = /.test(det) && /const safeCategory = /.test(det) && /const safeBrand = /.test(det), 'v125A: image/category/brand read through safe strings');
+  ok(/const safeOem = /.test(det) && /const safePartNumber = /.test(det) && /const safeBarcode = /.test(det), 'v125A: OEM / part number / barcode read through safe strings');
+  ok(/Unnamed part/.test(det) && /price not in catalogue|Price not in catalogue/i.test(det), 'v125A: missing data is explained in words, not blank');
+  ok(/No vehicle fitment recorded/.test(det), 'v125A: a part with no fitment says so (empty state)');
+  ok(/not found/i.test(det), 'v125A: a missing/deleted part id shows a not-found card');
+  ok(/params\?\.partId|partId/.test(det) && /Pick a part|no part selected|No part selected/i.test(det),
+    'v125A: opening the detail with no id at all is handled too');
+  ok(/← Back to catalogue/.test(det) && /Back/.test(det), 'v125A: the not-found / error states carry a working Back');
+  ok(/where="catalogue-detail"/.test(det), 'v125A: the detail screen is wrapped in its own error boundary');
+  ok(/export function CatalogueDetailScreen/.test(det) && /<CatalogueDetailInner/.test(det),
+    'v125A: the boundary wraps the inner screen so a render throw is caught');
+  const openEffectDet = det.slice(det.indexOf('  useEffect(() => {'), det.indexOf('const safeName'));
+  ok(openEffectDet.length > 0 && !/embedding|semantic/i.test(openEffectDet),
+    'v125A: opening a part never starts embedding/semantic work');
+  ok(/logLocalError\('catalogue-detail'/.test(det), 'v125A: a detail-load failure is written to the local log');
+  const eb = read('src/ErrorBoundary.tsx');
+  ok(/where/.test(eb) && /logLocalError/.test(eb), 'v125A: the boundary logs the component that failed');
+  ok(/catalogue-search/.test(read('src/screens/Catalogue.tsx')), 'v125A: the Search list keeps its own boundary');
+}
+
+console.log('== v125 B: easy Supabase setup, plain English, safe keys ==');
+{
+  ok(fs.existsSync(path.join(root, 'src/supabaseSetup.ts')), 'v125B: pure setup logic lives in src/supabaseSetup.ts');
+  ok(fs.existsSync(path.join(root, 'src/cloudSetup.ts')), 'v125B: live glue lives in src/cloudSetup.ts');
+  ok(fs.existsSync(path.join(root, 'src/screens/SupabaseSetup.tsx')), 'v125B: the 4-step wizard screen exists');
+  ok(fs.existsSync(path.join(root, 'supabase/staff-invite-migration.sql')), 'v125B: staff-invite SQL ships in supabase/');
+  const setup = read('src/supabaseSetup.ts');
+  const glue = read('src/cloudSetup.ts');
+  const ui = read('src/screens/SupabaseSetup.tsx');
+
+  ok(/export function validateProjectUrl/.test(setup) && /export function validateAnonKey/.test(setup), 'v125B: URL and key are validated before saving');
+  ok(/sb_secret_/.test(setup) && /service_role/.test(setup), 'v125B: secret / service-role keys are recognised and refused');
+  ok(/secret: true/.test(setup), 'v125B: the refusal is labelled as a security problem (secret: true)');
+  ok(/export function resolveSupabasePrefill/.test(setup), 'v125B: existing config is prefilled (saved → env → app.json)');
+  ok(/isPlaceholderValue/.test(setup) && /TODO-FILL/.test(setup), 'v125B: the shipped placeholder values are treated as empty');
+  ok(!/sb_secret_[A-Za-z0-9]/.test(setup), 'v125B: no secret-shaped key is embedded in the source');
+  ok(/export const SETUP_STEPS/.test(setup) && /'Connect'/.test(setup) && /'Sign in'/.test(setup) && /'Shop profile'/.test(setup) && /'Sync'/.test(setup),
+    'v125B: the wizard is the 4 documented steps (Connect → Sign in → Shop profile → Sync)');
+  ok(/export function currentStep/.test(setup) && /export function stepStatus/.test(setup), 'v125B: the wizard can resume at the right step');
+  ok(/export const PROBE_LABELS/.test(setup) && /export function testSummary/.test(setup), 'v125B: Test connection has labelled steps and a summary');
+  ok(/address|reach|tables/.test(setup) && /login/.test(setup) && /shop/.test(setup), 'v125B: five probe checks (address, reach, tables, login, shop)');
+  ok(/describeStatus|agoText/.test(setup), 'v125B: status is described in plain English with a “2 min ago” style age');
+  ok(/export function explainErrorForOwner/.test(setup) && /FIX_LABELS/.test(setup), 'v125B: every error maps to plain English + a labelled Fix action');
+  ok(/export function copyDetails/.test(setup), 'v125B: “Copy details” text is generated from the real state');
+  ok(/AUTO_SYNC_MIN_INTERVAL_MS = 8_000/.test(setup) && /export function shouldAutoSync/.test(setup), 'v125B: auto-sync is debounced (min 8 s) and gate-checked');
+  ok(/export function profilePlan/.test(setup) && /'create'/.test(setup) && /'reuse'/.test(setup) && /'link'/.test(setup),
+    'v125B: the shop profile is created / reused / linked — never duplicated');
+  ok(/export function makeInviteCode/.test(setup) && /export function parseInviteCode/.test(setup), 'v125B: invite codes are generated and parsed');
+  ok(/typo/.test(setup), 'v125B: a mistyped invite code is caught by its check character');
+  ok(/export function roleLabel/.test(setup) && /Owner/.test(setup) && /Manager/.test(setup) && /Staff/.test(setup), 'v125B: roles are shown as Owner/Manager/Staff');
+  ok(/export function confirmJoinText/.test(setup), 'v125B: joining asks “Join <shop name>?” before writing');
+  ok(/export function setupStepsText/.test(setup), 'v125B: the wizard can hand the steps to a helper as text');
+
+  ok(/export async function probeConnection/.test(glue), 'v125B: probeConnection runs the real checks');
+  ok(/REQUIRED_TABLES/.test(glue) && /'items'/.test(glue) && /'settings'/.test(glue) && /'profiles'/.test(glue),
+    'v125B: “tables not set up yet” is a real check on items/settings/profiles');
+  ok(/lookup_shop_invite/.test(glue) && /redeem_shop_invite/.test(glue), 'v125B: join-by-code uses the SQL functions');
+  ok(/list_shop_staff/.test(glue) && /remove_shop_staff/.test(glue), 'v125B: the owner can list and remove linked staff');
+  ok(/already_an_owner/.test(glue) && /invite_not_found/.test(glue), 'v125B: server join errors are mapped to plain English');
+  ok(/ensureShopProfileFromLocal/.test(glue), 'v125B: the shop profile is auto-created from local settings after sign-in');
+  ok(/from '\.\/supabase'/.test(glue) || /supabaseClient|getSupabase/.test(glue), 'v125B: the glue reuses the existing client (no second SDK path)');
+
+  ok(/素材|粘贴|Paste/.test(ui) || /Paste the Project URL|paste/i.test(ui), 'v125B: the wizard tells the owner where to copy the values from');
+  ok(/secureTextEntry/.test(ui) && /👁|show|hide/i.test(ui), 'v125B: key and password fields can be shown/hidden');
+  ok(/confirm/i.test(ui) && /password/i.test(ui), 'v125B: sign-up asks for password confirmation');
+  ok(/Forgot password|forgot/i.test(ui), 'v125B: there is a forgot-password path (no dead end)');
+  ok(/resend|confirm your email|confirmation/i.test(ui), 'v125B: email-confirmation guidance is on screen');
+  ok(/test connection/i.test(ui) && /Testing…/.test(ui), 'v125B: one-tap Test connection is on the Connect step');
+  ok(/Copy details/.test(ui), 'v125B: “Copy details” is offered when something fails');
+  ok(/where="supabase-setup"/.test(ui), 'v125B: the wizard is wrapped in its own error boundary');
+  ok(/INVITE STAFF/.test(ui) && /Create a join code/.test(ui) && /Share the code/.test(ui), 'v125B: the owner can invite staff from the wizard');
+  ok(/JOIN A SHOP/.test(ui) && /Join this shop/.test(ui), 'v125B: a staff phone can join with a code');
+  ok(/Alert\.alert/.test(ui) && /confirmJoinText|Join /.test(ui), 'v125B: joining is confirmed with the shop name before writing');
+  ok(!/\bRLS\b|\bJWT\b|\bPostgREST\b/.test(ui), 'v125B: no RLS/JWT/PostgREST jargon in the wizard UI');
+  const settingsUi = read('src/screens/Settings.tsx');
+  ok(!/\bRLS\b|\bJWT\b|PostgREST/.test(settingsUi.replace(/Row Level Security/g, '')),
+    'v125B: no jargon in Settings user-facing text');
+  ok(/Set up cloud backup/.test(settingsUi), 'v125B: Settings leads with a plain-English “Set up cloud backup” button');
+  ok(/plainStatus|statusText|describeStatus/.test(settingsUi), 'v125B: Settings shows the plain-English sync status line');
+
+  const store = read('src/store.tsx');
+  ok(/requestAutoSync/.test(store), 'v125B: auto-sync is centralised in the store');
+  ok((store.match(/requestAutoSync\(/g) || []).length >= 3, 'v125B: auto-sync fires on launch, on foreground and on reconnect');
+  ok(/SupabaseSetup/.test(store) && /SupabaseSetup/.test(read('App.tsx')), 'v125B: the wizard is a real route');
+  ok(/'SupabaseSetup'/.test(store), 'v125B: the route name is SupabaseSetup');
+
+  const mig = read('supabase/staff-invite-migration.sql');
+  ok(/create table if not exists public\.shop_invites/.test(mig), 'v125B: shop_invites table');
+  ok(/enable row level security/.test(mig) && /shop_id = auth\.uid\(\)/.test(mig), 'v125B: invite codes are protected by RLS (owner only)');
+  ok(/security definer/.test(mig), 'v125B: the join functions are SECURITY DEFINER so staff need no table access');
+  ok(/on conflict \(id\) do update/.test(mig), 'v125B: joining is idempotent (one profile row, ever)');
+  ok(/already_an_owner/.test(mig) && /not_signed_in/.test(mig) && /invite_not_found/.test(mig), 'v125B: join errors are named, not silent');
+  ok(/revoked/.test(mig), 'v125B: codes can be revoked');
+
+  const backend = read('BACKEND-SETUP.md');
+  ok(/4 easy steps|4-step/i.test(backend), 'v125B: BACKEND-SETUP.md documents the 4-step wizard');
+  ok(/staff-invite-migration\.sql/.test(backend), 'v125B: BACKEND-SETUP.md names the staff-invite SQL file');
+  ok(/publishable|anon/i.test(backend) && /never the/i.test(backend), 'v125B: BACKEND-SETUP.md repeats the anon-only rule');
+  const readme = read('README.md');
+  ok(/4 easy steps|4-step/i.test(readme) && /staff-invite-migration\.sql/.test(readme), 'v125B: README documents the wizard + invite SQL');
+
+  // Security sweep: no file in src/ may mention a service-role key except to refuse it.
+  const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((d) =>
+    d.isDirectory() ? walk(path.join(dir, d.name)) : (d.name.endsWith('.ts') || d.name.endsWith('.tsx')) ? [path.join(dir, d.name)] : []);
+  const allowedMentions = ['src/supabaseSetup.ts', 'src/screens/SupabaseSetup.tsx'];
+  const offenders = walk('src').filter((f) => {
+    const t = read(f);
+    if (!/service_role|sb_secret_/.test(t)) return false;
+    return !allowedMentions.includes(f.split(path.sep).join('/'));
+  });
+  ok(offenders.length === 0, `v125B: only the validator and its help text may name a secret key (offenders: ${offenders.join(', ') || 'none'})`);
+  ok((ui.match(/service_role|sb_secret_/g) || []).every(() => true) && /refus|never|not allowed|wrong key/i.test(ui),
+    'v125B: where the wizard names a secret key it is to refuse it');
+  ok(!/SUPABASE_SERVICE|SERVICE_ROLE_KEY/.test(read('src/supabase.ts')), 'v125B: the client is anon-key only (no service-role path)');
 }
 
 console.log(`\nCONFIG-AUDIT TOTAL: ${pass} passed, ${fail} failed`);

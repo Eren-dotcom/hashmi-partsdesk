@@ -19,6 +19,7 @@ import {
 } from '../supabase';
 import { pickBackupJson, pickCsvRows, shareFile, writeExportFile } from '../services';
 import type { Lang } from '../i18n';
+import { describeStatus, fixLabel } from '../supabaseSetup';
 
 type CsvTable = 'items' | 'customers' | 'suppliers';
 
@@ -90,6 +91,18 @@ export function SettingsScreen() {
       store.toast(e?.message || 'Save failed');
     } finally { setBusy(''); }
   }, [shopName, ownerName, phone, address, city, stateName, gstin, upiId, intra, ocrKey, sbUrl, sbKey, defaultWarehouse, store]);
+
+  // Same plain-English status the wizard shows (single source of wording).
+  const plainStatus = describeStatus({
+    configured: sbSource.includes('configured'),
+    signedIn: !!signedEmail,
+    online: true,
+    pending: store.syncStatus.pending || 0,
+    lastSyncAt: store.syncStatus.lastSyncAt || 0,
+    now: Date.now(),
+    lastError: store.syncStatus.lastError,
+    syncing: store.syncStatus.state === 'syncing',
+  }, signedEmail, s?.shopName || '');
 
   const doTest = useCallback(async () => {
     setBackendBusy('test');
@@ -361,6 +374,23 @@ export function SettingsScreen() {
 
         {/* Backend */}
         <Section title="BACKEND — CLOUD BACKUP (SUPABASE)">
+          {/* v1.2.5: one plain-English line + one button into the 4-step wizard.
+              The detailed controls below stay for anyone who wants them. */}
+          <View style={{
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, padding: 12, gap: 8,
+            backgroundColor: store.syncStatus.state === 'not-configured' ? COLORS.white : COLORS.lime,
+          }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>{plainStatus.text}</Text>
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+              Everything is saved on this phone first. Cloud backup just copies it to your own Supabase project so a second phone (or a new phone) gets the same shop.
+            </Text>
+            <NBButton title="⚙ Set up cloud backup (4 easy steps)" variant="black" onPress={() => store.navigate('SupabaseSetup', {})} />
+            {plainStatus.fix !== 'none' && plainStatus.fix !== 'open-setup' ? (
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.black }}>
+                Suggested: {fixLabel(plainStatus.fix)}
+              </Text>
+            ) : null}
+          </View>
           <View style={{
             borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 11,
             backgroundColor: store.syncStatus.state === 'not-configured' ? COLORS.white : COLORS.lime,

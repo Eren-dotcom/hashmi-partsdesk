@@ -1,4 +1,18 @@
-# Embeddings evaluation — Hashmi catalogue search (v1.2.0)
+# Embeddings evaluation — Hashmi catalogue search (v1.2.0 → v1.2.5)
+
+> **v1.2.5 change (crash fix): embeddings are OPT-IN and page-scoped.**
+> The reranker used to be built on the first ≥2-character search, which could
+> pull in a 23 MB model, a catalogue stamp scan and an ONNX session on the
+> scroll path. Now:
+> * the model is **off by default** — `shouldUseEmbeddings()` in
+>   `src/searchWindow.ts` gates it on the persisted `search_embeddings` user
+>   setting (`src/screens/Catalogue.tsx` toggle, default `0`);
+> * while off, `semanticRerankerFor()` returns `undefined` before touching any
+>   asset, vector or catalogue row — search stays plain SQL + Search v2;
+> * when on, embeddings re-rank **only the current page (≤30 rows)** and
+>   `getCatalogueStamp()` is read in 2,000-row chunks (no 106k-row fetch);
+> * turning the toggle off (or leaving Search) disposes the native session.
+> Everything below remains true about the asset contract and the guards.
 
 ## Verdict: DEFERRED on-device embeddings; OPTIONAL online pgvector hook shipped dormant
 

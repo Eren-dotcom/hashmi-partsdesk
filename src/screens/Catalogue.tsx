@@ -3,7 +3,7 @@
 // paginated results with why-matched chips. Reference only: nothing here
 // touches inventory until the user taps Add to Inventory on a detail screen.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
@@ -11,8 +11,7 @@ import { CategoryBadge } from '../art';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { inr, num, resolveSellingPrice } from '../format';
-import { normalizeCatalogKey as normalizeCode } from '../db';
-import { getInventoryPriceMap, listItems } from '../db';
+import { getInventoryMatchesForCodes, getSetting, normalizeCatalogKey as normalizeCode, setSetting } from '../db';
 import {
   getBrowseCategories, getCatalogueFacets, getCategoryQuality, getTopChips, getCatalogueModelsForMake, searchCatalogueOnlineVector, searchCatalogueSemantic,
 
@@ -24,13 +23,23 @@ import {
   type AppliedCatalogueFilter, type CatalogueFilterKey, type CatalogueFilters, type CataloguePart, type ScoredPart,
 } from '../semantic';
 import { defaultEmbeddingEnv, resolveSearchMode, searchModeLabel } from '../embeddings';
-import { embeddingStatusLabel, semanticRerankerFor } from '../embeddingSearch';
-import { clampPageBounds } from '../catalogueBrowse';
+import { embeddingStatusLabel, semanticRerankerFor, setEmbeddingsOptIn } from '../embeddingSearch';
+import {
+  applyPage, planLoadMore, windowLabel, isStaleResult, nextGeneration, dedupeById,
+  ImageBudget, MAX_LIVE_IMAGES, MAX_WINDOW_ROWS, SEARCH_DEBOUNCE_MS, SEARCH_PAGE_SIZE,
+  END_REACHED_THRESHOLD, type WindowState,
+} from '../searchWindow';
+import { logLocalError } from '../errorLog';
+import { ErrorBoundary } from '../ErrorBoundary';
 import { FITMENT_NOT_RECORDED } from '../catalogueTaxonomy';
 import { isSaved, getFavourites, getRecentlyViewed, toggleFavourite, clearFavourites, clearRecentlyViewed, type SavedPartRef } from '../localLists';
 import { BrowseEntryRow, QuickChipsRow, SavedPartsPanel, VehicleBrowser } from './CatalogueBrowsePanel';
 
-const PAGE = clampPageBounds(40, 0).limit;
+// v1.2.5: one page is 30 rows and the screen holds at most MAX_WINDOW_ROWS
+// (120) of them — see src/searchWindow.ts. The old code requested 40 per page
+// and appended forever, which is what killed the app on a 106,227-row list.
+const PAGE = SEARCH_PAGE_SIZE;
+const EMBEDDINGS_SETTING_KEY = 'search_embeddings';
 // Feature 6: active search mode, resolved through the guarded adapter.
 // Today's build has no bundled model/runtime, so this honestly reads as the
 // offline semantic fallback; it flips automatically if/when a dev build
@@ -38,7 +47,7 @@ const PAGE = clampPageBounds(40, 0).limit;
 const SEARCH_MODE_LABEL = searchModeLabel(resolveSearchMode(defaultEmbeddingEnv()));
 const EXAMPLES = ['Swift ke brake pad', 'Creta ka aage wala shocker', 'front shock absorber', 'brek pad swift', 'innova clutch plate', '2018 Swift brake pad Bosch'];
 
-export function CatalogueScreen({ params }: { params?: { query?: string } }) {
+function CatalogueScreenInner({ params }: { params?: { query?: string } }) {
   const store = useStore();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState(params?.query || '');
@@ -53,10 +62,19 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
     categories: [], types: [], brands: [], partBrands: [], makes: [], vehicleBrands: [], models: [], years: [], fuels: [],
   });
   const [models, setModels] = useState<string[]>([]);
-  const [results, setResults] = useState<ScoredPart[]>([]);
+  // One bounded window of rows (never more than MAX_WINDOW_ROWS in memory).
+  const [win, setWin] = useState<WindowState<ScoredPart>>({ rows: [], windowStart: 0, atEnd: false });
+  const results = win.rows;
   const [total, setTotal] = useState(0);
+  const [totalIsPool, setTotalIsPool] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Inline page-failure state: shown rows stay on screen, footer offers retry.
+  const [pageError, setPageError] = useState('');
+  const [embeddingsOn, setEmbeddingsOn] = useState(false);
+  // Set once the first page has been merged, which unlocks the deferred
+  // facets/chips/quality work (keeps list-open light on a 106k catalogue).
+  const [firstPagePainted, setFirstPagePainted] = useState(false);
   const [onlineHits, setOnlineHits] = useState(0);
   const [recentSearches, setRecentSearches] = useState<RecentSearchEntry[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -72,10 +90,13 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
   // Feature 6: honest, query-time search mode label (never claims embeddings
   // unless the model + sidecar + guards genuinely passed).
   const [modeLabel, setModeLabel] = useState<string>(SEARCH_MODE_LABEL);
-  const stockKeysRef = useRef<Set<string>>(new Set());
-  const priceMapRef = useRef<Map<string, { sellingPrice: number; qty: number; itemId: string }>>(new Map());
-  const offsetRef = useRef(0);
+  // Bounded remote-thumbnail budget: only a handful of rows may mount a real
+  // image at once (the rest show the cheap category badge).
+  const imageBudgetRef = useRef(new ImageBudget(MAX_LIVE_IMAGES));
+  // Query generation token: a superseded response is dropped, never appended.
   const genRef = useRef(0);
+  // Guards duplicate/concurrent load-more (onEndReached can fire repeatedly).
+  const loadingRef = useRef(false);
   const lastRecordedRef = useRef('');
 
   const catStatus = store.catalogueStatus;
@@ -91,33 +112,80 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
     void recordSearch(q).then(setRecentSearches).catch(() => undefined);
   }, [debounced, total, ready]);
 
-  // Debounce typing (low-end friendly; search itself is indexed + capped).
+  // Debounce typing: ONE query per pause, never one per keystroke.
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(query), 350);
+    const t = setTimeout(() => setDebounced(query), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [query]);
 
-  // Facets + stock keys once the catalogue is ready.
+  // AI re-rank opt-in (persisted, default OFF). While off, nothing loads the
+  // embedding model — no asset download, no catalogue stamp scan, no ONNX
+  // session, no vector maths — and search is plain SQL + Search v2 ranking.
+  useEffect(() => {
+    let alive = true;
+    void getSetting(EMBEDDINGS_SETTING_KEY, '0').then((v) => {
+      const on = v === '1';
+      setEmbeddingsOptIn(on);
+      if (alive) setEmbeddingsOn(on);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  const toggleEmbeddings = useCallback(() => {
+    setEmbeddingsOn((prev) => {
+      const next = !prev;
+      setEmbeddingsOptIn(next);
+      void setSetting(EMBEDDINGS_SETTING_KEY, next ? '1' : '0').catch(() => undefined);
+      return next;
+    });
+  }, []);
+
+  // Leaving Search releases the image budget and any native session.
+  useEffect(() => () => {
+    imageBudgetRef.current.reset();
+    setEmbeddingsOptIn(false);
+  }, []);
+
+  // ── LIST-OPEN PATH (v1.2.5) ────────────────────────────────────────────────
+  // Opening the catalogue used to kick off EVERY heavy catalogue query at once
+  // (facets across 8 distinct-scan queries, a GROUP BY over all 106,227 rows for
+  // the quality line, ~14 LIKE COUNTs over the whole table for quick chips, the
+  // category roll-up) — on the same tick as the first page. On a phone that was
+  // a multi-hundred-millisecond main-thread stall plus a large allocation right
+  // when the screen appeared, and the screen could be killed before it painted.
+  //
+  // Now: (1) the shell paints immediately, (2) only cheap LOCAL reads run at
+  // open, (3) the heavy derived data is deferred until after the first page has
+  // been painted, runs sequentially, and every step is individually guarded so
+  // one failure can never take the screen down.
   useEffect(() => {
     if (!ready) return;
     let alive = true;
-    void getCatalogueFacets().then((f) => { if (alive) setFacets(f); }).catch(() => undefined);
     void getRecentSearches().then((r) => { if (alive) setRecentSearches(r); }).catch(() => undefined);
-    void listItems({}).then((items) => {
-      const keys = new Set<string>();
-      for (const it of items) {
-        [it.sku, it.oem, it.barcode].forEach((v) => { const n = normalizeCode(v || ''); if (n) keys.add(n); });
-      }
-      stockKeysRef.current = keys;
-    }).catch(() => undefined);
-    void getInventoryPriceMap().then((m) => { priceMapRef.current = m || new Map(); }).catch(() => undefined);
     void getFavourites().then((f) => { if (alive) setFavourites(f); }).catch(() => undefined);
     void getRecentlyViewed().then((v) => { if (alive) setRecentlyViewed(v); }).catch(() => undefined);
-    void getBrowseCategories({}).then((c) => { if (alive) setPopularCats(c.slice(0, 8)); }).catch(() => undefined);
-    void getTopChips(8).then((c) => { if (alive) setTopChips(c); }).catch(() => undefined);
-    void getCategoryQuality().then((q) => { if (alive) setQuality(q); }).catch(() => undefined);
+    // (the old listItems({}) + getInventoryPriceMap() full-inventory preloads
+    // are gone: stock/price badges come from the current page only.)
     return () => { alive = false; };
   }, [ready]);
+
+  // Deferred, sequential, individually-guarded derived data (post first paint).
+  useEffect(() => {
+    if (!ready || !firstPagePainted) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const step = async (run: () => Promise<void>) => {
+          if (!alive) return;
+          try { await run(); } catch { /* one derived block failing never blocks the list */ }
+        };
+        await step(async () => { const f = await getCatalogueFacets(); if (alive) setFacets(f); });
+        await step(async () => { const c = await getBrowseCategories({}); if (alive) setPopularCats(c.slice(0, 8)); });
+        await step(async () => { const c = await getTopChips(8); if (alive) setTopChips(c); });
+        await step(async () => { const q = await getCategoryQuality(); if (alive) setQuality(q); });
+      })();
+    }, 350);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [ready, firstPagePainted]);
 
   // Cascading models for the selected vehicle brand (make).
   const vehicleBrandFilter = explicitFilters.vehicleBrand || '';
@@ -141,48 +209,133 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
     [explicitFilters, textExtraction, dismissedParsed],
   );
 
-  const runSearch = useCallback(async (q: string, off: number, append: boolean) => {
-    const gen = ++genRef.current;
-    if (append) setLoadingMore(true); else setLoading(true);
+  /**
+   * Resolve stock/price badges for the CURRENT PAGE only (≤30 parts → ≤90
+   * codes). This replaces the old whole-inventory Map/Set preloads.
+   */
+  const annotateWithInventory = useCallback(async (items: ScoredPart[]): Promise<ScoredPart[]> => {
+    const codes: string[] = [];
+    for (const it of items) {
+      for (const c of [it.part.oem, it.part.partNumber, it.part.barcode]) {
+        const n = normalizeCode(c || '');
+        if (n) codes.push(n);
+      }
+    }
+    if (!codes.length) return items;
+    const hits = await getInventoryMatchesForCodes(codes).catch(() => null);
+    if (!hits || !hits.size) return items;
+    for (const it of items) {
+      const rowCodes = [it.part.oem, it.part.partNumber, it.part.barcode].map((c) => normalizeCode(c || '')).filter(Boolean);
+      for (const c of rowCodes) {
+        const hit = hits.get(c);
+        if (hit) {
+          it.inventoryPrice = hit.sellingPrice;
+          it.inventoryQty = hit.qty;
+          it.inventoryItemId = hit.itemId;
+          if (!it.inStockLabel) it.inStockLabel = 'In stock';
+          break;
+        }
+      }
+    }
+    return items;
+  }, []);
+
+  /**
+   * Fetch ONE page (≤30 rows) and merge it into the bounded window.
+   *   action 'new'     → replace everything (fresh query / filters / sort)
+   *   action 'append'  → append while the window has room (cap 120)
+   *   action 'replace' → window cap reached: drop the old window, start at
+   *                      the next offset (memory stays flat while scrolling)
+   * A newer query bumps the generation token, so a slow response from a
+   * superseded query is dropped instead of being rendered.
+   */
+  const runSearch = useCallback(async (q: string, action: 'new' | 'append' | 'replace') => {
+    const gen = nextGeneration(genRef.current);
+    genRef.current = gen;
+    loadingRef.current = true;
+    setPageError('');
+    if (action === 'new') setLoading(true); else setLoadingMore(true);
+    let offset = 0;
+    if (action !== 'new') {
+      const plan = planLoadMore({
+        shown: win.rows.length, total, windowStart: win.windowStart, loading: false, error: false, pageSize: PAGE,
+      });
+      if (plan.action === 'stop') {
+        loadingRef.current = false;
+        setLoading(false);
+        setLoadingMore(false);
+        return;
+      }
+      offset = plan.nextOffset;
+    }
     try {
-      // Feature 6: embeddings only RERANK the Search v2 result set. When the
-      // model/sidecar/guards are not all present this is undefined and the
-      // v123 ranking is used untouched.
-      const bounds = clampPageBounds(PAGE, off);
-      const rerank = q.trim().length >= 2 ? await semanticRerankerFor(q).catch(() => undefined) : undefined;
+      // AI re-rank is opt-in AND page-scoped: one 30-row page, never 106k rows.
+      const rerank = embeddingsOn && q.trim().length >= 2
+        ? await semanticRerankerFor(q).catch(() => undefined)
+        : undefined;
+      if (isStaleResult(gen, genRef.current)) return;
       const res = await searchCatalogueSemantic(q, {
-        // No text → paginated SQL browse of the whole (filtered) catalogue, so
-        // the home screen always shows real parts with an exact total.
+        // No text → paginated SQL browse (real COUNT + LIMIT/OFFSET) of the
+        // whole filtered catalogue, so the screen always shows real parts.
         browseAll: !q.trim(),
-        limit: bounds.limit, offset: bounds.offset,
+        limit: PAGE, offset,
         catalogueFilters: explicitFilters,
         dismissedParsedFilters: dismissedParsed,
-        inStockKeys: stockKeysRef.current.size ? stockKeysRef.current : undefined,
-        inventoryByCode: priceMapRef.current.size ? priceMapRef.current : undefined,
         rerank,
       });
-      if (genRef.current === gen) setModeLabel(embeddingStatusLabel());
-      if (genRef.current !== gen) return;
-      offsetRef.current = off + res.items.length;
+      if (isStaleResult(gen, genRef.current)) return;
+      const items = await annotateWithInventory(res.items);
+      if (isStaleResult(gen, genRef.current)) return;
+      setModeLabel(embeddingStatusLabel());
       setTotal(res.total);
-      setResults((prev) => (append ? [...prev, ...res.items] : res.items));
-    } catch {
-      if (genRef.current === gen && !append) { setResults([]); setTotal(0); }
+      setTotalIsPool(res.totalIsCandidatePool === true);
+      if (action === 'new') {
+        setWin({ rows: dedupeById(items).slice(0, MAX_WINDOW_ROWS), windowStart: 0, atEnd: items.length === 0 });
+        setFirstPagePainted(true);
+      } else {
+        setWin((prev) => applyPage(prev, items, action === 'replace' ? 'replace' : 'append', MAX_WINDOW_ROWS));
+      }
+    } catch (e) {
+      if (!isStaleResult(gen, genRef.current)) {
+        // Never crash the screen on a failed page: keep what is shown, log it
+        // locally, and let the footer offer an inline retry.
+        setPageError(e instanceof Error ? e.message : 'Search page failed');
+        if (action === 'new') { setWin({ rows: [], windowStart: 0, atEnd: false }); setTotal(0); }
+        void logLocalError('catalogue-search', e);
+      }
     } finally {
-      if (genRef.current === gen) { setLoading(false); setLoadingMore(false); }
+      loadingRef.current = false;
+      if (!isStaleResult(gen, genRef.current)) { setLoading(false); setLoadingMore(false); }
     }
-  }, [explicitFilters, dismissedParsed]);
+  }, [annotateWithInventory, dismissedParsed, embeddingsOn, explicitFilters, total, win.rows.length, win.windowStart]);
 
+  // New query / filters / catalogue readiness → fresh window from offset 0.
   useEffect(() => {
     if (!ready) return;
-    offsetRef.current = 0;
-    void runSearch(debounced, 0, false);
-    // Optional online enhancement: never blocks offline results; dormant
-    // (returns []) until server embeddings exist. See EMBEDDINGS.md.
-    if (debounced.trim()) {
-      void searchCatalogueOnlineVector(debounced).then((r) => { if (r.length) setOnlineHits(r.length); }).catch(() => undefined);
+    void runSearch(debounced, 'new');
+    // Optional online enhancement: opt-in only, never per keystroke, never
+    // blocking the offline results (dormant until server vectors exist).
+    if (embeddingsOn && debounced.trim()) {
+      void searchCatalogueOnlineVector(debounced)
+        .then((r) => setOnlineHits(r.length))
+        .catch(() => undefined);
     }
-  }, [debounced, ready, runSearch]);
+  }, [debounced, ready, runSearch, embeddingsOn]);
+
+  // Load-more plan derived from the live window (single source of truth).
+  const nextPlan = planLoadMore({
+    shown: results.length, total, windowStart: win.windowStart,
+    loading: loading || loadingMore, error: !!pageError, pageSize: PAGE,
+  });
+  const loadMore = useCallback(() => {
+    if (!ready || loadingRef.current) return;
+    const plan = planLoadMore({
+      shown: win.rows.length, total, windowStart: win.windowStart,
+      loading: loadingRef.current, error: !!pageError, pageSize: PAGE,
+    });
+    if (plan.action === 'stop') return;
+    void runSearch(debounced, plan.action === 'replace' ? 'replace' : 'append');
+  }, [debounced, pageError, ready, runSearch, total, win.rows.length, win.windowStart]);
 
   const hasFilters = resolvedFilters.chips.length > 0;
   const clearFilters = () => {
@@ -294,9 +447,31 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
 
       {ready ? (
         <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>
-          {loading ? 'Searching…' : `${num(total)} result${total === 1 ? '' : 's'}`}
+          {loading
+            ? 'Searching…'
+            : totalIsPool
+              ? `${num(total)} top match${total === 1 ? '' : 'es'}`
+              : `${num(total)} result${total === 1 ? '' : 's'}`}
           {hasFilters ? ` · ${resolvedFilters.chips.map((c) => `${c.label}: ${c.value}`).join(' · ')}` : ''}
         </Text>
+      ) : null}
+
+      {/* v1.2.5: AI re-rank is OPT-IN. Off by default — nothing large is
+          downloaded or decoded, and search stays plain SQL + Search v2. */}
+      {ready ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Chip
+            label={embeddingsOn ? '✦ AI re-rank: ON' : 'AI re-rank: off'}
+            small
+            selected={embeddingsOn}
+            onPress={toggleEmbeddings}
+          />
+          <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted, flexShrink: 1 }}>
+            {embeddingsOn
+              ? 'Re-orders only the current page (max 30). Slower on low-end phones.'
+              : 'Keeps search light and instant. Turn on only if you want semantic ordering.'}
+          </Text>
+        </View>
       ) : null}
 
       {ready ? (
@@ -519,6 +694,28 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
     </View>
   );
 
+  // Skeleton shell: the list paints its frame immediately (v1.2.5) instead of
+  // either a bare spinner or a stall while the first page resolves.
+  const skeleton = ready && loading && results.length === 0 ? (
+    <View style={{ paddingHorizontal: 16, gap: 10, marginTop: 10 }} accessibilityLabel="Loading catalogue parts">
+      {[0, 1, 2, 3].map((i) => (
+        <NBCard key={`sk-${i}`} style={{ gap: 8, opacity: 0.6 }}>
+          <View style={{ flexDirection: 'row', gap: 12 }}>
+            <View style={{ width: 64, height: 64, borderRadius: 16, backgroundColor: COLORS.surface }} />
+            <View style={{ flex: 1, gap: 7, justifyContent: 'center' }}>
+              <View style={{ height: 12, borderRadius: 6, backgroundColor: COLORS.surface, width: '82%' }} />
+              <View style={{ height: 10, borderRadius: 5, backgroundColor: COLORS.surface, width: '48%' }} />
+              <View style={{ height: 10, borderRadius: 5, backgroundColor: COLORS.surface, width: '64%' }} />
+            </View>
+          </View>
+        </NBCard>
+      ))}
+      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, textAlign: 'center' }}>
+        Loading the first 30 parts…
+      </Text>
+    </View>
+  ) : null;
+
   const emptyState = (<>{ready && !loading ? (
     <View style={{ paddingHorizontal: 16, marginTop: 14, gap: 10 }}>
       <NBCard style={{ gap: 6 }}>
@@ -567,14 +764,25 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
     </View>
   ) : null}</>);
 
-  const renderRow = ({ item }: { item: ScoredPart }) => (
+  // v1.2.5: stable callbacks + a memoised row. Before, every page append
+  // re-created the callbacks and re-rendered ALL previously rendered rows.
+  const openPart = useCallback((part: CataloguePart) => {
+    store.navigate('CatalogueDetail', { partId: part.id });
+  }, [store]);
+  const toggleFavouritePart = useCallback((part: CataloguePart) => {
+    toggleFav({ id: part.id, name: part.name || part.partNumber || part.id });
+  }, []);
+  const budget = imageBudgetRef.current;
+  const renderRow = useCallback(({ item }: { item: ScoredPart }) => (
     <CatalogueRow
       scored={item}
       favourite={favouriteIds.has(item.part.id)}
-      onToggleFavourite={() => toggleFav({ id: item.part.id, name: item.part.name || item.part.partNumber || item.part.id })}
-      onPress={() => store.navigate('CatalogueDetail', { partId: item.part.id })}
+      onToggleFavourite={toggleFavouritePart}
+      onOpen={openPart}
+      imageBudget={budget}
     />
-  );
+  ), [budget, favouriteIds, openPart, toggleFavouritePart]);
+  const keyOf = useCallback((it: ScoredPart) => it.part.id, []);
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
@@ -589,24 +797,54 @@ export function CatalogueScreen({ params }: { params?: { query?: string } }) {
       <FlatList
         keyboardShouldPersistTaps="handled"
         data={results}
-        keyExtractor={(it, i) => `${it.part.id}-${i}`}
+        // Stable identity (part id): no index suffix, so a page append can
+        // never re-key — and therefore remount — rows that are already shown.
+        keyExtractor={keyOf}
         renderItem={renderRow}
         ListHeaderComponent={header}
-        ListEmptyComponent={emptyState}
+        ListEmptyComponent={loading && results.length === 0 ? (skeleton || undefined) : emptyState}
         contentContainerStyle={{ paddingTop: 4, paddingBottom: insets.bottom + 96, gap: 10 }}
+        // Virtualisation: only a small band of rows is mounted at a time, and
+        // off-screen rows are recycled instead of kept alive.
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        updateCellsBatchingPeriod={50}
+        removeClippedSubviews
+        extraData={favouriteIds}
+        // Paging: one guarded request per end-of-list, never concurrent.
         onEndReached={() => {
-          if (!loading && !loadingMore && results.length < total) void runSearch(debounced, offsetRef.current, true);
+          if (nextPlan.action === 'append') loadMore();
         }}
-        onEndReachedThreshold={0.5}
+        onEndReachedThreshold={END_REACHED_THRESHOLD}
         ListFooterComponent={<>
           {loadingMore ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 }}>
               <ActivityIndicator size="small" color={COLORS.black} />
               <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>Loading more…</Text>
             </View>
-          ) : results.length > 0 ? (
+          ) : null}
+          {pageError ? (
+            <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 8 }}>
+              <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.red }}>
+                Couldn’t load the next page — the parts already shown are still here.
+              </Text>
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{pageError}</Text>
+              <NBButton title="↻ Retry this page" variant="lime" onPress={loadMore} />
+            </View>
+          ) : null}
+          {nextPlan.action === 'replace' ? (
+            <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 8 }}>
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+                Showing {num(results.length)} at a time (memory cap {MAX_WINDOW_ROWS}) — {num(total - (win.windowStart + results.length))} more match this search.
+              </Text>
+              <NBButton title={`Show next ${MAX_WINDOW_ROWS} parts →`} variant="white" onPress={loadMore} />
+            </View>
+          ) : null}
+          {!loadingMore && !pageError && results.length > 0 && nextPlan.action === 'stop' ? (
             <Text style={{ textAlign: 'center', fontFamily: F.body, fontSize: 11, color: COLORS.muted, paddingVertical: 10 }}>
-              Showing {results.length} of {num(total)} matches · tap a part for details & Add to Inventory
+              {windowLabel({ shown: results.length, windowStart: win.windowStart, total })}
+              {totalIsPool ? ' (top matches for this search)' : ''} · tap a part for details & Add to Inventory
             </Text>
           ) : null}
         </>}
@@ -657,18 +895,41 @@ function YearFilterRow({ years, value, onSelect }: { years: number[]; value: Cat
   );
 }
 
-function CatalogueRow({ scored, onPress, favourite, onToggleFavourite }: { scored: ScoredPart; onPress: () => void; favourite?: boolean; onToggleFavourite?: () => void }) {
+/**
+ * One catalogue row. Memoised (stable props only) so appending a page cannot
+ * re-render rows that are already mounted, and the remote thumbnail is only
+ * mounted when the row has been on screen for a moment AND the app-wide image
+ * budget has a free slot (src/searchWindow.ts ImageBudget) — a 120-row list
+ * must never start 120 decodes at once. The image is decoded to 64 px
+ * (resizeMethod + fixed style), never at full resolution.
+ */
+const CatalogueRow = memo(function CatalogueRow({ scored, onOpen, favourite, onToggleFavourite, imageBudget }: {
+  scored: ScoredPart;
+  onOpen: (part: CataloguePart) => void;
+  favourite?: boolean;
+  onToggleFavourite?: (part: CataloguePart) => void;
+  imageBudget: ImageBudget;
+}) {
   const part: CataloguePart = scored.part;
   const [imgBad, setImgBad] = useState(false);
+  const [imgAllowed, setImgAllowed] = useState(false);
+  const imageUri = part.imageUrl && !isPlaceholderImageUrl(part.imageUrl) ? part.imageUrl : '';
+  useEffect(() => {
+    if (!imageUri || imgBad) { setImgAllowed(false); return; }
+    // Defer slightly so a fast scroll does not queue work for rows the user
+    // never stopped on, then claim a budget slot (released on unmount).
+    const t = setTimeout(() => { setImgAllowed(imageBudget.request(part.id)); }, 120);
+    return () => { clearTimeout(t); imageBudget.release(part.id); };
+  }, [imageUri, imgBad, imageBudget, part.id]);
   // Bug 16: "Perfect fit" ONLY when both the model and the explicit part
   // type match (rankCatalogueParts sets this; reasons alone never qualify).
   const perfectFit = scored.perfectFit === true;
   const fitLine = compatSummary(part, scored.matchedModel);
   const typeLabel = cataloguePartType(part);
-  const shownImage = part.imageUrl && !imgBad && !isPlaceholderImageUrl(part.imageUrl) ? part.imageUrl : '';
+  const shownImage = imageUri && imgAllowed ? imageUri : '';
   const codesLine = [part.oem ? `OEM ${part.oem}` : '', part.partNumber ? `#${part.partNumber}` : ''].filter(Boolean).join(' · ');
   return (
-    <Pressable onPress={onPress} style={{ paddingHorizontal: 16 }} accessibilityLabel={`Catalogue part ${part.name}`}>
+    <Pressable onPress={() => onOpen(part)} style={{ paddingHorizontal: 16 }} accessibilityLabel={`Catalogue part ${part.name}`}>
       <NBCard style={{ gap: 10, padding: 12 }}>
         <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
           {shownImage ? (
@@ -676,6 +937,10 @@ function CatalogueRow({ scored, onPress, favourite, onToggleFavourite }: { score
               source={{ uri: shownImage }}
               style={{ width: 64, height: 64, borderRadius: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.borderSoft, flexShrink: 0 }}
               resizeMode="cover"
+              // Android: downsample during decode instead of decoding the
+              // full-resolution catalogue photo into a 64 px slot.
+              resizeMethod="resize"
+              fadeDuration={0}
               onError={() => setImgBad(true)}
             />
           ) : (
@@ -688,7 +953,7 @@ function CatalogueRow({ scored, onPress, favourite, onToggleFavourite }: { score
               <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black, flex: 1 }} numberOfLines={2}>{part.name || 'Unnamed part'}</Text>
               {onToggleFavourite ? (
                 <Pressable
-                  onPress={onToggleFavourite}
+                  onPress={() => onToggleFavourite(part)}
                   hitSlop={10}
                   accessibilityLabel={favourite ? `Unpin ${part.name || 'part'} from favourites` : `Pin ${part.name || 'part'} to favourites`}
                   style={{ paddingHorizontal: 2 }}
@@ -762,7 +1027,7 @@ function CatalogueRow({ scored, onPress, favourite, onToggleFavourite }: { score
             title="+"
             variant="lime"
             small
-            onPress={onPress}
+            onPress={() => onOpen(part)}
             style={{ width: 44, height: 44, borderRadius: 22, paddingHorizontal: 0, flexShrink: 0 }}
             textStyle={{ fontSize: 20 }}
             accessibilityLabel={`Add ${part.name || 'part'} to inventory`}
@@ -770,5 +1035,34 @@ function CatalogueRow({ scored, onPress, favourite, onToggleFavourite }: { score
         </View>
       </NBCard>
     </Pressable>
+  );
+});
+
+/**
+ * Search screen = boundary + screen. Any throw inside Search (render, effect,
+ * paging) shows a recoverable fallback with Retry / Clear search / Go back and
+ * is logged locally, instead of force-closing the app (v1.2.5 crash fix).
+ */
+export function CatalogueScreen({ params }: { params?: { query?: string } }) {
+  const store = useStore();
+  return (
+    <ErrorBoundary
+      where="catalogue-search"
+      title="Search hit a problem"
+      help="Your catalogue and inventory are untouched. Clearing the search or turning AI re-rank off usually fixes it."
+      actions={[
+        {
+          title: '✕ Clear search & filters',
+          variant: 'black',
+          onPress: () => {
+            store.clearCatalogueFilters();
+            store.navigate('Catalogue', { query: '' });
+          },
+        },
+        { title: '← Go back', variant: 'outline', onPress: () => store.goBack() },
+      ]}
+    >
+      <CatalogueScreenInner params={params} />
+    </ErrorBoundary>
   );
 }

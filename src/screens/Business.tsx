@@ -80,7 +80,9 @@ export function BusinessScreen() {
   const searchItems = useCallback(async (q: string) => {
     setItemSearch(q);
     if (!q.trim()) { setItemHits([]); return; }
-    const hits = await listItems({ query: q }).catch(() => [] as Item[]);
+    // v1.2.5: limit pushed into SQL (12 rows) — the picker used to load every
+    // matching inventory row into JS and then slice.
+    const hits = await listItems({ query: q, limit: 12 }).catch(() => [] as Item[]);
     setItemHits(hits.slice(0, 12));
   }, []);
 

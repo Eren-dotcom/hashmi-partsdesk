@@ -95,6 +95,29 @@ export function catalogueStamp(rows: CatalogueDocFields[]): string {
   return fnv1aHex(utf8Bytes(all));
 }
 
+/**
+ * Streaming variant of catalogueStamp(): FNV-1a is incremental, so a caller
+ * can feed the catalogue in bounded chunks (LIMIT/OFFSET pages) instead of
+ * materialising all 106,227 rows in one array. Identical output to
+ * catalogueStamp() over the same rows in the same order (unit-tested).
+ */
+export class CatalogueStampBuilder {
+  private h = 0x811c9dc5;
+  private count = 0;
+  add(rows: CatalogueDocFields[]): void {
+    for (const r of rows || []) {
+      this.h = fnv1a32(utf8Bytes(catalogueStampLine(r)), this.h);
+      this.count += 1;
+    }
+  }
+  get rows(): number {
+    return this.count;
+  }
+  hex(): string {
+    return (this.h >>> 0).toString(16).padStart(8, '0');
+  }
+}
+
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
 export interface VectorSidecarManifest {

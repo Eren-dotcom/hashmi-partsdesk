@@ -23,6 +23,7 @@ import { round2 as round2Safe } from './format';
 import type { CatalogueStatus } from './catalogue';
 import type { CatalogueFilters } from './semantic';
 import { bootProgressForStage, type BootStage } from './boot';
+import { shouldAutoSync } from './supabaseSetup';
 
 export type RouteName =
   | 'Home' | 'Inventory' | 'Billing' | 'More'
@@ -32,7 +33,8 @@ export type RouteName =
   | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup'
   | 'LinkImport' | 'Catalog' | 'BulkImport'
   | 'Catalogue' | 'CatalogueDetail'
-  | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock' | 'Business';
+  | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock' | 'Business'
+  | 'SupabaseSetup';
 
 export interface Route {
   name: RouteName;
@@ -120,6 +122,9 @@ interface StoreValue {
   clearCatalogueFilters: () => void;
   refreshSyncStatus: () => Promise<void>;
   runSync: (fullBackup?: boolean, force?: boolean) => Promise<SyncReport | undefined>;
+  /** v1.2.5: debounced automatic sync (open / reconnect / after sign-in / key change). */
+  requestAutoSync: (reason: string) => Promise<void>;
+  /** Plain-English label for the whole cloud state (built in supabaseSetup.ts). */
 }
 
 const Ctx = createContext<StoreValue | null>(null);
@@ -171,6 +176,8 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncBusy = useRef(false);
   const wasOffline = useRef(true);
+  /** Last automatic sync attempt (debounce for requestAutoSync). */
+  const lastAutoSyncAt = useRef(0);
 
   const route = stack[stack.length - 1];
 
@@ -248,6 +255,36 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  /**
+   * v1.2.5: ONE debounced entry point for every automatic sync trigger (app
+   * open, reconnect, sign-in, key change). `shouldAutoSync` keeps offline /
+   * signed-out / just-tried cases quiet, so a burst of events cannot hammer the
+   * network, and the queue is never lost — it simply uploads on the next pass.
+   */
+  const requestAutoSync = useCallback(async (reason: string) => {
+    try {
+      const snap = await getSyncSnapshot().catch(() => null);
+      const cfg = await import('./supabase').then((m) => m.getSupabaseConfig()).catch(() => null);
+      const email = await import('./supabase').then((m) => m.currentUserEmail()).catch(() => null);
+      const decision = shouldAutoSync({
+        configured: !!cfg?.configured,
+        signedIn: !!email,
+        online: true,
+        pending: snap?.pending || 0,
+        now: Date.now(),
+        lastAttemptAt: lastAutoSyncAt.current,
+      });
+      if (!decision.run) return;
+      lastAutoSyncAt.current = Date.now();
+      await runSync(false);
+      await refreshSyncStatus();
+      void reason;
+    } catch {
+      // Auto-sync is a convenience: a failure here is reported by the status
+      // line, never by a crash.
+    }
+  }, [refreshSyncStatus, runSync]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -292,24 +329,24 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     // Sync on launch when online (previously only on offline→online toggles,
     // so a fresh launch with pending changes never synced until reconnect).
     void NetInfo.fetch().then((st) => {
-      if (st.isConnected && st.isInternetReachable !== false) void runSync(false);
+      if (st.isConnected && st.isInternetReachable !== false) void requestAutoSync('launch');
     }).catch(() => undefined);
     // …and again whenever the app comes back to the foreground.
     const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void runSync(false);
+      if (state === 'active') void requestAutoSync('foreground');
     });
     const unsub = NetInfo.addEventListener((state) => {
       const online = !!state.isConnected && state.isInternetReachable !== false;
       if (online && wasOffline.current) {
         // Came back online — try a real sync once (fails honestly if not configured).
-        void runSync(false);
+        void requestAutoSync('reconnect');
         // Also retry any queued barcode lookups (cache-only, never overwrites parts).
         void import('./lookup').then((m) => m.processLookupQueue()).catch(() => undefined);
       }
       wasOffline.current = !online;
     });
     return () => { unsub(); appSub.remove(); if (unsubCatalogue) unsubCatalogue(); };
-  }, [ready, refreshSyncStatus, runSync]);
+  }, [ready, refreshSyncStatus, runSync, requestAutoSync]);
 
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -432,7 +469,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     version, bump, toast,
     toastMsg: toastState?.msg ?? null, toastKey: toastState?.key ?? 0,
     scanner, openScanner, closeScanner,
-    syncStatus, refreshSyncStatus, runSync,
+    syncStatus, refreshSyncStatus, runSync, requestAutoSync,
     catalogueStatus, catalogueRetry, catalogueFilters, setCatalogueFilters, clearCatalogueFilters,
   };
 

@@ -26,8 +26,9 @@ import {
 
 declare function require(id: string): any;
 import type { LookupDraft } from './lookup';
-import { catalogueStamp, type CatalogueDocFields } from './vectorSidecar';
+import { CatalogueStampBuilder, type CatalogueDocFields } from './vectorSidecar';
 import { availableQuickPartTypes, expandYearRanges, pruneEmpty, sortOptions, type BrowseOption } from './catalogueBrowse';
+import { clampSearchPageBounds, SEARCH_PAGE_MAX } from './searchWindow';
 import {
   brandSqlVariants, CANONICAL_CATEGORIES, canonicalBrand, canonicalCategory, categoryQuality,
   isOtherVerify, OTHER_VERIFY, topModelChips, topTypeChips, visibleCategories,
@@ -764,13 +765,20 @@ export interface CatalogueSearchOptions {
 }
 export interface CatalogueSearchResult {
   total: number;
+  /** True when `total` is the bounded candidate pool, not a COUNT(*) scan. */
+  totalIsCandidatePool?: boolean;
   items: ScoredPart[];
   parsed: ParsedQuery;
   appliedFilters: CatalogueFilterState;
   chips: AppliedCatalogueFilter[];
 }
 
-const CANDIDATE_CAP = 400;
+// Text search materialises a BOUNDED candidate pool, ranks it in JS and then
+// returns ONE page (≤ SEARCH_PAGE_MAX = 30). v1.2.5 dropped this from 400 to
+// 200: the phone was OOM-killed while scrolling, and every candidate is a full
+// part row + compat rows after enrichFitment(). 200 is still wide enough that
+// the top page is stable, and it is never "the whole catalogue".
+const CANDIDATE_CAP = 200;
 
 function yearOptionNum(v: number | string | undefined): number | undefined {
   if (v === undefined) return undefined;
@@ -921,15 +929,24 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
   const opened = await openCatalogueDb();
   if (!opened) return { total: 0, items: [], parsed: rawParsed, appliedFilters: {}, chips: [] };
   const { db, schema: sch } = opened;
-  const limit = Math.max(1, Math.min(100, opts.limit ?? 30));
-  const offset = Math.max(0, opts.offset ?? 0);
+  // v1.2.5 hard contract: one call returns at most SEARCH_PAGE_MAX (30) rows.
+  // Callers (Search screen, billing picker, lookups) can no longer ask for 100
+  // — or for everything — because every extra row is a part row + compat rows
+  // held in memory on a phone.
+  const bounds = clampSearchPageBounds(opts.limit ?? SEARCH_PAGE_MAX, opts.offset ?? 0);
+  const limit = bounds.limit;
+  const offset = bounds.offset;
 
   // Known facet values (cached) let free text be mined for part brands/types.
+  // v1.2.5: skipped entirely for a browse query (no text to mine) — opening the
+  // catalogue with an empty box no longer triggers the facet scans at all.
   let known: CatalogueKnownValues = {};
-  try {
-    const f = await getCatalogueFacets();
-    known = { partBrands: f.partBrands, types: f.types, vehicleBrands: f.vehicleBrands, models: f.models, fuels: f.fuels };
-  } catch { /* text mining falls back to dictionary year/vehicle only */ }
+  if ((query || '').trim()) {
+    try {
+      const f = await getCatalogueFacets();
+      known = { partBrands: f.partBrands, types: f.types, vehicleBrands: f.vehicleBrands, models: f.models, fuels: f.fuels };
+    } catch { /* text mining falls back to dictionary year/vehicle only */ }
+  }
   const extraction = extractCatalogueTextFilters(query, known);
   const explicitInput: CatalogueFilterInput = {
     ...(opts.catalogueFilters || {}),
@@ -1172,17 +1189,31 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       }));
     }
 
+    // Authoritative shared filter check (explicit + text-parsed, AND across
+    // Year / Type / Model / Part brand / Vehicle brand).
+    if (hasCatalogueFilters(filters)) {
+      // Text search: a vehicle selection narrows/boosts but never hides rows
+      // whose fitment was never recorded (allowUnknownFitment). Browse paths
+      // stay strict so vehicle category lists are not polluted.
+      ranked = ranked.filter((r) => partMatchesFilters(r.part, filters, { allowUnknownFitment: true }));
+    }
+
+    // v1.2.5: cut ONE page (≤30 rows) out of the ranked pool and do all the
+    // remaining work — embedding rerank + shop-price annotation — on that page
+    // only. Previously the rerank hook and the annotation loop ran over the
+    // whole 400-row candidate pool on every keystroke.
+    let pageItems: ScoredPart[] = ranked.slice(offset, offset + limit);
     // Feature 6 rerank hook (best-effort): embeddings reorder only within
     // Search v2 buckets; any failure keeps the Search v2 order.
     if (opts.rerank) {
-      try { ranked = opts.rerank(ranked); } catch { /* keep Search v2 order */ }
+      try { pageItems = opts.rerank(pageItems); } catch { /* keep Search v2 order */ }
     }
 
-    // SHOP PRICE OVERRIDE: annotate ranked parts that are also in local
-    // inventory with the shop's own price (inventory price always beats the
-    // catalogue price in every UI that shows both).
+    // SHOP PRICE OVERRIDE: annotate page parts that are also in local inventory
+    // with the shop's own price (inventory price always beats the catalogue
+    // price in every UI that shows both).
     if (opts.inventoryByCode && opts.inventoryByCode.size) {
-      for (const r of ranked) {
+      for (const r of pageItems) {
         const codes = [r.part.oem, r.part.partNumber, r.part.barcode].map(normalizePartCode).filter(Boolean);
         for (const c of codes) {
           const hit = opts.inventoryByCode.get(c);
@@ -1197,16 +1228,11 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       }
     }
 
-    // Authoritative shared filter check (explicit + text-parsed, AND across
-    // Year / Type / Model / Part brand / Vehicle brand).
-    if (hasCatalogueFilters(filters)) {
-      // Text search: a vehicle selection narrows/boosts but never hides rows
-      // whose fitment was never recorded (allowUnknownFitment). Browse paths
-      // stay strict so vehicle category lists are not polluted.
-      ranked = ranked.filter((r) => partMatchesFilters(r.part, filters, { allowUnknownFitment: true }));
-    }
-
-    return { total: ranked.length, items: ranked.slice(offset, offset + limit), parsed, appliedFilters: filters, chips: merged.chips };
+    // totalIsCandidatePool: a text query ranks a bounded pool (≤200 rows), so
+    // `total` is the size of that pool — NOT a claim about the 106k-row
+    // catalogue. The UI labels it honestly ("top matches") instead of
+    // pretending it scanned everything.
+    return { total: ranked.length, totalIsCandidatePool: true, items: pageItems, parsed, appliedFilters: filters, chips: merged.chips };
   } catch {
     return empty;
   }
@@ -1349,27 +1375,52 @@ export async function getTopChips(limit = 8): Promise<{ models: BrowseOption[]; 
  * it was generated for; a mismatch means the catalogue changed and the
  * sidecar is refused. Returns an empty stamp when the catalogue is not ready.
  */
-export async function getCatalogueStamp(): Promise<{ stamp: string; ids: string[] }> {
+/**
+ * Catalogue stamp (sidecar invalidation key) over rows ordered by id ASC.
+ *
+ * v1.2.5: computed in BOUNDED CHUNKS (LIMIT/OFFSET of `chunk` rows) with a
+ * streaming FNV-1a, so this never materialises the whole catalogue. Before,
+ * it did `SELECT … FROM parts ORDER BY id` with no LIMIT — 106,227 part rows
+ * plus an id array in one JS array, on the path that also started the
+ * embedding provider. `ids` is only collected when the caller asks
+ * (includeIds), i.e. when embeddings are explicitly switched on.
+ */
+export async function getCatalogueStamp(
+  opts: { includeIds?: boolean; chunk?: number } = {},
+): Promise<{ stamp: string; ids: string[] }> {
   const opened = await openCatalogueDb();
   if (!opened) return { stamp: '', ids: [] };
   const { db, schema: sch } = opened;
   const f = (col: string | null, aliasName: string) =>
     col ? `parts.${qi(col)} AS ${qi(aliasName)}` : `'' AS ${qi(aliasName)}`;
   const idExpr = sch.col.id ? `parts.${qi(sch.col.id)}` : 'parts.rowid';
+  const chunkSize = Math.max(100, Math.min(5000, Math.floor(Number(opts.chunk) || 2000)));
   try {
-    const rows = await db.getAllAsync<RawPartRow>(
-      `SELECT ${idExpr} AS id, ${f(sch.col.name, 'name')}, ${f(sch.col.brand, 'brand')}, ${f(sch.col.category, 'category')}, ${f(sch.col.type, 'sel_type')}, ${f(sch.col.oem, 'oem')}, ${f(sch.col.partNumber, 'part_number')} FROM parts ORDER BY ${idExpr} ASC`,
-    );
-    const docs: CatalogueDocFields[] = (rows || []).map((r) => ({
-      id: asStr(r.id),
-      name: asStr(r.name),
-      brand: asStr(r.brand),
-      category: asStr(r.category),
-      type: asStr(r.sel_type),
-      oem: asStr(r.oem),
-      partNumber: asStr(r.part_number),
-    }));
-    return { stamp: catalogueStamp(docs), ids: docs.map((d) => d.id) };
+    const builder = new CatalogueStampBuilder();
+    const ids: string[] = [];
+    let offset = 0;
+    for (;;) {
+      const rows = await db.getAllAsync<RawPartRow>(
+        `SELECT ${idExpr} AS id, ${f(sch.col.name, 'name')}, ${f(sch.col.brand, 'brand')}, ${f(sch.col.category, 'category')}, ${f(sch.col.type, 'sel_type')}, ${f(sch.col.oem, 'oem')}, ${f(sch.col.partNumber, 'part_number')} FROM parts ORDER BY ${idExpr} ASC LIMIT ? OFFSET ?`,
+        [chunkSize, offset],
+      );
+      const page = rows || [];
+      if (!page.length) break;
+      const docs: CatalogueDocFields[] = page.map((r) => ({
+        id: asStr(r.id),
+        name: asStr(r.name),
+        brand: asStr(r.brand),
+        category: asStr(r.category),
+        type: asStr(r.sel_type),
+        oem: asStr(r.oem),
+        partNumber: asStr(r.part_number),
+      }));
+      builder.add(docs);
+      if (opts.includeIds) for (const d of docs) ids.push(d.id);
+      offset += page.length;
+      if (page.length < chunkSize) break;
+    }
+    return { stamp: builder.hex(), ids };
   } catch {
     return { stamp: '', ids: [] };
   }
@@ -1663,19 +1714,40 @@ export async function getCatalogueModelsForMake(make: string): Promise<string[]>
 export interface CatalogueSimilar { part: CataloguePart; why: string }
 export interface CatalogueDetail { part: CataloguePart; similar: CatalogueSimilar[] }
 
+/** v1.2.5: bounded detail limits — opening a part must never read the table. */
+export const DETAIL_COMPAT_LIMIT = 20;
+export const DETAIL_RELATED_LIMIT = 12;
+export const DETAIL_OPEN_ROW_BUDGET = 1 + DETAIL_COMPAT_LIMIT + DETAIL_RELATED_LIMIT;
+
+/**
+ * ONE catalogue row + its fitment rows, bounded (v1.2.5).
+ *
+ * Opening a part used to run: the row, up to 500 compat rows, up to 40 same-
+ * category rows AND up to 12 same-OEM rows — all before the first frame. That
+ * is ~550 mapped objects (plus their fitment arrays) per tap and was a real
+ * contributor to the force-close. Now:
+ *   * the part row is a single-row query (LIMIT 1),
+ *   * compat is capped at DETAIL_COMPAT_LIMIT (20) rows,
+ *   * related/similar parts are a SEPARATE call the screen makes after the
+ *     detail has painted (getCataloguePartRelated).
+ * `similar` stays in the shape (always an array) so no caller can crash on
+ * `undefined.length`.
+ */
 export async function getCataloguePartDetail(id: string): Promise<CatalogueDetail | null> {
+  const partId = (id || '').trim();
+  if (!partId) return null;
   const opened = await openCatalogueDb();
-  if (!opened || !id) return null;
+  if (!opened) return null;
   const { db, schema: sch } = opened;
   try {
     const idExpr = sch.col.id ? qi(sch.col.id) : 'rowid';
     const rows = await db.getAllAsync<RawPartRow>(
-      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [id],
+      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [partId],
     );
-    if (!rows.length) return null;
+    if (!rows || !rows.length) return null;
     const part = mapPartRow(rows[0]);
 
-    // Full compatibility list.
+    // Fitment rows (bounded): a part with 500 compat rows renders 20 and says so.
     if (sch.compat.exists && sch.compat.part && sch.compat.vehicle && sch.vehicles.exists) {
       const vid = sch.vehicles.id || 'rowid';
       const expr = (c: string | null) => (c ? `v.${qi(c)}` : "''");
@@ -1684,8 +1756,8 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
         const crows = await db.getAllAsync<RawPartRow>(
           `SELECT ${expr(sch.vehicles.make)} AS make, ${expr(sch.vehicles.model)} AS model, ${expr(sch.vehicles.year)} AS year, ${expr(sch.vehicles.yearFrom)} AS year_from, ${expr(sch.vehicles.yearTo)} AS year_to, ${cexpr(sch.compat.year)} AS cyear, ${cexpr(sch.compat.yearFrom)} AS cyear_from, ${cexpr(sch.compat.yearTo)} AS cyear_to, ${expr(sch.vehicles.engine)} AS engine, ${expr(sch.vehicles.fuel)} AS fuel
            FROM compat c JOIN vehicles v ON v.${qi(vid)} = c.${qi(sch.compat.vehicle)}
-           WHERE c.${qi(sch.compat.part)} = ? ORDER BY 1, 2 LIMIT 500`,
-          [id],
+           WHERE c.${qi(sch.compat.part)} = ? ORDER BY 1, 2 LIMIT ${DETAIL_COMPAT_LIMIT}`,
+          [partId],
         );
         part.compat = (crows || []).map((r) => ({
           make: asStr(r.make), model: asStr(r.model),
@@ -1701,26 +1773,49 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
       } catch { /* compat list is best-effort */ }
     }
 
-    // Similar / alternate parts: same category (prefer other brands), then
-    // same OEM family (normalised prefix) — merged, de-duplicated, labelled.
+    return { part, similar: [] };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Similar / alternate parts — the SECOND, deferred call on the detail screen
+ * (after the detail paints). Bounded: ≤20 same-category rows + ≤8 same-OEM
+ * rows, merged and sliced to DETAIL_RELATED_LIMIT (12).
+ */
+export async function getCataloguePartRelated(id: string, limit: number = DETAIL_RELATED_LIMIT): Promise<CatalogueSimilar[]> {
+  const partId = (id || '').trim();
+  const cap = Math.max(1, Math.min(DETAIL_RELATED_LIMIT, Math.floor(Number(limit) || DETAIL_RELATED_LIMIT)));
+  if (!partId) return [];
+  const opened = await openCatalogueDb();
+  if (!opened) return [];
+  const { db, schema: sch } = opened;
+  const idExpr = sch.col.id ? qi(sch.col.id) : 'rowid';
+  try {
+    const rows = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [partId],
+    );
+    if (!rows || !rows.length) return [];
+    const part = mapPartRow(rows[0]);
     const similar: CatalogueSimilar[] = [];
     const seen = new Set<string>([part.id]);
     const pushSimilar = (list: CataloguePart[], why: string) => {
       for (const p of list) {
+        if (similar.length >= cap) return;
         if (seen.has(p.id)) continue;
         seen.add(p.id);
         const w = p.brand && part.brand && normalizePartCode(p.brand) !== normalizePartCode(part.brand)
           ? `${why} · alternate brand`
           : why;
         similar.push({ part: p, why: w });
-        if (similar.length >= 16) return;
       }
     };
     if (part.category && sch.col.category) {
       try {
         const srows = await db.getAllAsync<RawPartRow>(
-          `SELECT ${partSelectList(sch)} FROM parts WHERE ${qi(sch.col.category)} = ? COLLATE NOCASE AND ${idExpr} <> ? LIMIT 40`,
-          [part.category, id],
+          `SELECT ${partSelectList(sch)} FROM parts WHERE ${qi(sch.col.category)} = ? COLLATE NOCASE AND ${idExpr} <> ? LIMIT 20`,
+          [part.category, partId],
         );
         const sims = (srows || []).map(mapPartRow);
         sims.sort((a, b) => {
@@ -1736,16 +1831,15 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
       try {
         const prefix = oemNorm.slice(0, 5);
         const srows = await db.getAllAsync<RawPartRow>(
-          `SELECT ${partSelectList(sch)} FROM parts WHERE substr(${normExpr(sch.col.oem)}, 1, 5) = ? AND ${idExpr} <> ? LIMIT 12`,
-          [prefix, id],
+          `SELECT ${partSelectList(sch)} FROM parts WHERE substr(${normExpr(sch.col.oem)}, 1, 5) = ? AND ${idExpr} <> ? LIMIT 8`,
+          [prefix, partId],
         );
         pushSimilar((srows || []).map(mapPartRow), 'Same OEM family');
       } catch { /* best-effort */ }
     }
-
-    return { part, similar };
+    return similar.slice(0, cap);
   } catch {
-    return null;
+    return [];
   }
 }
 

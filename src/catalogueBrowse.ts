@@ -8,13 +8,19 @@
 //     (the app shows SELECT COUNT(*)). Nothing here knows "106,227".
 //   * Cascade options are only the ones that actually exist for the current
 //     selection; counts are the real distinct-part counts.
-//   * Pagination is bounded (LIMIT/OFFSET, page size ≤ 100) and every page is
+//   * Pagination is bounded (LIMIT/OFFSET, page size ≤ 30) and every page is
 //     disjoint from the previous one while the filter set is unchanged.
+//   * v1.2.5 (crash fix): the page size was 40 with a 100-row ceiling; a phone
+//     scrolling a 106,227-row Search list died because nothing capped the rows
+//     HELD in memory. The page is now 30 and the Search window is hard-capped
+//     at 120 rows (see src/searchWindow.ts) — 30 is the single page contract
+//     shared by browse, search and the vector reranker.
 
 import { synonymCanonicalTerms } from './semantic';
+import { SEARCH_PAGE_SIZE } from './searchWindow';
 
-export const PAGE_SIZE_DEFAULT = 40;
-export const PAGE_SIZE_MAX = 100;
+export const PAGE_SIZE_DEFAULT = SEARCH_PAGE_SIZE; // 30
+export const PAGE_SIZE_MAX = SEARCH_PAGE_SIZE;     // 30 — nothing may request more
 
 export interface BrowseOption {
   value: string;

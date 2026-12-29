@@ -4,8 +4,12 @@
 // Search v2 without ever endangering it.
 //
 // Guarantees:
-//   * NOTHING runs at import/startup. Loading is lazy, on the first semantic
-//     query, and only once per app session.
+//   * v1.2.5: OFF BY DEFAULT and OPT-IN ONLY. `setEmbeddingsOptIn(true)` (the
+//     Search screen toggle, persisted) is the only thing that may start the
+//     provider. Opening or scrolling Search never loads a model, downloads an
+//     asset, computes vectors or scans the catalogue for a stamp.
+//   * NOTHING runs at import/startup. Loading is lazy (first opted-in query)
+//     and only once per app session.
 //   * Every guard is checked BEFORE any model bytes are read: kill switch,
 //     native runtime present, model size/FNV, sidecar manifest (dim/rows/
 //     stamp), and the RAM budget (vectors + session + cache).
@@ -27,6 +31,7 @@ import {
 } from './vectorSidecar';
 import type { ScoredPart } from './semantic';
 import { getCatalogueStamp } from './catalogue';
+import { shouldUseEmbeddings } from './searchWindow';
 
 // ── Pure planning (tested without expo/native) ──────────────────────────────
 
@@ -98,11 +103,32 @@ interface Provider {
 
 let providerPromise: Promise<Provider | null> | null = null;
 let provider: Provider | null = null;
-let lastReason = 'Embeddings model not bundled.';
+let lastReason = 'AI re-rank is off (default) — plain SQL search in use';
 let lastMode: SearchModeVerdict = { mode: 'fallback', reasons: [lastReason] };
+
+/**
+ * User opt-in (persisted as the `search_embeddings` setting). Default OFF.
+ * While off, `semanticRerankerFor()` returns undefined immediately — no asset
+ * download, no catalogue stamp scan, no ONNX session, no vector maths.
+ */
+let optIn = false;
+export function setEmbeddingsOptIn(enabled: boolean): void {
+  const next = enabled === true;
+  if (next === optIn) return;
+  optIn = next;
+  if (!next) {
+    // Turning AI re-rank off releases the native session and lets the next
+    // opted-in query reload lazily.
+    void disposeEmbeddings();
+  }
+}
+export function embeddingsOptInEnabled(): boolean {
+  return optIn;
+}
 
 /** Honest, specific status for the Catalogue UI. */
 export function embeddingStatusLabel(): string {
+  if (!optIn) return 'AI re-rank: off (default) — plain SQL search';
   return provider ? searchModeLabelFull({ mode: 'embeddings', reasons: [] }) : searchModeLabelFull(lastMode.mode === 'embeddings'
     ? { mode: 'fallback', reasons: [lastReason] }
     : lastMode);
@@ -185,7 +211,9 @@ async function buildProvider(): Promise<Provider | null> {
       ? ((manifestRaw as { default?: unknown }).default ?? manifestRaw)
       : null) as VectorSidecarManifest | null;
 
-    const stampRes = await getCatalogueStamp();
+    // Opt-in path only: collect ids here (chunked) because the sidecar rows
+    // are addressed by catalogue position. Never called while AI re-rank is off.
+    const stampRes = await getCatalogueStamp({ includeIds: true });
     const plan = planEmbeddingLoad({
       killSwitch: false,
       runtimeAvailable,
@@ -292,6 +320,15 @@ export async function semanticRerankerFor(
 ): Promise<((ranked: ScoredPart[]) => ScoredPart[]) | undefined> {
   const text = (query || '').trim();
   if (text.length < 2) return undefined;
+  // Gate #0 (v1.2.5): opt-in only. Everything below — asset download, model
+  // FNV, tokenizer, sidecar vectors, ONNX session, catalogue stamp — is
+  // skipped while the user has not explicitly enabled AI re-rank.
+  const gate = shouldUseEmbeddings({ optIn, killSwitch: defaultEmbeddingEnv().killSwitch === true });
+  if (!gate.enabled) {
+    lastReason = gate.reason;
+    lastMode = { mode: 'fallback', reasons: [gate.reason] };
+    return undefined;
+  }
   const p = await ensureProvider();
   if (!p) return undefined;
   const vec = await withEmbeddingTimeout(p.embedder.embed(text)).catch(() => null);

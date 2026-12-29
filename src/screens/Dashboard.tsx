@@ -120,7 +120,10 @@ export function DashboardScreen() {
             state={badgeState}
             pending={store.syncStatus.pending}
             onPress={() => {
-              if (badgeState === 'not-configured' || badgeState === 'auth-required' || (!!store.syncStatus.configured && store.syncStatus.pending > 0 && !store.syncStatus.signedInEmail && !store.syncStatus.lastError)) { store.toast('Sign in to sync your backup'); store.navigate('Settings', {}); return; }
+              // v1.2.5: not connected / not signed in → straight into the
+              // 4-step setup wizard (the plain-English path), not a raw form.
+              if (badgeState === 'not-configured') { store.navigate('SupabaseSetup', {}); return; }
+              if (badgeState === 'auth-required' || (!!store.syncStatus.configured && store.syncStatus.pending > 0 && !store.syncStatus.signedInEmail && !store.syncStatus.lastError)) { store.navigate('SupabaseSetup', { step: 'account' }); return; }
               void (async () => {
                 const report = await store.runSync(false, true);
                 store.toast(report?.message || 'Sync checked');
@@ -140,7 +143,7 @@ export function DashboardScreen() {
         </View>
 
         {showSignInPrompt ? (
-          <Pressable onPress={() => store.navigate('Settings', {})} style={{ alignSelf: 'flex-start', marginTop: 8, paddingVertical: 4 }} accessibilityLabel="Sign in to sync backup">
+          <Pressable onPress={() => store.navigate('SupabaseSetup', { step: 'account' })} style={{ alignSelf: 'flex-start', marginTop: 8, paddingVertical: 4 }} accessibilityLabel="Sign in to sync backup">
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple, textDecorationLine: 'underline' }}>
               {`Sign in to sync backup — ${syncPending} change(s) waiting`}
             </Text>

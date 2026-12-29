@@ -20,6 +20,94 @@ button, lime splash with the H logo + "HASHMI".
 
 ---
 
+## v1.2.5 — Search scroll fix · catalogue open fix · one-tap Supabase setup (106,227-part catalogue)
+
+The phone force-closed while scrolling Search on a catalogue with 106,227
+results. That was a memory bug, not a data bug, and it is fixed at the root:
+
+| Guard | Value | Where |
+|---|---|---|
+| Rows per page | **30** (was 40, ceiling was 100) | `src/searchWindow.ts`, `src/catalogueBrowse.ts`, `src/catalogue.ts` |
+| Rows held in memory | **120 max** (4 pages), then the window is *replaced* | `src/searchWindow.ts` (`MAX_WINDOW_ROWS`, `planLoadMore`, `applyPage`) |
+| Concurrent page loads | 1 (guarded by `loadingRef` + generation token) | `src/screens/Catalogue.tsx` |
+| FlatList window | `windowSize=5`, `maxToRenderPerBatch=6`, `initialNumToRender=6`, `removeClippedSubviews`, stable `part.id` keys, memoised row | `src/screens/Catalogue.tsx` |
+| Remote images mounted | **12** at a time, deferred 120 ms, decoded at 64 px | `ImageBudget` + `resizeMethod="resize"` |
+| Text-search candidate pool | **200** rows (`CANDIDATE_CAP`), then one 30-row page leaves the query | `src/catalogue.ts` |
+| Embedding model | **OFF by default**, opt-in per user (`search_embeddings`), page-only rerank (≤30 rows) | `src/embeddingSearch.ts`, `src/screens/Catalogue.tsx` |
+| Catalogue stamp | chunked `LIMIT/OFFSET` scan (2,000 rows) — no full-table `ORDER BY id` fetch | `src/catalogue.ts`, `src/vectorSidecar.ts` |
+| Inventory preload on Search | removed (was `listItems({})` + `getInventoryPriceMap()`); per-page overlay ≤30 parts | `src/db.ts` (`getInventoryMatchesForCodes`) |
+| Errors | root + Search error boundaries with retry / clear search / go back, logged locally (last 10) | `src/ErrorBoundary.tsx`, `src/errorLog.ts` |
+
+Scrolling past 120 rows now shows a **“Show next 120 parts →”** button that
+moves the window forward instead of growing the array — memory stays flat no
+matter how far you scroll. A failed page keeps the rows already on screen and
+offers an inline retry.
+
+Verified in the workspace: page size ≤30, cap holds over a simulated 106,227-row
+catalogue, embeddings off by default with SQL fallback, stale queries dropped,
+boundaries catch throws, `tsc` clean, all four suites green, `expo export`
+succeeds. **Not verified here:** a real device scroll (no phone in this
+workspace) and the live Supabase project.
+
+### Also in v1.2.5: opening the catalogue / a part no longer crashes
+
+Opening the catalogue list and opening a part used to run the heavy work
+up-front (facets over 106,227 rows, 500-row fitment joins, a 40-similar query,
+embedding/semantic setup, image prefetch). Both paths are now bounded and the
+screen is never blocked by them:
+
+| Open path | Before | v1.2.5 |
+|---|---|---|
+| List open | facets + browse categories + top chips + quality + categories, all at once, before any row showed | first **30-row page only**, shell + 4 skeleton rows paint, then facets → categories → chips → quality run **350 ms later, one at a time, each individually try/caught** |
+| List open (SQL) | `searchCatalogueSemantic` scanned facets on every call, even for a browse (empty query) | facet scan **skipped for browse queries** (nothing to mine) — it is the only caller-side scan left on that path |
+| Detail open (rows read) | part + **500** compat rows + **40** same-category + 12 OEM ≈ **550 rows** | **≤ 33 rows total**: 1 part row + `DETAIL_COMPAT_LIMIT` (**20**) fitment rows |
+| Similar / “related” parts | computed inline during open | separate `getCataloguePartRelated` call, **150 ms after** the part paints, ≤ **20** category + ≤ **8** OEM rows → sliced to `DETAIL_RELATED_LIMIT` (**12**) |
+| Hero image | decoded on open | single lazy image, 150 ms delay, `resizeMethod="resize"`, placeholder box, `onError` → category badge |
+| Embeddings / semantic | possible on open | never on open; explicit opt-in user action only, page-scoped |
+| Null / missing fields | `part.images`, `part.price`, `fitment`, codes, brand, category could throw during render | every field read through a safe default (`Unnamed part`, `0` → “price not in catalogue”, `[]` fitment → “no fitment listed”, empty image → badge) |
+| Missing / deleted part id | blank or crash | friendly **“Part not found in this catalogue”** card with Back (no retry loop) |
+| Stale loads | a late response could overwrite the new screen | `genRef` generation token — results for a part you left are dropped, not rendered |
+| Boundaries | none on these screens | `catalogue-search`, `catalogue-detail`, `supabase-setup` — Retry + **working Back**, local log (`src/errorLog.ts`, last 10) |
+
+Measured in `tests/run-db-tests.cjs` (instrumented SQLite handle, simulated
+catalogue): detail open reads **≤ 21** rows on a real fixture and **≤ 33** on
+a 106,227-row catalogue, every `parts` query is `LIMIT`ed, list open reads
+**one 30-row page + one COUNT**, and a row whose name/price/image/fitment are
+all NULL still opens.
+
+### Supabase setup for a non-technical shop owner (new)
+
+`Settings → Backend · Supabase → “⚙ Set up cloud backup (4 easy steps)”`, or
+tap the Dashboard badge:
+
+1. **Connect** — paste Project URL + **publishable/anon key** (hidden field
+   with 👁 show/hide). Values already in Settings, env or `app.json` are
+   prefilled; a `service_role` / `sb_secret_…` key is **refused** (the app has
+   no code path that can use one). **Test connection** reports five steps —
+   address → reach project → tables → login → shop — with plain-English text
+   and timings, so “wrong key” and “tables not created” are clearly different.
+2. **Sign in** — create shop account or sign in, confirm password, forgot
+   password, email-confirmation guidance, friendly validation, no dead ends.
+3. **Shop profile** — created automatically from the local shop settings on
+   first sign-in (idempotent, never duplicated on re-login). Owner:
+   **Invite staff** → shareable code `HSHMI-…-…` (or the manual `profiles`
+   row). Staff: **Join with a code** → sees **“Join <shop name>?”** and the
+   role, confirms, done. Owner sees the team with Owner/Manager/Staff labels
+   and can remove people.
+4. **Sync** — automatic on connect, sign-in, app open, reconnect and after a
+   key change (debounced, min 8 s), plus **Sync now**. Offline queue and the
+   existing conflict rules are unchanged.
+
+Status is always plain English (“Not connected”, “Connected — not signed in”,
+“Signed in as me@shop.in — all data synced 2 min ago”, “Offline — 5 changes
+waiting”, “Sync problem — tap Fix”). Every failure gets **one primary Fix
+button** that does the right next thing, plus **Copy details** for whoever is
+helping. No RLS/JWT/PostgREST jargon is shown to the user.
+`supabase/staff-invite-migration.sql` adds the `shop_invites` table + four
+`SECURITY DEFINER` functions (`lookup_shop_invite`, `redeem_shop_invite`,
+`list_shop_staff`, `remove_shop_staff`); it is idempotent and verified against
+a real Postgres engine in `tests/pg-verify.cjs`.
+
 ## Build the APK (GitHub Actions — recommended)
 
 1. Create a GitHub repo and push this whole folder to it.
@@ -244,7 +332,9 @@ every action × role**. Unknown roles fail closed to `staff`.
 3. Owner profile row (`role = 'owner'`) is created by the app at first sign-in.
    To add a manager: `insert into profiles(id, shop_id, role) values
    ('<staff-auth-uid>', '<owner-uid>', 'manager');`
-4. `uq_closing_day` (one closing per shop per day) is attempted; if a live
+4. (v1.2.5, optional) `supabase/staff-invite-migration.sql` — in-app staff
+   invites (`shop_invites` + lookup/redeem/list/remove functions). Idempotent.
+5. `uq_closing_day` (one closing per shop per day) is attempted; if a live
    project already has duplicates the migration prints a notice instead of
    deleting business rows — clean those up and re-run.
 

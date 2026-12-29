@@ -703,6 +703,9 @@ export interface ItemQuery {
   onlyLow?: boolean;
   locationPathPrefix?: string;
   sort?: 'name' | 'qtyAsc' | 'priceAsc' | 'priceDesc' | 'newest';
+  /** v1.2.5: SQL LIMIT — pickers must never materialise the whole inventory. */
+  limit?: number;
+  offset?: number;
 }
 
 /** Escape LIKE wildcards (% _ and the escape char itself) so user search
@@ -797,7 +800,12 @@ export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
     : q.sort === 'priceDesc' ? 'selling_price DESC, name ASC'
     : q.sort === 'newest' ? 'created_at DESC'
     : 'name ASC';
-  const rows = await all<Row>(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
+  // v1.2.5: optional bounded page (LIMIT/OFFSET pushed into SQL). Callers that
+  // render a picker pass a limit so the JS array can never be the whole shop.
+  const lim = Number.isFinite(Number(q.limit)) && Number(q.limit) > 0 ? Math.floor(Number(q.limit)) : 0;
+  const off = Number.isFinite(Number(q.offset)) && Number(q.offset) > 0 ? Math.floor(Number(q.offset)) : 0;
+  const pageSql = lim ? ` LIMIT ${lim}${off ? ` OFFSET ${off}` : ''}` : '';
+  const rows = await all<Row>(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order}${pageSql}`, params);
   const items = rows.map(itemFrom);
   if (!useTokenSearch) return items;
   return rankLocalRows(items, needle, (item) => ({
@@ -807,9 +815,56 @@ export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
   }), (a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Bounded item picker search. v1.2.5: the limit is applied IN SQL (LIMIT), so
+ * a picker on a phone with a big inventory no longer loads every matching row
+ * into JS and slices afterwards. The JS slice stays as a belt-and-braces cap.
+ */
 export async function searchItemsSimple(query: string, limit = 30): Promise<Item[]> {
-  const items = await listItems({ query, sort: 'name' });
-  return items.slice(0, limit);
+  const cap = Math.max(1, Math.min(100, Math.floor(Number(limit) || 30)));
+  const items = await listItems({ query, sort: 'name', limit: cap });
+  return items.slice(0, cap);
+}
+
+/**
+ * Page-scoped inventory overlay for the catalogue Search screen (v1.2.5).
+ *
+ * Search used to call listItems({}) + getInventoryPriceMap() at open, i.e. it
+ * materialised EVERY inventory row (twice) just to know which of 106,227
+ * catalogue rows are in stock. This looks up only the codes on the current
+ * page (≤30 parts → ≤90 codes) and returns the same key shape the catalogue
+ * painter expects (`normalizePartCode`).
+ */
+export async function getInventoryMatchesForCodes(
+  codes: string[],
+): Promise<Map<string, { sellingPrice: number; qty: number; itemId: string }>> {
+  const out = new Map<string, { sellingPrice: number; qty: number; itemId: string }>();
+  const wanted = Array.from(new Set((codes || []).map((c) => (c || '').toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean)));
+  if (!wanted.length) return out;
+  // Keep the SQL statement small: 30 codes per chunk, 3 columns each.
+  const chunkSize = 30;
+  for (let i = 0; i < wanted.length; i += chunkSize) {
+    const chunk = wanted.slice(i, i + chunkSize);
+    const marks = chunk.map(() => '?').join(',');
+    const norm = (col: string) => `UPPER(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col},''),' ',''),'-',''),'.',''),'/',''))`;
+    try {
+      const rows = await all<Row>(
+        `SELECT id, sku, oem, barcode, selling_price, qty FROM items WHERE deleted_at=0 AND (`
+        + `${norm('sku')} IN (${marks}) OR ${norm('oem')} IN (${marks}) OR ${norm('barcode')} IN (${marks}))`,
+        [...chunk, ...chunk, ...chunk],
+      );
+      for (const r of rows) {
+        const hit = { sellingPrice: +r.selling_price || 0, qty: +r.qty || 0, itemId: String(r.id || '') };
+        for (const key of [r.sku, r.barcode, r.oem]) {
+          const n = String(key || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (n && !out.has(n)) out.set(n, hit);
+        }
+      }
+    } catch {
+      // Overlay is cosmetic (price/qty badge) — never fail a search over it.
+    }
+  }
+  return out;
 }
 
 // ── Stock adjustments (ledger-only quantity changes) ───────────────────────────
@@ -2168,7 +2223,7 @@ export async function exportAllData(): Promise<Record<string, any>> {
   return {
     app: 'Hashmi',
     format: 'hashmi-backup-v1',
-    version: '1.2.1',
+    version: '1.2.5',
     exportedAt: Date.now(),
     tables,
     settings,

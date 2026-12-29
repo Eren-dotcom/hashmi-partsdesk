@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..');
 const buildDir = path.join(__dirname, '.build-fixtures');
 fs.rmSync(buildDir, { recursive: true, force: true });
 execSync(
-  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts src/photoId.ts src/embeddings.ts src/minilm.ts src/vectorSidecar.ts src/catalogueBrowse.ts src/catalogueTaxonomy.ts src/fitment.ts src/enrichment.ts src/business.ts src/suggest.ts src/conflicts.ts src/audit.ts src/roles.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
+  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts src/photoId.ts src/embeddings.ts src/minilm.ts src/vectorSidecar.ts src/catalogueBrowse.ts src/catalogueTaxonomy.ts src/fitment.ts src/enrichment.ts src/business.ts src/suggest.ts src/conflicts.ts src/audit.ts src/roles.ts src/searchWindow.ts src/supabaseSetup.ts src/errorLog.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
   { cwd: root, stdio: 'pipe' },
 );
 const lp = require(path.join(buildDir, 'linkparse.js'));
@@ -31,6 +31,8 @@ const sug = require(path.join(buildDir, 'suggest.js'));
 const con = require(path.join(buildDir, 'conflicts.js'));
 const aud = require(path.join(buildDir, 'audit.js'));
 const rol = require(path.join(buildDir, 'roles.js'));
+const sw = require(path.join(buildDir, 'searchWindow.js'));
+const su = require(path.join(buildDir, 'supabaseSetup.js'));
 const fixture = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
 let pass = 0, fail = 0;
@@ -1176,11 +1178,14 @@ console.log('== v124: exact-code detection (search box shortcuts) ==');
 console.log('== v124: catalogue browse + pagination maths ==');
 {
   ok(cb.clampPageBounds(0, -5).limit === 1 && cb.clampPageBounds(0, -5).offset === 0, 'page bounds clamp (limit 0 → 1, offset < 0 → 0)');
-  ok(cb.clampPageBounds(5000, 10).limit === cb.PAGE_SIZE_MAX, 'page size is capped at 100 rows');
+  ok(cb.clampPageBounds(5000, 10).limit === 30, 'v1.2.5: page size is capped at 30 rows (was 100)');
+  ok(cb.PAGE_SIZE_MAX === 30 && cb.PAGE_SIZE_DEFAULT === 30, 'v1.2.5: page size contract is 30 everywhere');
   ok(cb.clampPageBounds(40, NaN).offset === 0, 'NaN offset clamped to 0');
   ok(cb.clampPageBounds(NaN, 5).limit === cb.PAGE_SIZE_DEFAULT, 'NaN limit falls back to the default page size');
-  const nav = cb.pageNavState(100, 40);
-  ok(nav.canNext === true && nav.canPrev === false && nav.page === 1, 'first page: next enabled, prev disabled');
+  const nav = cb.pageNavState(100, 30);
+  ok(nav.canNext === true && nav.canPrev === false && nav.page === 1, 'first page (30 shown): next enabled, prev disabled');
+  const nav1b = cb.pageNavState(100, 60);
+  ok(nav1b.page === 2 && nav1b.canPrev === true, 'second page of 30 is page 2 with prev enabled');
   const nav2 = cb.pageNavState(100, 100);
   ok(nav2.canNext === false && nav2.canPrev === true, 'last page: next disabled, prev enabled');
   ok(cb.pageNavState(0, 0).canNext === false && cb.pageNavState(0, 0).pages === 1, 'empty result set has no dead next button');
@@ -1594,6 +1599,271 @@ console.log('== v125g: audit chain + roles ==');
   const allPerms = new Set(Object.values(rol.ROLE_PERMISSIONS).flat());
   ok([...allPerms].every((p) => typeof p === 'string'), 'every permission is a stable string key (mirrored in SQL)');
   ok(rol.ROLE_PERMISSIONS.staff.every((p) => rol.ROLE_PERMISSIONS.owner.includes(p)), 'staff permissions are a subset of owner permissions');
+}
+
+
+console.log('== v125: search window / crash-fix caps (pure) ==');
+{
+  // ── page contract ──────────────────────────────────────────────────────────
+  ok(sw.SEARCH_PAGE_SIZE === 30 && sw.SEARCH_PAGE_MAX === 30, 'page size is 30 (requested cap, was 40/100)');
+  ok(sw.MAX_WINDOW_ROWS === 120, 'rows held in memory are hard-capped at 120');
+  ok(sw.MAX_LIVE_IMAGES === 12, 'at most 12 remote thumbnails may be mounted at once');
+  const b1 = sw.clampSearchPageBounds(5000, 10);
+  ok(b1.limit === 30 && b1.offset === 10, 'absurd limit (5000) is clamped to 30');
+  const b2 = sw.clampSearchPageBounds(0, -5);
+  ok(b2.limit === 1 && b2.offset === 0, 'limit 0 → 1 and negative offset → 0');
+  const b3 = sw.clampSearchPageBounds(NaN, NaN);
+  ok(b3.limit === 30 && b3.offset === 0, 'NaN limit/offset fall back to a safe page');
+  ok(sw.clampSearchPageBounds(Infinity, 1e9).limit === 30 && sw.clampSearchPageBounds(Infinity, 1e9).offset === 1e9, 'Infinity limit is clamped, huge offsets stay honoured');
+
+  // ── load-more planner ─────────────────────────────────────────────────────
+  const p1 = sw.planLoadMore({ shown: 0, total: 106227, windowStart: 0 });
+  ok(p1.action === 'append' && p1.nextOffset === 0, 'first load appends page 1 at offset 0');
+  const p2 = sw.planLoadMore({ shown: 30, total: 106227, windowStart: 0 });
+  ok(p2.action === 'append' && p2.nextOffset === 30, 'second page appends at offset 30');
+  const p3 = sw.planLoadMore({ shown: 120, total: 106227, windowStart: 0 });
+  ok(p3.action === 'replace' && p3.nextOffset === 120, 'window cap reached → REPLACE the window (offset advances, memory flat)');
+  ok(p3.heldAfter === 120, 'held rows after a replace stay at the cap (120)');
+  ok(sw.planLoadMore({ shown: 30, total: 40, windowStart: 0 }).action === 'append', 'append while there are rows left');
+  ok(sw.planLoadMore({ shown: 30, total: 30, windowStart: 0 }).action === 'stop', 'stop exactly at the end of the result set');
+  ok(sw.planLoadMore({ shown: 30, total: 106227, windowStart: 0, loading: true }).action === 'stop', 'no duplicate/concurrent loads while one is in flight');
+  ok(sw.planLoadMore({ shown: 30, total: 106227, windowStart: 0, error: true }).reason.includes('retry'), 'a failed page stops auto-load and asks for an inline retry');
+
+  // ── applyPage cap + dedupe ────────────────────────────────────────────────
+  const mk = (id) => ({ part: { id: String(id) } });
+  let st = { rows: [], windowStart: 0, atEnd: false };
+  st = sw.applyPage(st, [1, 2, 3].map(mk), 'append');
+  ok(st.rows.length === 3 && st.windowStart === 0, 'append merges the first page');
+  st = sw.applyPage(st, [3, 4].map(mk), 'append');
+  ok(st.rows.map((r) => r.part.id).join(',') === '1,2,3,4', 'duplicate ids are dropped when merging (no duplicate rows across pages)');
+  let big = { rows: Array.from({ length: 120 }, (_, i) => mk(i)), windowStart: 0, atEnd: false };
+  const overflow = sw.applyPage(big, [900, 901, 902].map(mk), 'append');
+  ok(overflow.rows.length === 120, 'append can never push the window past the cap (still 120)');
+  const replaced = sw.applyPage(big, [900, 901, 902].map(mk), 'replace');
+  ok(replaced.rows.length === 3 && replaced.windowStart === 120, 'replace starts a new window after the old one (offset 120)');
+  ok(sw.dedupeById([mk(1), mk(1), mk(2)]).length === 2, 'dedupeById keeps the first occurrence only');
+
+  // ── 106,227-row scroll simulation: memory never grows past the cap ────────
+  const TOTAL = 106227;
+  let win = { rows: [], windowStart: 0, atEnd: false };
+  let fetched = 0;
+  let maxHeld = 0;
+  let pages = 0;
+  let duplicateRows = 0;
+  const seenIds = new Set();
+  while (pages < 4000) {
+    const plan = sw.planLoadMore({ shown: win.rows.length, total: TOTAL, windowStart: win.windowStart });
+    if (plan.action === 'stop') break;
+    const page = [];
+    for (let i = 0; i < 30; i++) {
+      const id = plan.nextOffset + i;
+      if (id < TOTAL) page.push(mk(id));
+    }
+    fetched += page.length;
+    pages += 1;
+    // A page must never repeat a row the window already shows.
+    const before = new Set(win.rows.map((r) => r.part.id));
+    duplicateRows += page.filter((r) => before.has(r.part.id)).length;
+    win = sw.applyPage(win, page, plan.action);
+    maxHeld = Math.max(maxHeld, win.rows.length);
+    const ids = win.rows.map((r) => r.part.id);
+    if (new Set(ids).size !== ids.length) duplicateRows += 1;
+    for (const id of ids) seenIds.add(id);
+  }
+  ok(pages === Math.ceil(TOTAL / 30), `simulated scroll: ${pages} pages of ≤30 walked the whole 106,227-row catalogue`);
+  ok(maxHeld <= sw.MAX_WINDOW_ROWS, `simulated scroll: rows held in memory peaked at ${maxHeld} (cap ${sw.MAX_WINDOW_ROWS})`);
+  ok(duplicateRows === 0, 'simulated scroll: no page repeated a row already in the window (no duplicates)');
+  ok(seenIds.size === TOTAL, `simulated scroll: the walk reached all ${TOTAL} rows without ever holding more than the cap`);
+  ok(fetched === TOTAL, `simulated scroll: every page fetched ≤30 rows (${fetched} rows total, never the whole table at once)`);
+
+  // ── image budget ──────────────────────────────────────────────────────────
+  const budget = new sw.ImageBudget(12);
+  let admitted = 0;
+  for (let i = 0; i < 40; i++) if (budget.request('p' + i)) admitted += 1;
+  ok(admitted === 12 && budget.size === 12, 'image budget admits only 12 of 40 rows');
+  ok(budget.request('p0') === true, 'requesting a slot twice is idempotent');
+  budget.release('p0');
+  ok(budget.request('p39') === true && budget.size === 12, 'releasing a slot lets another row load its image');
+  budget.reset();
+  ok(budget.size === 0, 'reset (leaving Search) frees every image slot');
+  ok(new sw.ImageBudget(12).request('') === false, 'an empty id never takes an image slot');
+
+  // ── embeddings opt-in gate ────────────────────────────────────────────────
+  const off = sw.shouldUseEmbeddings({});
+  ok(off.enabled === false && /off \(default\)/.test(off.reason), 'embeddings are OFF by default (opt-in required)');
+  ok(sw.shouldUseEmbeddings({ optIn: true }).enabled === true, 'explicit opt-in enables re-rank');
+  ok(sw.shouldUseEmbeddings({ optIn: true, killSwitch: true }).enabled === false, 'kill switch beats opt-in');
+  ok(sw.shouldUseEmbeddings({ optIn: true, available: false }).enabled === false, 'missing model falls back to plain SQL search');
+
+  // ── stale-query guards ────────────────────────────────────────────────────
+  const g1 = sw.nextGeneration(0);
+  const g2 = sw.nextGeneration(g1);
+  ok(g2 === g1 + 1 && g1 === 1, 'query generations increase monotonically from 1');
+  ok(sw.isStaleResult(g1, g2) === true, 'a response from a superseded query is stale (dropped)');
+  ok(sw.isStaleResult(g2, g2) === false, 'the newest query is never treated as stale');
+  ok(sw.isBrowseQuery('   ') === true && sw.isBrowseQuery('brake') === false, 'empty query = paginated browse mode');
+  ok(sw.windowLabel({ shown: 30, windowStart: 0, total: 106227 }) === '1–30 of 106,227', 'window label is 1-based and honest');
+  ok(sw.windowLabel({ shown: 30, windowStart: 120, total: 106227 }) === '121–150 of 106,227', 'window label follows the window offset');
+  ok(sw.windowLabel({ shown: 0, windowStart: 0, total: 0 }) === 'no rows', 'empty window label');
+
+  // ── streaming catalogue stamp == whole-array stamp ────────────────────────
+  const docs = [
+    { id: '1', name: 'Brake Pad', brand: 'Bosch', category: 'Brakes', type: 'Pads', oem: '55810-63J00', partNumber: 'BP-1001' },
+    { id: '2', name: 'Shock Absorber', brand: 'Gabriel', category: 'Suspension', type: '', oem: '54660-1R000', partNumber: 'SH-3001' },
+    { id: '3', name: 'Clutch Plate', brand: 'Valeo', category: 'Clutch', type: 'Kit', oem: '', partNumber: '' },
+  ];
+  const whole = vs.catalogueStamp(docs);
+  const builder = new vs.CatalogueStampBuilder();
+  builder.add(docs.slice(0, 1));
+  builder.add(docs.slice(1, 2));
+  builder.add(docs.slice(2));
+  ok(builder.hex() === whole, `chunked stamp builder == whole-array stamp (${whole})`);
+  ok(builder.rows === 3, 'stamp builder counts the rows it consumed');
+  const emptyBuilder = new vs.CatalogueStampBuilder();
+  ok(emptyBuilder.hex() === vs.fnv1aHex(vs.utf8Bytes('')), 'an empty catalogue hashes to the FNV offset basis');
+}
+
+
+console.log('== v125b: easy Supabase setup — validation, wizard, status, invites ==');
+{
+  // ── URL / key validation ──────────────────────────────────────────────────
+  const goodUrl = su.validateProjectUrl('https://abcdefghijklmno.supabase.co/');
+  ok(goodUrl.ok && goodUrl.value === 'https://abcdefghijklmno.supabase.co', 'a real project URL passes and its trailing slash is trimmed');
+  ok(!su.validateProjectUrl('').ok, 'an empty URL is rejected with a plain message');
+  ok(!su.validateProjectUrl('https://YOUR-PROJECT.supabase.co').ok, 'the shipped placeholder URL is rejected (never pre-filled as real)');
+  ok(!su.validateProjectUrl('https://supabase.com/dashboard/project/abc').ok, 'the dashboard link is rejected with the “copy the Project URL” hint');
+  ok(!su.validateProjectUrl('abc def').ok, 'junk input is rejected');
+  ok(su.validateProjectUrl('http://localhost:54321').ok, 'local Supabase (http://localhost) is accepted for developers');
+  ok(su.validateProjectUrl('https://erp.myshop.in').ok, 'a custom domain still passes');
+
+  const jwt = (payload) => {
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+    return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}.sig`;
+  };
+  const anonJwt = jwt({ iss: 'supabase', ref: 'abcdefghijklmno', role: 'anon', exp: 9999999999 });
+  const serviceJwt = jwt({ iss: 'supabase', ref: 'abcdefghijklmno', role: 'service_role', exp: 9999999999 });
+  ok(su.validateAnonKey(anonJwt).ok, 'a legacy anon JWT is accepted');
+  ok(su.validateAnonKey('sb_publishable_abcdefgh12345678').ok, 'a publishable key is accepted');
+  const secret = su.validateAnonKey(serviceJwt);
+  ok(!secret.ok && secret.secret === true && /secret|service/i.test(secret.error), 'a service_role JWT is REJECTED and flagged as a secret');
+  const secret2 = su.validateAnonKey('sb_secret_abcdefgh12345678');
+  ok(!secret2.ok && secret2.secret === true, 'an sb_secret_ key is rejected — the app only ever stores the public key');
+  ok(!su.validateAnonKey('').ok && !su.validateAnonKey('TODO-FILL-SUPABASE-ANON-KEY').ok, 'empty and placeholder keys are rejected');
+  ok(!su.validateAnonKey('short').ok, 'an obviously short key is rejected');
+  ok(su.isPlaceholderValue('TODO-FILL-SUPABASE-URL') && !su.isPlaceholderValue(anonJwt), 'placeholder detection is exact enough to be useful');
+
+  // ── Prefill ───────────────────────────────────────────────────────────────
+  const pf1 = su.resolveSupabasePrefill({ saved: { url: goodUrl.value, key: anonJwt }, env: { url: 'https://env.supabase.co', key: anonJwt } });
+  ok(pf1.usable && pf1.source === 'saved' && pf1.url === goodUrl.value, 'prefill prefers what the user already saved');
+  const pf2 = su.resolveSupabasePrefill({ saved: { url: 'https://TODO-FILL-SUPABASE-URL', key: 'TODO-FILL-SUPABASE-ANON-KEY' }, env: { url: 'https://env.supabase.co', key: anonJwt } });
+  ok(pf2.usable && pf2.source === 'env' && pf2.url === 'https://env.supabase.co', 'placeholders are skipped in favour of real build values');
+  const pf3 = su.resolveSupabasePrefill({ saved: null, env: { url: 'TODO-FILL', key: 'TODO-FILL' }, appExtra: { url: 'TODO-FILL', key: 'TODO-FILL' } });
+  ok(!pf3.usable && pf3.source === 'none' && pf3.url === '', 'with no real project anywhere, nothing is prefilled (fields stay empty)');
+  ok(/paste|2 minutes/i.test(pf3.note), 'the empty state explains what to do next');
+
+  // ── Wizard step machine ───────────────────────────────────────────────────
+  const s0 = { connected: false, signedIn: false, profileReady: false };
+  ok(su.currentStep(s0) === 'connect' && su.stepStatus(s0).connect === 'current', 'step 1 is current before anything is connected');
+  const s1 = { connected: true, signedIn: false, profileReady: false };
+  ok(su.currentStep(s1) === 'account' && su.stepStatus(s1).connect === 'done', 'after connecting, step 2 is current');
+  const s2 = { connected: true, signedIn: true, profileReady: false };
+  ok(su.currentStep(s2) === 'profile', 'after sign-in, step 3 is current');
+  const s3 = { connected: true, signedIn: true, profileReady: true, lastSyncAt: 0 };
+  ok(su.currentStep(s3) === 'sync', 'after the shop profile, step 4 is current');
+  const s4 = { connected: true, signedIn: true, profileReady: true, lastSyncAt: 12345 };
+  ok(su.currentStep(s4) === 'done' && Object.values(su.stepStatus(s4)).every((v) => v === 'done'), 'everything done → no dead end');
+  ok(su.SETUP_STEPS.length === 4 && su.SETUP_STEPS.map((x) => x.title).join('|') === 'Connect|Sign in|Shop profile|Sync', 'the wizard is exactly 4 named steps');
+
+  // ── Test-connection reporting ─────────────────────────────────────────────
+  const allOk = [
+    { id: 'address', label: 'Address looks right', ok: true, ms: 3, plain: 'ok' },
+    { id: 'reach', label: 'Project answers', ok: true, ms: 210, plain: 'ok' },
+    { id: 'tables', label: 'Shop tables exist', ok: true, ms: 140, plain: 'ok' },
+    { id: 'login', label: 'Your account is signed in', ok: false, ms: 2, plain: 'not signed in' },
+  ];
+  const sum1 = su.testSummary(allOk);
+  ok(sum1.ok === true && sum1.headline === 'Connected' && sum1.nextAction === 'sign-in' && sum1.totalMs === 355, 'a passing test reports Connected + total timing + the next action');
+  const sum2 = su.testSummary([...allOk.slice(0, 2), { id: 'tables', label: 'Shop tables exist', ok: false, ms: 120, plain: 'missing' }]);
+  ok(sum2.ok === false && sum2.nextAction === 'run-sql' && /setup|table/i.test(sum2.plain), 'missing tables map to the “run the setup steps” action');
+  ok(su.testSummary([{ id: 'reach', label: 'Project answers', ok: false, ms: 5, plain: 'no answer' }]).nextAction === 'check-internet', 'an unreachable project maps to “check internet”');
+  ok(su.testSummary([]).ok === false, 'an empty report is honest (nothing tested yet)');
+  ok(Object.keys(su.PROBE_LABELS).length === 5, 'the probe covers 5 checks');
+
+  // ── Plain-English status ──────────────────────────────────────────────────
+  const base = { configured: true, signedIn: true, online: true, pending: 0, lastSyncAt: 0, now: 1_000_000 };
+  ok(/not connected/i.test(su.describeStatus({ ...base, configured: false }).text), 'not-configured reads “Not connected”');
+  ok(/not signed in/i.test(su.describeStatus({ ...base, signedIn: false }).text), 'connected but signed out says so');
+  ok(/offline — 5 changes waiting/i.test(su.describeStatus({ ...base, online: false, pending: 5 }).text), 'offline with a queue counts the waiting changes');
+  const synced = su.describeStatus({ ...base, lastSyncAt: 1_000_000 - 120_000 }, 'owner@shop.in');
+  ok(/signed in as owner@shop\.in/i.test(synced.text) && /2 min ago/.test(synced.text) && synced.tone === 'ok', 'synced status names the account and how long ago');
+  ok(/syncing/i.test(su.describeStatus({ ...base, syncing: true }).text), 'a running sync says so');
+  const errStat = su.describeStatus({ ...base, pending: 2, lastError: 'boom' });
+  ok(errStat.tone === 'error' && /sync problem/i.test(errStat.text) && errStat.fix === 'retry-test', 'an error status is plain and carries a Fix action');
+  ok(!/rls|jwt|postgrest|token/i.test([synced.text, errStat.text, su.describeStatus(base).text].join(' ')), 'no jargon in any status sentence');
+  ok(su.agoText(0) === 'just now' && su.agoText(90_000) === '2 min ago' && su.agoText(3 * 3600_000) === '3 hours ago' && su.agoText(2 * 86400_000) === '2 days ago', 'relative time reads naturally');
+
+  // ── Error → ONE fix ───────────────────────────────────────────────────────
+  const cases = [
+    ['Network request failed', 'check-internet'],
+    ['Invalid API key', 're-enter-key'],
+    ['relation "items" does not exist', 'run-sql'],
+    ['permission denied for table items', 'sign-in'],
+    ['Email not confirmed', 'resend-confirmation'],
+    ['Invalid login credentials', 'sign-in'],
+    ['User already registered', 'sign-in'],
+    ['Password should be at least 6 characters', 'sign-in'],
+    ['something totally unexpected', 'retry-test'],
+  ];
+  let mapped = 0;
+  for (const [raw, expected] of cases) {
+    const fx = su.explainErrorForOwner(raw);
+    if (fx.fix === expected && fx.plain.length > 10 && fx.fixLabel.length > 3) mapped += 1;
+  }
+  ok(mapped === cases.length, `every failure maps to exactly one Fix action with plain words (${mapped}/${cases.length})`);
+  ok(!/42P01|PGRST20|42501/.test(su.explainErrorForOwner('relation "items" does not exist 42P01').plain), 'the plain sentence hides the raw code (details kept separately)');
+  ok(su.fixLabel('run-sql').length > 4 && su.explainErrorForOwner('').fix === 'retry-test', 'fix buttons have labels and empty errors still offer a retry');
+
+  // ── Staff invite codes ────────────────────────────────────────────────────
+  const inv = su.makeInviteCode('Sharma Auto Parts', 'seed-1', 'staff');
+  ok(/^HSHMI-[A-Z0-9]{4}-[A-Z0-9]{5}$/.test(inv.code), `invite code is readable and formatted (${inv.code})`);
+  ok(su.parseInviteCode(inv.code).ok, 'a generated code parses');
+  ok(su.parseInviteCode(inv.code.toLowerCase()).ok, 'lower-case paste still works');
+  ok(su.parseInviteCode(` ${inv.code.slice(0, 5)} ${inv.code.slice(5)} `).ok, 'spaces pasted around the code still work');
+  const typo = inv.code.slice(0, -1) + (inv.code.slice(-1) === 'A' ? 'B' : 'A');
+  ok(!su.parseInviteCode(typo).ok && /typo/i.test(su.parseInviteCode(typo).error), 'a single mistyped character is caught before joining');
+  ok(!su.parseInviteCode('HSHMI-').ok && !su.parseInviteCode('').ok, 'empty / partial codes are rejected with guidance');
+  ok(/Sharma Auto Parts/.test(inv.shareText) && /HSHMI-/.test(inv.shareText), 'the share message contains the shop name and code');
+  ok(/Sharma Auto Parts/.test(su.confirmJoinText('Sharma Auto Parts')), 'joining asks the user to confirm the shop name (wrong-shop guard)');
+  ok(su.roleLabel('owner') === 'Owner' && su.roleLabel('manager') === 'Manager' && su.roleLabel('staff') === 'Staff' && su.roleLabel('') === 'Staff', 'roles read in plain English');
+  ok(!/shop_id|[0-9a-f]{8}-[0-9a-f]{4}/i.test(inv.code), 'the code never contains a shop id');
+
+  // ── Shop profile planning is idempotent ───────────────────────────────────
+  const p1 = su.profilePlan({ userId: 'u1', localShopName: 'Sharma Auto' });
+  ok(p1.action === 'create' && p1.shopId === 'u1' && p1.role === 'owner' && p1.displayName === 'Sharma Auto', 'first sign-in creates the owner profile from local shop settings');
+  const p2 = su.profilePlan({ userId: 'u1', localShopName: 'Renamed', existing: { id: 'u1', shop_id: 'u1', role: 'owner', display_name: 'Sharma Auto' } });
+  ok(p2.action === 'reuse' && p2.displayName === 'Sharma Auto', 'signing in again REUSES the profile (no duplicate, no rename)');
+  const p3 = su.profilePlan({ userId: 'staff1', localShopName: 'Whatever', existing: { id: 'staff1', shop_id: 'owner1', role: 'staff', display_name: 'Ravi' } });
+  ok(p3.action === 'link' && p3.shopId === 'owner1' && p3.role === 'staff', 'a linked staff account keeps pointing at the owner shop');
+  const p4 = su.profilePlan({ userId: 'u2', localShopName: '' });
+  ok(p4.action === 'create' && p4.displayName === 'My shop', 'a shop with no name still gets a sensible profile');
+
+  // ── Auto-sync decisions ───────────────────────────────────────────────────
+  const at = { configured: true, signedIn: true, online: true, pending: 0, now: 100_000, lastAttemptAt: 0 };
+  ok(su.shouldAutoSync(at).run === true, 'online + configured + signed in → sync runs');
+  ok(su.shouldAutoSync({ ...at, configured: false }).run === false, 'nothing configured → no sync attempt');
+  ok(su.shouldAutoSync({ ...at, signedIn: false }).run === false, 'signed out → no sync attempt');
+  ok(su.shouldAutoSync({ ...at, online: false }).run === false, 'offline → no sync attempt (the queue waits)');
+  ok(su.shouldAutoSync({ ...at, lastAttemptAt: 98_000 }).run === false, 'a second trigger 2 s later is debounced');
+  ok(su.shouldAutoSync({ ...at, lastAttemptAt: 100_000 - su.AUTO_SYNC_MIN_INTERVAL_MS - 1 }).run === true, 'after the debounce window a new trigger runs');
+  ok(su.shouldAutoSync({ ...at, lastAttemptAt: 99_999, force: true }).run === true, 'a manual “Sync now” is never debounced');
+
+  // ── Owner-facing copy ─────────────────────────────────────────────────────
+  const steps = su.setupStepsText();
+  ok(/supabase\.com/.test(steps) && /schema\.sql/.test(steps) && /staff-invite-migration\.sql/.test(steps), 'the copyable setup steps name both SQL files');
+  ok(/never share the secret/i.test(steps), 'the setup steps warn against sharing the secret key');
+  const details = su.copyDetails({ url: 'https://x.supabase.co', keyOk: true, signedInAs: 'a@b.in', shopName: 'Sharma', status: 'Signed in', lastError: '', appVersion: '1.2.5' });
+  ok(/present \(not shown\)/.test(details) && !/eyJ/.test(details), 'support details never include the actual key');
+  ok(/1\.2\.5/.test(details) && /a@b\.in/.test(details), 'support details carry the version and account for support');
 }
 
 (async () => { if (global.__f6pending) await global.__f6pending; if (global.__v124pending) await global.__v124pending; console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0); })();

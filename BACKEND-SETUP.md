@@ -13,6 +13,45 @@ Level Security (RLS) in the SQL below is what actually protects your data.
 
 ---
 
+## 0. The easy way — the in-app 4-step wizard (added in v1.2.5)
+
+You do **not** have to use the SQL snippets in this document to get connected.
+The app now carries the whole setup:
+
+**Settings → Backend · Supabase → “⚙ Set up cloud backup (4 easy steps)”**
+(or tap the badge on the Dashboard).
+
+| Step | What the app asks | What you do |
+|---|---|---|
+| **1 Connect** | Project URL + publishable (anon) key | Copy both from Supabase → **Project Settings → API**, paste, tap **Test connection** |
+| **2 Sign in** | Email + password | **Create shop account** (first phone) or **Sign in** (second phone). “Forgot password” sends a reset mail |
+| **3 Shop profile** | Shop name / phone / address | Confirm — the app creates your shop record automatically, and on a staff phone it asks **“Join <shop name>?”** before linking |
+| **4 Sync** | nothing | It syncs by itself now: on connect, on sign-in, on app open, on reconnect, and after a key change. **Sync now** is there if you are impatient |
+
+Things worth knowing:
+
+- **Paste fields are validated before anything is sent.** The key is shown
+  hidden with a 👁 show/hide toggle, and a `service_role` / `sb_secret_…`
+  key is refused outright with a plain-English explanation — the app only ever
+  stores the publishable key.
+- **Test connection explains itself, step by step** — check the address,
+  reach the project, find the tables, then (optional) your login and shop.
+  Each line turns green with how long it took, so “wrong key” and “tables not
+  created yet” are obviously different problems.
+- **Every problem gets one clear Fix button** plus **Copy details** for your
+  helper: “Not connected”, “Connected — not signed in”, “Signed in as
+  me@shop.in — all data synced 2 min ago”, “Offline — 5 changes waiting”,
+  “Sync problem — tap Fix”.
+- **Linking a second phone needs no SQL at all any more:** the owner opens
+  **Step 3 → Invite staff**, shares the code/link (**“HSHMI-…-…”**) with the
+  staff phone over WhatsApp, and the staff phone taps **Join with a code**,
+  sees the shop name it is about to join, and confirms. The owner can see and
+  remove linked staff in the same screen.
+- If you prefer the manual route (or you set the backend up before v1.2.5),
+  everything below still works exactly as documented.
+
+---
+
 ## 1. Create the free Supabase account + project
 
 1. Sign up at <https://supabase.com> (email + password).
@@ -67,6 +106,13 @@ Run. Safe to re-run. It adds:
 - `audit_log` is append-only in **both** layers: `authenticated` gets only
   SELECT + INSERT, and there is no UPDATE/DELETE policy. Inserts additionally
   require the `audit.view` capability (owner/manager).
+- `supabase/staff-invite-migration.sql` — **optional but recommended**: adds
+  the `shop_invites` table plus four `SECURITY DEFINER` functions
+  (`lookup_shop_invite`, `redeem_shop_invite`, `list_shop_staff`,
+  `remove_shop_staff`) that make “Invite staff” work from inside the app with
+  **no SQL for the shop owner**. Safe to run twice; without it the invite
+  buttons still work for owners, but staff can only join with the manual
+  `profiles` row below.
 - `profiles_role_guard` trigger (defence in depth under the existing
   owner-only profile policy) and the `uq_closing_day` unique index
   (one closing per shop per day). If duplicates already exist the migration
@@ -165,6 +211,37 @@ syncs to that `shop_id` (falling back to your own user id when no row
 exists — single-phone shops work without this step). RLS lets any member of
 the shop (owner + linked staff) read/write the shop's rows; everyone else
 gets nothing.
+
+## 6b. Staff invites (no SQL — v1.2.5)
+
+The owner (phone 1) opens **Settings → Backend → Set up cloud backup → Step 3
+(Shop profile) → Invite staff**, picks **Manager** or **Staff**, and taps
+**Share code**. The code looks like `HSHMI-4K7Q-2M9XA` (tolerates lower case
+and spaces; a typo is caught by the built-in check character).
+
+On phone 2: **Step 3 → Join with a code**, paste the code, and the app shows
+**“Join <shop name> as Manager?”** before anything is written — the shop name
+comes from the server, so the staff member can confirm it is the right shop.
+Confirm → one `profiles` row links phone 2 to the owner's shop, and the app
+starts syncing that shop's data.
+
+Notes:
+
+- Joining is **idempotent**: entering the same code again never creates a
+  second profile and never duplicates data.
+- A phone that is already an **owner of its own shop is refused** (`already_an
+  _owner`) — it will not be silently demoted into someone else's shop.
+- The owner sees everyone linked to the shop, with role labels
+  **Owner / Manager / Staff**, and can remove a person. Staff cannot remove
+  anyone, cannot list the team, and cannot change roles — enforced in the SQL,
+  not just in the UI.
+- Revoking a code stops it working immediately (already-joined people stay
+  joined until removed).
+- Everything is still protected by the same RLS: a staff phone reads and writes
+  only its own shop's rows.
+
+If you set the backend up before v1.2.5 and prefer the manual way, the
+`profiles` snippets in §6 above do exactly the same thing.
 
 ## 7. Connect the app and verify
 

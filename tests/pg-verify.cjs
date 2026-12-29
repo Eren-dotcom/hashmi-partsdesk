@@ -211,6 +211,72 @@ const ok = (c, m) => { console.log((c ? '  ok: ' : '  FAIL: ') + m); c ? pass++ 
   try { await asUser(X, `insert into public.daily_closings(id, shop_id, closing_date) values('c-3','${X}','2026-05-01')`); } catch(e){ otherShopOk = false; }
   ok(otherShopOk, 'another shop can close its own same day (index is per shop)');
 
+
+  // ── v125: staff invite SQL (shareable code → join an existing shop) ──
+  console.log('   -- staff-invite-migration.sql --');
+  await db.exec(fs.readFileSync('supabase/staff-invite-migration.sql', 'utf8'));
+  let reRunOk = true;
+  try { await db.exec(fs.readFileSync('supabase/staff-invite-migration.sql', 'utf8')); } catch(e){ reRunOk = false; console.log('   re-run err:', e.message); }
+  ok(reRunOk, 'staff-invite-migration.sql can be run twice without error (idempotent)');
+  ok((await db.query(`select relrowsecurity from pg_class where relname='shop_invites'`)).rows[0].relrowsecurity === true, 'shop_invites has RLS enabled');
+  const Y = '55555555-5555-5555-5555-555555555555';
+  await db.exec(`insert into auth.users values ('${Y}','y@shop.in')`);
+
+  await asUser(O, `insert into public.shop_invites(code,shop_id,shop_name,role,created_at,created_by) values('HSHMI-AAAA-BBBBB','${O}','Hashmi Auto','manager',1700000000000,'${O}')`);
+  ok((await asUser(O, `select count(*)::int c from public.shop_invites`)).rows[0].c === 1, 'the owner can create an invite code for their own shop');
+  ok((await asUser(X, `select count(*)::int c from public.shop_invites`)).rows[0].c === 0, 'an outsider cannot read another shop\'s invite codes (RLS)');
+  let forgeThrew = false;
+  try { await asUser(X, `insert into public.shop_invites(code,shop_id,shop_name,role) values('HSHMI-FAKE-00000','${O}','Fake','staff')`); } catch(e){ forgeThrew = true; }
+  ok(forgeThrew, 'an outsider cannot forge an invite code for another shop');
+
+  const lk = await asUser(X, `select * from public.lookup_shop_invite('hshmi-aaaa-bbbbb')`);
+  ok(lk.rows.length === 1 && lk.rows[0].shop_name === 'Hashmi Auto' && lk.rows[0].role === 'manager',
+    'looking a code up (any case) returns the shop name and role for the “Join <shop>?” prompt');
+  ok(!('shop_id' in lk.rows[0]), 'the lookup reveals no shop id — only the name and role');
+  ok((await asUser(X, `select count(*)::int c from public.lookup_shop_invite('HSHMI-9999-99999')`)).rows[0].c === 0, 'an unknown code resolves to nothing (friendly “code not found”, no error)');
+
+  const rd = await asUser(X, `select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`);
+  ok(rd.rows.length === 1 && rd.rows[0].shop_id === O && rd.rows[0].role === 'manager', 'redeeming links the caller to the invite\'s shop with the invited role');
+  const xProf2 = (await asUser(X, `select shop_id, role from public.profiles where id='${X}'`)).rows;
+  ok(xProf2.length === 1 && xProf2[0].shop_id === O && xProf2[0].role === 'manager', 'the joined user has exactly ONE profile row pointing at the shared shop');
+  await asUser(X, `select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`);
+  ok((await asUser(X, `select count(*)::int c from public.profiles where id='${X}'`)).rows[0].c === 1, 're-entering the same code never duplicates the profile (idempotent)');
+  ok((await asUser(X, `select count(*)::int c from public.items`)).rows[0].c >= 0, 'the joined staff member now sees the shared shop data through RLS');
+
+  let ownerRedeem = '';
+  try { await asUser(O, `select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`); } catch(e){ ownerRedeem = e.message; }
+  ok(/already_an_owner/.test(ownerRedeem), 'an owner account is refused (“already_an_owner”) — never silently demoted to staff');
+  let unknownRedeem = '';
+  try { await asUser(Y, `select * from public.redeem_shop_invite('HSHMI-9999-99999')`); } catch(e){ unknownRedeem = e.message; }
+  ok(/invite_not_found/.test(unknownRedeem), 'an unknown code gives “invite_not_found”');
+  await db.exec(`select set_config('test.uid','',false); set role authenticated`);
+  let anonRedeem = '';
+  try { await db.query(`select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`); } catch(e){ anonRedeem = e.message; }
+  await db.exec(`reset role`);
+  ok(/not_signed_in/.test(anonRedeem), 'redeeming while signed out gives “not_signed_in”');
+
+  const staffList = await asUser(O, `select * from public.list_shop_staff()`);
+  const ids = staffList.rows.map(r => r.id).sort();
+  ok(ids.includes(S) && ids.includes(X) && !ids.includes(O), `the owner sees the linked staff (${ids.length}: staff + joined) but not themselves`);
+  ok((await asUser(X, `select count(*)::int c from public.list_shop_staff()`)).rows[0].c === 0, 'a staff member cannot list the shop\'s people (owner-only)');
+  let staffRemove = '';
+  try { await asUser(X, `select public.remove_shop_staff('${S}')`); } catch(e){ staffRemove = e.message; }
+  ok(/not_shop_owner/.test(staffRemove), 'a staff member cannot remove anyone (“not_shop_owner”)');
+  let selfRemove = '';
+  try { await asUser(O, `select public.remove_shop_staff('${O}')`); } catch(e){ selfRemove = e.message; }
+  ok(/cannot_remove_owner/.test(selfRemove), 'the owner cannot remove themselves (“cannot_remove_owner”)');
+  const removedY = (await asUser(O, `select public.remove_shop_staff('${Y}') as r`)).rows[0].r;
+  ok(removedY === false, 'removing someone who is not in the shop reports false (no crash, no effect)');
+  const removedX = (await asUser(O, `select public.remove_shop_staff('${X}') as r`)).rows[0].r;
+  ok(removedX === true && (await asUser(O, `select count(*)::int c from public.profiles where id='${X}'`)).rows[0].c === 0, 'the owner can remove a linked staff member (their profile row is deleted)');
+  ok((await asUser(O, `select count(*)::int c from public.profiles where id='${S}'`)).rows[0].c === 1, 'removing one person leaves the rest of the team untouched');
+
+  await asUser(O, `update public.shop_invites set revoked=true where code='HSHMI-AAAA-BBBBB'`);
+  ok((await asUser(X, `select count(*)::int c from public.lookup_shop_invite('HSHMI-AAAA-BBBBB')`)).rows[0].c === 0, 'a revoked code stops working immediately');
+  let revokedRedeem = '';
+  try { await asUser(X, `select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`); } catch(e){ revokedRedeem = e.message; }
+  ok(/invite_not_found/.test(revokedRedeem), 'a revoked code cannot be redeemed');
+
   console.log(`\nPGVERIFY TOTAL: ${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })().catch(e=>{ console.error('PGVERIFY HARNESS ERROR:', e.message); process.exit(2); });

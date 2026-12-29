@@ -443,7 +443,12 @@ function freshModules() {
     ok(s5.items.length === 2, 'category-only browse returns the 2 brake rows');
     const detail = await cat.getCataloguePartDetail('1');
     ok(!!detail && detail.part.compat.length === 1 && detail.part.compat[0].model === 'Swift', 'detail compat list via vehicles join');
-    ok(!!detail && detail.similar.some((s) => s.part.id === '2'), 'similar parts include alternate-brand brake pad');
+    // v1.2.5: similar/alternate parts are a separate, deferred, bounded call.
+    ok(!!detail && Array.isArray(detail.similar) && detail.similar.length === 0,
+      'v1.2.5: detail open no longer computes similar parts inline (deferred to getCataloguePartRelated)');
+    const related1 = await cat.getCataloguePartRelated('1');
+    ok(related1.some((s) => s.part.id === '2'), 'deferred related parts still include the alternate-brand brake pad');
+    ok(related1.every((s) => !!s.why), 'every related part explains why it is shown');
     const draft = semi.cataloguePartToDraft(detail.part);
     ok(draft.sku === 'BP-1001' && draft.oem === '55810-63J00' && draft.price === 850 && draft.mrp === 1100, 'Add-to-Inventory prefill mapping (sku/oem/price/mrp)');
     ok(draft.fitment.includes('Swift'), 'prefill fitment carries compat summary');
@@ -853,7 +858,7 @@ function freshModules() {
     ok(new Set(seen).size === totalAll, 'pagination: union of pages = the full filtered set');
     const clamped = cb.clampPageBounds(9999, -20);
     const clampPage = await cat.searchCatalogueSemantic('', { limit: clamped.limit, offset: clamped.offset, browseAll: true });
-    ok(clamped.limit === 100 && clamped.offset === 0 && clampPage.items.length === 14, 'pagination: out-of-range bounds are clamped, not honoured');
+    ok(clamped.limit === 30 && clamped.offset === 0 && clampPage.items.length === 14, 'pagination: out-of-range bounds are clamped to 30, not honoured');
     const beyond = await cat.searchCatalogueSemantic('', { limit: 5, offset: 999, browseAll: true });
     ok(beyond.items.length === 0 && beyond.total === 14, 'pagination: offset past the end returns an empty page with the true total');
 
@@ -894,7 +899,12 @@ function freshModules() {
     const stamp2 = await cat.getCatalogueStamp();
     ok(/^[0-9a-f]{8}$/.test(stamp1.stamp), `catalogue stamp is 8 hex chars (${stamp1.stamp})`);
     ok(stamp1.stamp === stamp2.stamp, 'catalogue stamp is stable across calls (deterministic sidecar key)');
-    ok(stamp1.ids.length === totalAll && stamp1.ids.join(',') === stamp2.ids.join(','), 'catalogue stamp covers every row in id order');
+    ok(stamp1.ids.length === 0, 'v1.2.5: the stamp does NOT collect 106k ids unless embeddings ask for them');
+    const stampIds = await cat.getCatalogueStamp({ includeIds: true });
+    const stampNums = stampIds.ids.map((x) => Number(x));
+    ok(stampIds.ids.length === totalAll && stampNums.every((n, i) => i === 0 || n > stampNums[i - 1]),
+      'v1.2.5: includeIds returns every row id in ascending id order (chunked scan)');
+    ok(stampIds.stamp === stamp1.stamp, 'v1.2.5: chunked stamp equals the default stamp (same hash contract)');
 
     // Already-present sidecar for THIS stamp validates; a stale one does not.
     const manifest = {
@@ -924,8 +934,22 @@ function freshModules() {
     ok(es.planEmbeddingLoad({ ...basePlan, sidecarManifest: null }).action === 'fallback', 'planner: missing manifest → fallback');
     ok(/Search v2|not bundled|kill-switch|budget|stale|cap|checksum|runtime|ONNX/i.test(es.planEmbeddingLoad({ ...basePlan, killSwitch: true }).reason),
       'planner: fallback reason is a specific, honest sentence for the UI');
-    ok(es.embeddingsActive() === false && /Search v2|not bundled|ONNX|runtime/i.test(es.embeddingStatusLabel()),
+    ok(es.embeddingsActive() === false && /AI re-rank: off|Search v2|not bundled|ONNX|runtime/i.test(es.embeddingStatusLabel()),
       'runtime: nothing is loaded before the first semantic query (status is honest fallback)');
+    ok(es.embeddingsOptInEnabled() === false && /AI re-rank: off/i.test(es.embeddingStatusLabel()),
+      'v1.2.5: embeddings are OFF by default (opt-in), and the label says so');
+    const noRerank = await es.semanticRerankerFor('brake pad');
+    ok(noRerank === undefined && es.embeddingsActive() === false,
+      'v1.2.5: a search query never loads the model while AI re-rank is off');
+    es.setEmbeddingsOptIn(true);
+    ok(es.embeddingsOptInEnabled() === true, 'v1.2.5: explicit opt-in flips the gate');
+    const stillNull = await es.semanticRerankerFor('brake pad');
+    ok(stillNull === undefined && es.embeddingsActive() === false,
+      'v1.2.5: even opted-in, a missing runtime falls back to plain SQL search (no throw)');
+    ok(/AI re-rank: off|Search v2|not bundled|ONNX|runtime/i.test(es.embeddingStatusLabel()),
+      'v1.2.5: the opted-in-but-unavailable status stays honest');
+    es.setEmbeddingsOptIn(false);
+    ok(es.embeddingsOptInEnabled() === false, 'v1.2.5: turning AI re-rank off is honoured');
 
     // Favourites + recently viewed persistence (settings KV) round-trip.
     ok(local.toggleInList([], { id: 'p1', name: 'Brake Pad' }, 1000, 5).length === 1, 'favourites: adding a part persists one entry');
@@ -1055,6 +1079,176 @@ function freshModules() {
   }
 
 
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // v125: SEARCH CRASH FIX against a SIMULATED 106,227-row catalogue.
+  // The user's phone reported "106,227 results" and force-closed while
+  // scrolling. There is no real catalogue DB in this workspace, so the size is
+  // simulated here 1:1 (same row count) and every page path is measured: how
+  // many rows a single call materialises, whether LIMIT is in the SQL, and
+  // whether a scroll loop can ever hold more than the window cap.
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log('== v125: 106,227-row catalogue — pagination, caps, lazy embeddings ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const shimPath = path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js');
+    const shim = require(shimPath);
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const sw = require(path.join(buildDir, 'searchWindow.js'));
+    const BIG_ROWS = 106227;
+    const bigPath = path.join(buildDir, 'catalogue-big.db');
+    try { fs.unlinkSync(bigPath); } catch { /* fresh */ }
+    {
+      const bdb = new Database(bigPath);
+      bdb.exec(`
+        CREATE TABLE parts (id INTEGER PRIMARY KEY, title TEXT, manufacturer TEXT, category TEXT, oem_number TEXT, part_no TEXT, ean TEXT, price REAL, mrp REAL, image_url TEXT, source TEXT, fitment TEXT, description TEXT, year_from INTEGER, year_to INTEGER, fuel TEXT, hindi_alias TEXT, verified_rank INTEGER, hsn TEXT, unit TEXT);
+        CREATE TABLE vehicles (id INTEGER PRIMARY KEY, manufacturer TEXT, model_name TEXT, year TEXT, engine TEXT, fuel TEXT, year_from INTEGER, year_to INTEGER);
+        CREATE TABLE compat (parts_id INTEGER, vehicle_id INTEGER, year_from INTEGER, year_to INTEGER);
+      `);
+      const cats = ['Brakes', 'Suspension', 'Clutch', 'Filters', 'Lighting', 'Electrical', 'Cooling', 'Wipers'];
+      const brands = ['Bosch', 'TVS', 'Gabriel', 'Valeo', 'Lumax', 'Exide', 'NGK', 'Denso'];
+      const ins = bdb.prepare('INSERT INTO parts (id,title,manufacturer,category,oem_number,part_no,ean,price,mrp,image_url,source,fitment,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      const tx = bdb.transaction((n) => {
+        for (let i = 1; i <= n; i++) {
+          const cat0 = cats[i % cats.length];
+          const brand0 = brands[i % brands.length];
+          const title = i % 3 === 0 ? `Brake Pad Set ${i}` : i % 3 === 1 ? `Oil Filter ${i}` : `Shock Absorber ${i}`;
+          ins.run(i, title, brand0, cat0, `OEM-${100000 + i}`, `PN-${200000 + i}`, `89012${String(i).padStart(7, '0')}`, 100 + (i % 500), 150 + (i % 500), i % 7 === 0 ? `https://img.test/p${i}.jpg` : '', 'sim', `Swift ${2011 + (i % 12)}`, 'simulated row');
+        }
+      });
+      tx(BIG_ROWS);
+      bdb.close();
+    }
+
+    // Instrumented handle: records every SQL string + the rows each call
+    // returned, so "did it load the whole table?" is MEASURED, not claimed.
+    const rawDb = new Database(bigPath, { readonly: true });
+    const base = shim.__wrap(rawDb);
+    const stats = { maxRows: 0, calls: 0, sql: [], partSql: [] };
+    const handle = {
+      execAsync: base.execAsync,
+      runAsync: base.runAsync,
+      getFirstAsync: async (sql, params) => { stats.calls++; stats.sql.push(sql); return base.getFirstAsync(sql, params); },
+      getAllAsync: async (sql, params) => {
+        const rows = await base.getAllAsync(sql, params);
+        stats.calls++; stats.sql.push(sql);
+        stats.maxRows = Math.max(stats.maxRows, rows.length);
+        if (/FROM\s+parts/i.test(sql) || /FROM\s+compat/i.test(sql)) stats.partSql.push({ sql, rows: rows.length });
+        return rows;
+      },
+    };
+    const resetStats = () => { stats.maxRows = 0; stats.calls = 0; stats.sql = []; stats.partSql = []; };
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(handle);
+    ok(!!(await cat.openCatalogueDb()), 'v125: simulated 106,227-row catalogue opens');
+
+    // ── 1. browse page: exact COUNT + LIMIT/OFFSET, ≤30 rows ────────────────
+    resetStats();
+    const page0 = await cat.searchCatalogueSemantic('', { limit: 5000, offset: 0, browseAll: true });
+    ok(page0.total === BIG_ROWS, `v125: total comes from COUNT(*) (${page0.total.toLocaleString()} rows)`);
+    ok(page0.items.length === 30, `v125: a 5000-row request is clamped to ONE page of 30 (got ${page0.items.length})`);
+    ok(stats.maxRows <= 30, `v125: the biggest single result set materialised was ${stats.maxRows} rows (NOT ${BIG_ROWS.toLocaleString()})`);
+    const partSelects = stats.sql.filter((q) => /SELECT[\s\S]*FROM\s+parts/i.test(q) && !/COUNT\(\*\)/i.test(q));
+    ok(partSelects.length > 0 && partSelects.every((q) => /\bLIMIT\b/i.test(q)),
+      `v125: every row-returning "FROM parts" query carries LIMIT (${partSelects.length} checked)`);
+    ok(stats.sql.some((q) => /COUNT\(\*\)/i.test(q)), 'v125: the total is a COUNT(*) query, not a fetched array length');
+
+    // ── 2. pages are disjoint, ordered, deterministic ───────────────────────
+    const idsAt = async (off) => (await cat.searchCatalogueSemantic('', { limit: 30, offset: off, browseAll: true })).items.map((i) => i.part.id);
+    const pa = await idsAt(0);
+    const pb = await idsAt(30);
+    const pc = await idsAt(60);
+    ok(pa.length === 30 && pb.length === 30 && pc.length === 30, 'v125: full pages return exactly 30 rows');
+    const paN = pa.map(Number);
+    ok(paN.every((n, i) => i === 0 || n > paN[i - 1]) && paN[paN.length - 1] < Number(pb[0]),
+      'v125: ORDER BY id gives a deterministic tiebreaker (no overlap, no gap)');
+    ok(!pa.some((id) => pb.includes(id)) && !pb.some((id) => pc.includes(id)), 'v125: consecutive pages are disjoint');
+    const deep = await cat.searchCatalogueSemantic('', { limit: 30, offset: BIG_ROWS - 20, browseAll: true });
+    ok(deep.items.length === 20 && deep.total === BIG_ROWS, `v125: the last page returns only the remaining 20 rows (${deep.items.length})`);
+    const past = await cat.searchCatalogueSemantic('', { limit: 30, offset: BIG_ROWS + 500, browseAll: true });
+    ok(past.items.length === 0 && past.total === BIG_ROWS, 'v125: an offset past the end returns an empty page with the true total');
+
+    // ── 3. scroll simulation through the REAL query path ────────────────────
+    let win = { rows: [], windowStart: 0, atEnd: false };
+    let pages = 0;
+    let maxHeld = 0;
+    let maxPageRows = 0;
+    let totalFetched = 0;
+    let apiTotal = 0;
+    let overlaps = 0;
+    while (pages < 60) {
+      const plan = sw.planLoadMore({ shown: win.rows.length, total: apiTotal || BIG_ROWS, windowStart: win.windowStart });
+      if (plan.action === 'stop') break;
+      resetStats();
+      const res = await cat.searchCatalogueSemantic('', { limit: 30, offset: plan.nextOffset, browseAll: true });
+      apiTotal = res.total;
+      maxPageRows = Math.max(maxPageRows, res.items.length);
+      totalFetched += res.items.length;
+      maxHeld = Math.max(maxHeld, stats.maxRows);
+      const before = new Set(win.rows.map((r) => r.part.id));
+      overlaps += res.items.filter((r) => before.has(r.part.id)).length;
+      win = sw.applyPage(win, res.items, plan.action === 'replace' ? 'replace' : 'append');
+      pages += 1;
+    }
+    ok(pages >= 50, `v125: scrolled ${pages} pages through the real catalogue query path`);
+    ok(maxPageRows <= 30, `v125: no page ever returned more than 30 rows (max ${maxPageRows})`);
+    ok(win.rows.length <= sw.MAX_WINDOW_ROWS, `v125: rows held in memory stayed at ${win.rows.length} (cap ${sw.MAX_WINDOW_ROWS})`);
+    ok(maxHeld <= 30, `v125: the DB never materialised more than one page per request (max ${maxHeld} rows)`);
+    ok(totalFetched <= pages * 30, `v125: ${totalFetched} rows fetched over ${pages} pages — bounded per page`);
+    ok(overlaps === 0, 'v125: replacing the window never repeats a row already on screen');
+    ok(win.windowStart > 0, `v125: the window advanced to offset ${win.windowStart} (memory flat, coverage onward)`);
+
+    // ── 4. text search: bounded candidate pool, page-only rerank ────────────
+    resetStats();
+    const text = await cat.searchCatalogueSemantic('brake pad', { limit: 5000, offset: 0 });
+    ok(text.items.length <= 30, `v125: a text search also returns ONE page (${text.items.length} rows)`);
+    ok(text.totalIsCandidatePool === true && text.total <= 200, `v125: text total is the bounded candidate pool (${text.total} ≤ 200), not a fake 106,227 scan`);
+    ok(stats.maxRows <= 200, `v125: text search materialised at most ${stats.maxRows} candidate rows`);
+    const textParts = stats.sql.filter((q) => /SELECT[\s\S]*FROM\s+parts/i.test(q) && !/COUNT\(\*\)/i.test(q));
+    ok(textParts.every((q) => /\bLIMIT\b/i.test(q)), `v125: text-search queries are LIMITed too (${textParts.length} checked)`);
+    let rerankCalledWith = -1;
+    const reranked = await cat.searchCatalogueSemantic('brake pad', {
+      limit: 30, offset: 0,
+      rerank: (rows) => { rerankCalledWith = rows.length; return rows; },
+    });
+    ok(rerankCalledWith > 0 && rerankCalledWith <= 30, `v125: the semantic reranker only ever sees the current page (${rerankCalledWith} rows, never 106k)`);
+    ok(reranked.items.length <= 30, 'v125: reranked result is still one page');
+
+    // ── 5. chunked catalogue stamp (no full-table materialisation) ──────────
+    resetStats();
+    const stamp = await cat.getCatalogueStamp({ includeIds: true, chunk: 5000 });
+    ok(/^[0-9a-f]{8}$/.test(stamp.stamp), `v125: big-catalogue stamp is 8 hex chars (${stamp.stamp})`);
+    ok(stamp.ids.length === BIG_ROWS, `v125: the stamp covers all ${BIG_ROWS.toLocaleString()} rows in id order`);
+    ok(stats.maxRows <= 5000, `v125: the stamp was built in chunks (largest single fetch ${stats.maxRows} rows, not ${BIG_ROWS.toLocaleString()})`);
+    const stampDefault = await cat.getCatalogueStamp();
+    ok(stampDefault.ids.length === 0 && stampDefault.stamp === stamp.stamp, 'v125: the default stamp allocates no id array at all');
+    rawDb.close();
+  }
+
+  console.log('== v125: billed pickers + inventory overlay are SQL-bounded ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const user = 'Owner';
+    const a = await db.addItem({ name: 'Brake Pad Front', sku: 'BP-1001', oem: '55810-63J00', barcode: '8901234567890', sellingPrice: 799, purchasePrice: 500 }, 7, user);
+    await db.addItem({ name: 'Oil Filter', sku: 'OF-2002', sellingPrice: 240, purchasePrice: 150 }, 3, user);
+    for (let i = 0; i < 40; i++) {
+      await db.addItem({ name: `Bulk Part ${i}`, sku: `BULK-${i}`, sellingPrice: 100 + i, purchasePrice: 60 }, 1, user);
+    }
+    const hits = await db.searchItemsSimple('Bulk', 5);
+    ok(hits.length === 5, `v125: part-picker search is limited in SQL (asked 5, got ${hits.length} of 40 matches)`);
+    const limited = await db.listItems({ query: 'Bulk', limit: 3 });
+    ok(limited.length === 3, 'v125: listItems honours an explicit LIMIT for pickers');
+    const all = await db.listItems({ query: 'Bulk' });
+    ok(all.length === 40, 'v125: listItems without a limit keeps its full-list behaviour (Inventory screens unchanged)');
+    const overlay = await db.getInventoryMatchesForCodes(['BP1001', '55810 63J00', '8901234567890', 'NOSUCHCODE']);
+    ok(overlay.size >= 2, `v125: page-scoped inventory overlay resolves stock codes (${overlay.size} keys)`);
+    const hit = overlay.get('BP1001');
+    ok(!!hit && hit.itemId === a.id && hit.qty === 7 && hit.sellingPrice === 799, 'v125: overlay returns the shop price + qty for an on-page code');
+    ok(overlay.has('5581063J00'), 'v125: overlay normalises OEM punctuation (55810-63J00 matches a bare code)');
+    ok((await db.getInventoryMatchesForCodes([])).size === 0, 'v125: an empty page costs no query and returns nothing');
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
   // v1.2.1 business flows: quotations, warranty, day-end drawer, audit chain,
   // sync conflicts, catalogue normalisation. Real src/db*.ts on real SQLite.
@@ -1149,6 +1343,128 @@ function freshModules() {
     ok(events.length >= 4, `every warranty transition is event-logged (${events.length})`);
     const list = await bizMod.listWarranties();
     ok(list.length === 2, 'both warranty records listed');
+  }
+
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // v125c: CATALOGUE OPEN PATHS — list shell + detail must never read the table.
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log('== v125c: catalogue list/detail open — bounded, null-safe, no crash ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const shim = require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+
+    const instrumented = (file) => {
+      const raw = new Database(file, { readonly: true });
+      const base = shim.__wrap(raw);
+      const stats = { maxRows: 0, totalRows: 0, sql: [] };
+      const handle = {
+        execAsync: base.execAsync,
+        runAsync: base.runAsync,
+        getFirstAsync: async (sql, params) => { stats.sql.push(sql); return base.getFirstAsync(sql, params); },
+        getAllAsync: async (sql, params) => {
+          const rows = await base.getAllAsync(sql, params);
+          stats.sql.push(sql);
+          stats.maxRows = Math.max(stats.maxRows, rows.length);
+          stats.totalRows += rows.length;
+          return rows;
+        },
+      };
+      return { raw, stats, handle, reset: () => { stats.maxRows = 0; stats.totalRows = 0; stats.sql = []; } };
+    };
+
+    // ── 1. Detail open on the small fixture catalogue ───────────────────────
+    const fx = instrumented(path.join(buildDir, 'catalogue-fixture.db'));
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(fx.handle);
+    await cat.openCatalogueDb();
+    fx.reset();
+    const d1 = await cat.getCataloguePartDetail('1');
+    ok(!!d1 && !!d1.part && d1.part.id === '1', 'detail open returns the requested part');
+    ok(Array.isArray(d1.similar), 'detail.similar is ALWAYS an array (a missing field can never crash the screen)');
+    ok(Array.isArray(d1.part.fitModels) && Array.isArray(d1.part.fitMakes), 'fitModels / fitMakes are always arrays');
+    ok((d1.part.compat || []).length <= cat.DETAIL_COMPAT_LIMIT, `fitment rows are capped at ${cat.DETAIL_COMPAT_LIMIT} (got ${(d1.part.compat || []).length})`);
+    ok(fx.stats.maxRows <= cat.DETAIL_COMPAT_LIMIT, `opening a part fetched at most ${fx.stats.maxRows} rows in one query (part=1, fitment≤20)`);
+    const partsSql = fx.stats.sql.filter((q) => /FROM\s+parts/i.test(q));
+    ok(partsSql.length > 0 && partsSql.every((q) => /\bLIMIT\b/i.test(q)), `every detail query is LIMITed (${partsSql.length} checked)`);
+
+    // Related/similar parts: separate, deferred, bounded call.
+    const rel = await cat.getCataloguePartRelated('1');
+    ok(Array.isArray(rel) && rel.length <= cat.DETAIL_RELATED_LIMIT, `related parts are capped at ${cat.DETAIL_RELATED_LIMIT} (got ${rel.length})`);
+    ok(!rel.some((r) => r.part.id === '1'), 'related parts never include the part you are looking at');
+    const relBig = await cat.getCataloguePartRelated('1', 9999);
+    ok(relBig.length <= cat.DETAIL_RELATED_LIMIT, 'asking for 9999 related parts is still clamped to 12');
+
+    // ── 2. Missing / empty / garbage IDs never throw ────────────────────────
+    let threw = false;
+    let missing = null;
+    let empty = null;
+    try {
+      missing = await cat.getCataloguePartDetail('no-such-id');
+      empty = await cat.getCataloguePartDetail('');
+    } catch { threw = true; }
+    ok(!threw && missing === null, 'a missing part id returns null (the screen shows “not found” + Back, never a crash)');
+    ok(empty === null, 'an empty part id returns null without querying');
+    let relatedThrew = false;
+    let relatedEmpty = [];
+    try { relatedEmpty = await cat.getCataloguePartRelated(''); } catch { relatedThrew = true; }
+    ok(!relatedThrew && Array.isArray(relatedEmpty) && relatedEmpty.length === 0, 'related parts for an empty id return an empty array');
+    fx.raw.close();
+
+    // ── 3. A row with every nullable field empty ────────────────────────────
+    const nullsPath = path.join(buildDir, 'catalogue-nulls.db');
+    try { fs.unlinkSync(nullsPath); } catch { /* fresh */ }
+    {
+      const ndb = new Database(nullsPath);
+      ndb.exec('CREATE TABLE parts (id INTEGER PRIMARY KEY, title TEXT, manufacturer TEXT, category TEXT, oem_number TEXT, part_no TEXT, ean TEXT, price REAL, mrp REAL, image_url TEXT, source TEXT, fitment TEXT, description TEXT);');
+      ndb.prepare('INSERT INTO parts (id) VALUES (1)').run();
+      ndb.prepare("INSERT INTO parts (id, title, price, mrp) VALUES (2, NULL, NULL, NULL)").run();
+      ndb.close();
+    }
+    const nd = instrumented(nullsPath);
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(nd.handle);
+    await cat.openCatalogueDb();
+    let nullThrew = false;
+    let nullDetail = null;
+    try { nullDetail = await cat.getCataloguePartDetail('2'); } catch { nullThrew = true; }
+    ok(!nullThrew && !!nullDetail && !!nullDetail.part, 'a catalogue row with NULL name/price/image opens without throwing');
+    ok(nullDetail && nullDetail.part.name === '', 'a NULL name becomes an empty string (screen falls back to “Unnamed part”)');
+    ok(nullDetail && nullDetail.part.price === 0 && nullDetail.part.mrp === 0, 'NULL prices become 0 (screen shows “price not in catalogue”)');
+    ok(nullDetail && nullDetail.part.imageUrl === '', 'a NULL image URL becomes empty (category badge renders, no image decode)');
+    ok(nullDetail && Array.isArray(nullDetail.part.fitModels) && Array.isArray(nullDetail.similar), 'missing fitment/similar fields are still arrays');
+    ok(nullDetail && (nullDetail.part.compat === undefined || Array.isArray(nullDetail.part.compat)), 'a catalogue with no fitment tables yields no compat array (guarded), not a crash');
+    const nullRel = await cat.getCataloguePartRelated('2');
+    ok(Array.isArray(nullRel), 'related parts for a NULL-heavy row returns an array');
+    nd.raw.close();
+    cat.__resetCatalogueForTests();
+
+    // ── 4. Detail open on the 106,227-row catalogue ─────────────────────────
+    const bigPath = path.join(buildDir, 'catalogue-big.db');
+    if (fs.existsSync(bigPath)) {
+      const big = instrumented(bigPath);
+      cat.__setCatalogueDbForTests(big.handle);
+      await cat.openCatalogueDb();
+      big.reset();
+      const bd = await cat.getCataloguePartDetail('5');
+      ok(!!bd && !!bd.part && bd.part.id === '5', 'detail open works on the 106,227-row catalogue');
+      ok(big.stats.maxRows <= cat.DETAIL_COMPAT_LIMIT, `detail open on the big catalogue fetched at most ${big.stats.maxRows} rows in one query`);
+      ok(big.stats.totalRows <= 1 + cat.DETAIL_COMPAT_LIMIT, `detail open read ${big.stats.totalRows} rows in total (row + ≤${cat.DETAIL_COMPAT_LIMIT} fitment) — not the table`);
+      const bigParts = big.stats.sql.filter((q) => /FROM\s+parts/i.test(q));
+      ok(bigParts.every((q) => /\bLIMIT\b/i.test(q)), 'no unbounded parts query on the detail path');
+      big.reset();
+      const brel = await cat.getCataloguePartRelated('5');
+      ok(Array.isArray(brel) && brel.length <= cat.DETAIL_RELATED_LIMIT, `related on the big catalogue stays ≤${cat.DETAIL_RELATED_LIMIT} (got ${brel.length})`);
+      ok(big.stats.totalRows <= 1 + 20 + 8, `related read ${big.stats.totalRows} rows in total (≤1 + 20 + 8)`);
+      // List-open equivalent: the FIRST page only.
+      big.reset();
+      const firstPage = await cat.searchCatalogueSemantic('', { limit: 30, offset: 0, browseAll: true });
+      ok(firstPage.items.length === 30, 'list open fetches exactly one page of 30');
+      ok(big.stats.totalRows <= 30 + 1, `list open read ${big.stats.totalRows} rows (one page + one COUNT) — the shell paints before anything else loads`);
+      big.raw.close();
+      cat.__resetCatalogueForTests();
+    }
   }
 
   console.log('== v1.2.1 day-end drawer, expenses, lock/reopen ==');
