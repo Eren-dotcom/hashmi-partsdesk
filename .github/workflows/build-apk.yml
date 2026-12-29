@@ -54,7 +54,6 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re
-          # RN is 0.88:  VersionNumber.parse(RN) >= parse("0.71") is true, < is false
           pat = re.compile(r"VersionNumber\.parse\([^)]*\)\s*(>=|<=|>|<|==)\s*VersionNumber\.parse\([^)]*\)")
           def repl(m):
               return 'true' if m.group(1) in ('>=', '>') else 'false'
@@ -72,7 +71,6 @@ jobs:
                       print('patched', p)
           PY
           grep -rn VersionNumber node_modules/onnxruntime-react-native/android/build.gradle && echo "STILL PRESENT" || echo "onnxruntime VersionNumber patched OK"
-          grep -n -A2 -B2 fbjni node_modules/onnxruntime-react-native/android/build.gradle || true
 
       - name: Typecheck
         run: npx tsc --noEmit
@@ -97,7 +95,7 @@ jobs:
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort | tail -1)
           "$AAPT" dump badging Hashmi-v1.2.5.apk | head -5
           "$AAPT" dump badging Hashmi-v1.2.5.apk | grep "versionName='1.2.5'"
-          "$AAPT" dump badging Hashmi-v1.2.5.apk | grep "name='com.hashmi.partsdesk'"
+          "$AAPT" dump badging Hashmi-v1.2.5.apk | grep "name='com.hashmi.inventory'"
           sha256sum Hashmi-v1.2.5.apk | tee Hashmi-v1.2.5.apk.sha256
 
       - name: Upload APK artifact
@@ -115,7 +113,7 @@ jobs:
           tag_name: v1.2.5
           name: Hashmi PartsDesk v1.2.5
           body: |
-            Hashmi PartsDesk v1.2.5 (versionCode 9)
+            Hashmi PartsDesk v1.2.5 (versionCode 9, package com.hashmi.inventory)
 
             Built automatically by GitHub Actions from the extracted source in this repository (no zip in repo).
             APK: Hashmi-v1.2.5.apk - verify with the attached .sha256 file.
