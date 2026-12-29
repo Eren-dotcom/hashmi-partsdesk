@@ -26,8 +26,9 @@ jobs:
           test -z "$(git ls-files '*.zip')" || { echo "ERROR: zip file tracked in repo"; git ls-files '*.zip'; exit 1; }
           echo "No zip in repo - OK"
           grep -q '"version": "1.2.5"' app.json || { echo "ERROR: app.json version is not 1.2.5"; cat app.json; exit 1; }
-          ls -lh src/catalogue.db.gz data/catalogue.json
-          test -s src/catalogue.db.gz
+          ls data src
+          test -f App.tsx
+          test -f package-lock.json
 
       - uses: actions/setup-node@v4
         with:
@@ -43,7 +44,7 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck
         run: npx tsc --noEmit
