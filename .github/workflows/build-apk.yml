@@ -54,7 +54,10 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re
-          pat = re.compile(r"VersionNumber\.parse\([^)]*\)\s*(?:>=|<=|>|<|==)\s*VersionNumber\.parse\([^)]*\)")
+          # RN is 0.88:  VersionNumber.parse(RN) >= parse("0.71") is true, < is false
+          pat = re.compile(r"VersionNumber\.parse\([^)]*\)\s*(>=|<=|>|<|==)\s*VersionNumber\.parse\([^)]*\)")
+          def repl(m):
+              return 'true' if m.group(1) in ('>=', '>') else 'false'
           for p in pathlib.Path('node_modules').rglob('build.gradle'):
               try:
                   s = p.read_text(errors='ignore')
@@ -62,13 +65,14 @@ jobs:
                   continue
               if 'VersionNumber' in s:
                   print('found', p, [l.strip() for l in s.splitlines() if 'VersionNumber' in l])
-                  s2 = pat.sub('true', s)
+                  s2 = pat.sub(repl, s)
                   s2 = re.sub(r'^\s*import\s+org\.gradle\.util\.VersionNumber\s*$', '', s2, flags=re.M)
                   if s2 != s:
                       p.write_text(s2)
                       print('patched', p)
           PY
           grep -rn VersionNumber node_modules/onnxruntime-react-native/android/build.gradle && echo "STILL PRESENT" || echo "onnxruntime VersionNumber patched OK"
+          grep -n -A2 -B2 fbjni node_modules/onnxruntime-react-native/android/build.gradle || true
 
       - name: Typecheck
         run: npx tsc --noEmit
