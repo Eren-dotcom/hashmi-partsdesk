@@ -9,7 +9,7 @@ import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { createSupplierInvoiceWithStock, listSupplierInvoices, listSuppliers } from '../db';
 import { dateFmt, inr, parseMoney, parseQty } from '../format';
-import { ocrImageFile, persistPhoto, pickPhoto, scanInvoiceDocument } from '../services';
+import { ocrImageSmart, persistPhoto, pickPhoto, scanInvoiceDocument } from '../services';
 import type { Supplier, SupplierInvoice } from '../types';
 
 interface DraftLine { key: string; name: string; sku: string; qty: string; purchase: string; selling: string }
@@ -25,6 +25,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
   const [ocrBusy, setOcrBusy] = useState(false);
   const [ocrError, setOcrError] = useState('');
   const [rawText, setRawText] = useState('');
+  const [ocrSourceLabel, setOcrSourceLabel] = useState('');
   const [showRaw, setShowRaw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<SupplierInvoice[]>([]);
@@ -42,8 +43,9 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
     setOcrError('');
     setOcrBusy(true);
     try {
-      const res = await ocrImageFile(uri, store.settings?.ocrApiKey || '');
+      const res = await ocrImageSmart(uri, store.settings?.ocrApiKey || '');
       setRawText(res.rawText);
+      setOcrSourceLabel(res.sourceLabel || '');
       if (!res.lines.length) {
         setOcrError('OCR read the page but found no priced lines. Check the raw text below, then fix lines manually.');
         return;
@@ -52,7 +54,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
         key: `ocr-${i}-${Date.now()}`,
         name: l.name, sku: l.sku, qty: String(l.qty), purchase: String(l.purchasePrice), selling: '',
       })));
-      store.toast(`OCR read ${res.lines.length} line(s) — review before stocking in`);
+      store.toast(`OCR (${res.sourceLabel || 'cloud'}) read ${res.lines.length} line(s) — review every field before stocking in`);
     } catch (e:any) {
       setOcrError(e?.message || 'OCR failed. Enter the lines manually below — that works offline.');
     } finally {
@@ -164,6 +166,11 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
           </View>
         ) : null}
 
+        {ocrSourceLabel && rawText ? (
+          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.purple }}>
+            Read by {ocrSourceLabel} — nothing is saved until you review and tap the stock-in button below.
+          </Text>
+        ) : null}
         {showRaw && rawText ? (
           <View style={{
             borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.black, padding: 12,

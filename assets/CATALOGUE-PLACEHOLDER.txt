@@ -1,0 +1,20 @@
+Hashmi offline catalogue — PLACEHOLDER FILE
+=============================================
+
+This tiny gzip is NOT the real catalogue. It exists so the v1.2.0 source
+tree builds and runs end-to-end. The app detects that the decompressed
+content is not a valid catalogue SQLite database and shows an honest
+"catalogue file missing/invalid" state. Inventory, billing and scanning
+are unaffected.
+
+To ship the real catalogue, replace assets/catalogue.db.gz BYTE-IDENTICALLY
+with the real file before GitHub compile:
+
+  real file    : catalogue.db.gz (9.5 MB gzip -> 66 MB SQLite, 89,084 parts)
+  sha256       : 31dd115c172b30edb63b9f271a43889ebd805add356d3956df1c666656afc69d
+  destination  : assets/catalogue.db.gz   (exactly this path)
+
+On first launch Hashmi decompresses it into the app's SQLite directory,
+validates the SQLite header + parts count, and indexes it read-only.
+No code change is needed — the size/hash marker stored on device changes
+automatically and the catalogue re-extracts on next launch.

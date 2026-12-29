@@ -83,6 +83,50 @@ const ok = (c, m) => { console.log((c ? '  ok: ' : '  FAIL: ') + m); c ? pass++ 
   const anonSeen = await db.query(`select count(*)::int c from public.items`);
   await db.exec(`reset role`);
   ok(anonSeen.rows?.[0].c===0, 'anon role sees nothing (no permissive policies)');
+  // ── signup → profiles bootstrap (v1.2.1 root-cause fix proof) ──────────
+  // Brand-new user B has NO profile row. The app's bootstrap inserts
+  // (id=B, shop_id=B, role='owner') right after sign-up — proven here under
+  // real RLS with the authenticated role, plus the negative cases.
+  const B='44444444-4444-4444-4444-444444444444';
+  await db.exec(`insert into auth.users values ('${B}','newowner@shop.in')`);
+  threw=false;
+  try { await asUser(B, `insert into public.profiles(id,shop_id,role,display_name,created_at) values('${B}','${B}','owner','New Owner',1700000000000)`); } catch(e){ threw=true; console.log('   bootstrap insert err:', e.message); }
+  ok(!threw, 'first-signup bootstrap: new user CAN insert own owner profile (shop_id = auth.uid())');
+  const bSeen = await asUser(B, `select count(*)::int c from public.profiles where id='${B}'`);
+  ok(bSeen.rows?.[0]?.c===1, 'bootstrap profile row is visible to its owner');
+  threw=false;
+  try { await asUser(B, `insert into public.profiles(id,shop_id,role) values('${X}','${O}','staff')`); } catch(e){ threw=true; }
+  ok(threw, 'bootstrap guard: user cannot forge a profile into someone elses shop');
+  const xProf = await asUser(X, `select count(*)::int c from public.profiles`);
+  ok(xProf.rows?.[0]?.c===0, 'outsider SELECT on profiles sees nothing');
+  const sProf = await asUser(S, `select count(*)::int c from public.profiles where shop_id='${O}'`);
+  ok(sProf.rows?.[0]?.c>=1, 'staff can read profiles of own shop partition');
+  await db.exec(`grant select on public.profiles to anon; set role anon`);
+  const anonProf = await db.query(`select count(*)::int c from public.profiles`);
+  await db.exec(`reset role`);
+  ok(anonProf.rows?.[0].c===0, 'anon role sees no profiles (RLS on, no anon policies)');
+
+  
+  // ── A2: shop-aware storage policies. Real Supabase enables RLS on
+  // storage.objects by default; mirror that in the stub, then exercise the
+  // policies created by schema.sql against the seeded O/S/X identities.
+  console.log('== storage shop-folder policies (A2) ==');
+  await db.exec(`alter table storage.objects enable row level security`);
+  await db.exec(`grant usage on schema storage to authenticated`);
+  await db.exec(`grant select, insert, update, delete on storage.objects to authenticated`);
+  const objCount = async (uid, name) => { const r = await asUser(uid, `select count(*)::int c from storage.objects where name='${name}'`); return r.rows?.[0]?.c ?? -1; };
+  let insThrew = false;
+  try { await asUser(S, `insert into storage.objects(bucket_id, name) values('part-photos','${O}/items/p1.jpg')`); } catch(e){ insThrew = true; console.log('   staff shop-folder insert err:', e.message); }
+  ok(!insThrew, 'A2 staff CAN insert under the shared shop folder (shop_id)');
+  ok((await objCount(O, `${O}/items/p1.jpg`)) === 1, 'A2 owner can SELECT shop-folder photo');
+  ok((await objCount(S, `${O}/items/p1.jpg`)) === 1, 'A2 staff can SELECT shop-folder photo');
+  ok((await objCount(X, `${O}/items/p1.jpg`)) === 0, 'A2 outsider cannot SELECT shop-folder photo');
+  let legacyThrew = false;
+  try { await asUser(S, `insert into storage.objects(bucket_id, name) values('part-photos','${S}/items/old.jpg')`); } catch(e){ legacyThrew = true; }
+  ok(!legacyThrew && (await objCount(S, `${S}/items/old.jpg`)) === 1, 'A2 legacy own-uid folder still readable by its uploader');
+  ok((await objCount(O, `${S}/items/old.jpg`)) === 0, 'A2 staff-uid legacy folder stays private to that staff user (documented migration residual)');
+  ok((await objCount(X, `${S}/items/old.jpg`)) === 0, 'A2 outsider cannot SELECT anyones legacy folder');
+
   console.log(`\nPGVERIFY TOTAL: ${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })().catch(e=>{ console.error('PGVERIFY HARNESS ERROR:', e.message); process.exit(2); });

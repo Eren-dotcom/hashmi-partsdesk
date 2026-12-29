@@ -5,6 +5,7 @@ export type Lang = 'en' | 'hi';
 
 const HI: Record<string, string> = {
   home: 'होम',
+  catalogue: 'कैटलॉग',
   inventory: 'स्टॉक',
   billing: 'बिलिंग',
   more: 'और',
@@ -154,6 +155,7 @@ export function t(lang: Lang, key: string): string {
 // Explicit English labels for keys whose camelCase split reads poorly.
 const EN: Record<string, string> = {
   home: 'Home',
+  catalogue: 'Catalogue',
   inventory: 'Inventory',
   billing: 'Billing',
   more: 'More',

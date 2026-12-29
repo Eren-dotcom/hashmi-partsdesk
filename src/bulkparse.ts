@@ -34,6 +34,13 @@ export interface BulkTable {
 
 export const BULK_ROW_CAP = 5000;
 
+/** A9: hard cap on ACTUAL inflated output per ZIP/XLSX entry and per PDF
+ *  stream. Declared sizes in a file can lie (a small .xlsx header promising
+ *  1 KB that actually inflates to gigabytes), so the check runs on the real
+ *  inflated bytes before anything downstream touches them. 32 MB is far
+ *  above any real catalogue sheet/stream. */
+export const ZIP_ENTRY_CAP_BYTES = 32 * 1024 * 1024;
+
 // ── CSV ───────────────────────────────────────────────────────────────────────
 
 function splitCsvRows(text: string, delimiter: string): string[][] {
@@ -190,6 +197,7 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     if (!(bytes[offset] === 0x50 && bytes[offset + 1] === 0x4b && bytes[offset + 2] === 0x01 && bytes[offset + 3] === 0x02)) break;
     const method = u16(bytes, offset + 10);
     const compSize = u32(bytes, offset + 20);
+    const uncompSize = u32(bytes, offset + 24); // declared — a hint only, can lie
     const nameLen = u16(bytes, offset + 28);
     const extraLen = u16(bytes, offset + 30);
     const commentLen = u16(bytes, offset + 32);
@@ -200,11 +208,16 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     const lExtraLen = u16(bytes, localOffset + 28);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
     const comp = bytes.subarray(dataStart, dataStart + compSize);
-    try {
-      if (method === 0) entries.set(name, new Uint8Array(comp));
-      else if (method === 8) entries.set(name, inflateRaw(comp));
-    } catch {
-      // skip unreadable entry (encrypted/compressed weirdness) — caller sees what's missing
+    // A9: skip entries whose DECLARED size already busts the cap, and —
+    // because the declaration can lie — enforce the cap again on the ACTUAL
+    // inflated output before storing it.
+    if (uncompSize <= ZIP_ENTRY_CAP_BYTES) {
+      try {
+        const out = method === 0 ? new Uint8Array(comp) : method === 8 ? inflateRaw(comp) : null;
+        if (out && out.length <= ZIP_ENTRY_CAP_BYTES) entries.set(name, out);
+      } catch {
+        // skip unreadable entry (encrypted/compressed weirdness) — caller sees what's missing
+      }
     }
     offset += 46 + nameLen + extraLen + commentLen;
   }
@@ -461,7 +474,10 @@ export function extractPdfTextLines(bytes: Uint8Array): string[] {
       try {
         const compBytes = new Uint8Array(rawStream.length);
         for (let k = 0; k < rawStream.length; k++) compBytes[k] = rawStream.charCodeAt(k) & 0xff;
-        content = bytesToLatin1(inflate(compBytes));
+        const inflated = inflate(compBytes);
+        // A9: cap ACTUAL inflated output (a PDF stream can also lie).
+        if (inflated.length > ZIP_ENTRY_CAP_BYTES) continue;
+        content = bytesToLatin1(inflated);
       } catch {
         continue; // unreadable stream — skip honestly, other streams may work
       }

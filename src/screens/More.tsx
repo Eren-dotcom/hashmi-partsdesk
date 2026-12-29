@@ -21,7 +21,12 @@ const TILES: Tile[] = [
   { route: 'BulkScan', icon: '▤', title: 'Bulk Scan', sub: 'Stack of boxes in seconds', bg: COLORS.white },
   { route: 'Labels', icon: '▦', title: 'QR Labels', sub: 'Print shelf labels + PDF', bg: COLORS.white },
   { route: 'Catalog', icon: '📚', title: 'Catalog', sub: 'Seed + imported parts · offline knowledge', bg: COLORS.white },
+  { route: 'Catalogue', icon: '📚', title: 'Offline Catalogue', sub: '89,084 parts · search offline', bg: COLORS.lime },
   { route: 'Movements', icon: '≡', title: 'Stock Ledger', sub: 'Every IN / OUT recorded', bg: COLORS.white },
+  { route: 'PhotoSearch', icon: '📷', title: 'Photo Search', sub: 'Label photo → catalogue match', bg: COLORS.white },
+  { route: 'Garage', icon: '🚗', title: 'Vehicle Garage', sub: 'Customer cars · fitting parts', bg: COLORS.white },
+  { route: 'DailyClosing', icon: '₹', title: 'Daily Closing', sub: 'Profit · cash · UPI · udhaar · PDF', bg: COLORS.black, fg: COLORS.lime },
+  { route: 'DeadStock', icon: '♻', title: 'Dead Stock', sub: '90-day no-sale · clear smart', bg: COLORS.purple, fg: COLORS.white },
   { route: 'Earnings', icon: '▲', title: 'Earnings', sub: 'Profit · GST · daily closing', bg: COLORS.lime, ownerOnly: true },
   { route: 'Staff', icon: '🔐', title: 'Staff & PINs', sub: 'Roles hide purchase prices', bg: COLORS.white, ownerOnly: true },
   { route: 'Settings', icon: '⚙', title: 'Settings', sub: 'GSTIN · UPI · backend · backup', bg: COLORS.white },
@@ -88,9 +93,9 @@ export function MoreScreen() {
                 store.navigate(t.route, {});
               }}
               style={{
-                width: '48%', minHeight: 98, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16,
-                backgroundColor: t.bg, padding: 12, justifyContent: 'space-between',
-                shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
+                flexBasis: '48%', flexGrow: 1, minWidth: 0, minHeight: 98, borderWidth: 1.5, borderColor: COLORS.borderSoft, borderRadius: 20,
+                backgroundColor: t.bg, padding: 14, justifyContent: 'space-between',
+                shadowColor: COLORS.black, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.10, shadowRadius: 8, elevation: 2,
               }}
             >
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -98,7 +103,7 @@ export function MoreScreen() {
                 {t.ownerOnly ? <Sticker text={store.isOwner ? 'OWNER ✓' : 'OWNER 🔒'} variant={store.isOwner ? 'black' : 'purple'} /> : null}
               </View>
               <View>
-                <Text style={{ fontFamily: F.black, fontSize: 15, color: t.fg || COLORS.black }}>{t.title}</Text>
+                <Text style={{ fontFamily: F.black, fontSize: 15, color: t.fg || COLORS.black, flexShrink: 1 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>{t.title}</Text>
                 <Text style={{ fontFamily: F.body, fontSize: 11, color: t.fg || COLORS.muted }} numberOfLines={2}>{t.sub}</Text>
               </View>
             </Pressable>
@@ -119,7 +124,7 @@ export function MoreScreen() {
           )}
         </NBCard>
         <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, textAlign: 'center', letterSpacing: 1 }}>
-          HASHMI · STOCK. SCAN. SELL. SORTED. · v1.1.3
+          HASHMI · STOCK. SCAN. SELL. SORTED. · v1.2.1
         </Text>
       </View>
     </ScrollView>

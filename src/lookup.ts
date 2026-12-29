@@ -5,9 +5,11 @@
 // are cached per normalized code; offline network steps are queued in the
 // settings KV and retried on reconnect (store NetInfo hook) or manually.
 
-import { findCatalogByAnyCode, getItem, getItemByCode, getSetting, getShopSettings, searchItemsSimple, setSetting, upsertCatalogEntry, type CatalogEntry } from './db';
-import { isOnline, ocrImageFile, pickPhoto } from './services';
+import { findCatalogByAnyCode, findItemsByCodeAll, getItem, getItemByCode, getLocationSuggestion, getSetting, getShopSettings, searchItemsSimple, setSetting, upsertCatalogEntry, type CatalogEntry } from './db';
+import { isOnline, ocrImageSmart, pickPhoto } from './services';
 import { splitCodeTokens } from './format';
+import { getCatalogueStatus, lookupCatalogueToken } from './catalogue';
+import { generateSku, type CatalogueFilterInput } from './semantic';
 import { DEFAULT_BRANDS } from './constants';
 import type { Item } from './types';
 
@@ -28,12 +30,23 @@ export interface LookupCandidate {
   sscc?: string;
   orderNo?: string;
   price?: number;
+  mrp?: number;
+  hsn?: string;
+  unit?: string;
+  subCategory?: string;
+  make?: string;
+  model?: string;
+  year?: string;
+  /** Suggested storage spot (editable in review): existing item's location
+   *  or the shop's last-used one; reason explains it (labelled a suggestion). */
+  warehouse?: string; rack?: string; shelf?: string; bin?: string;
+  locationReason?: string;
   imageUrl?: string;
   confidence: 'High' | 'Medium' | 'Low';
   confidenceReason: string;
 }
 
-export type StepKey = 'local' | 'catalog' | 'cache' | 'payload' | 'upcitemdb' | 'opengtin' | 'web';
+export type StepKey = 'local' | 'catalogue' | 'catalog' | 'cache' | 'payload' | 'upcitemdb' | 'opengtin' | 'web';
 export type StepStatus = 'pending' | 'running' | 'found' | 'notfound' | 'error' | 'offline' | 'skipped';
 export interface LookupStepResult { step: StepKey; status: StepStatus; detail?: string }
 
@@ -51,6 +64,10 @@ export interface LookupOutcome {
   normalized: string;
   localItem?: Item;
   localVia?: 'mapping' | 'exact' | 'normalized';
+  /** A12: set when MORE THAN ONE inventory part shares the scanned code.
+   *  The screen must let the user pick instead of silently opening the
+   *  first twin (localItem still holds the first match for compatibility). */
+  localSiblings?: Item[];
   parsed: ParsedPayload;
   candidates: LookupCandidate[];
   steps: LookupStepResult[];
@@ -60,7 +77,13 @@ export interface LookupOutcome {
 
 export interface LookupDraft {
   name?: string; brand?: string; category?: string; fitment?: string;
-  oem?: string; sku?: string; barcode?: string; price?: number; imageUrl?: string; notes?: string;
+  oem?: string; sku?: string; barcode?: string; price?: number; mrp?: number; imageUrl?: string; notes?: string;
+  // Complete-autofill extensions (honest: only set when a source has them).
+  hsn?: string; unit?: string; subCategory?: string;
+  make?: string; model?: string; year?: string;
+  warehouse?: string; rack?: string; shelf?: string; bin?: string;
+  locationReason?: string;
+  qty?: number;
 }
 
 const CACHE_KEY = 'lookup_cache_v1';
@@ -623,12 +646,12 @@ export async function ocrLabelPhoto(source: 'camera' | 'gallery', code: string):
   const uri = await pickPhoto(source);
   if (!uri) throw new Error('NO_PHOTO');
   const settings = await getShopSettings().catch(() => null);
-  const res = await ocrImageFile(uri, settings?.ocrApiKey || '');
+  const res = await ocrImageSmart(uri, settings?.ocrApiKey || '');
   const fields = extractFromOcrText(res.rawText || '', code);
   const candidate: LookupCandidate = {
     id: uidLite(),
     source: 'Label OCR',
-    sourceDetail: 'OCR.space',
+    sourceDetail: res.sourceLabel || 'OCR',
     ...fields,
     confidence: 'Low',
     confidenceReason: 'Read from a label photo — verify every field before saving',
@@ -689,6 +712,8 @@ export async function saveCandidateToCatalog(
 export interface WaterfallCallbacks {
   onStep?: (step: LookupStepResult) => void;
   isCancelled?: () => boolean;
+  /** Shared catalogue filters; the offline-catalogue step respects them. */
+  catalogueFilters?: CatalogueFilterInput;
 }
 
 export async function runWaterfall(
@@ -715,10 +740,86 @@ export async function runWaterfall(
   const local = await localMatch(code).catch(() => null);
   if (cancelled()) return { ...base, steps: [...steps] };
   if (local) {
-    emit({ step: 'local', status: 'found', detail: `Found in your inventory (${local.item.name})` });
-    return { ...base, steps: [...steps], localItem: local.item, localVia: local.via };
+    // A12: several inventory parts can share one code (duplicate SKUs are
+    // allowed). Surface ALL matches so the screen can offer a choice —
+    // never silently pretend the first twin is THE part. The matched item
+    // is always included (a learned code mapping can point at an item
+    // whose own sku differs from the scanned code).
+    const twins = await findItemsByCodeAll(code).catch(() => [local.item]);
+    const all = twins.some((t) => t.id === local.item.id) ? twins : [local.item, ...twins];
+    emit({ step: 'local', status: 'found', detail: all.length > 1 ? `${all.length} parts share this code — pick one` : `Found in your inventory (${local.item.name})` });
+    return { ...base, steps: [...steps], localItem: local.item, localVia: local.via, ...(all.length > 1 ? { localSiblings: all.slice(0, 6) } : {}) };
   }
   emit({ step: 'local', status: 'notfound', detail: 'Not in your inventory yet' });
+
+  // 1a · OFFLINE CATALOGUE (bundled reference DB, 89k parts — exact OEM /
+  // part-number / barcode, fully offline; a hit here wins over every network
+  // source and over the smaller shared catalog below)
+  emit({ step: 'catalogue', status: 'running' });
+  const catHit = await lookupCatalogueToken(code, opts.catalogueFilters).catch(() => null);
+  if (cancelled()) return { ...base, steps: [...steps] };
+  if (catHit && !catHit.excludedByFilters) {
+    const p = catHit.hit.part;
+    const catalogueCandidate: LookupCandidate = {
+      id: `catalogue-${p.id}`,
+      source: 'Offline Catalogue',
+      sourceDetail: 'CATALOGUE · OFFLINE',
+      name: p.name || undefined,
+      brand: p.brand || undefined,
+      category: p.category || undefined,
+      fitment: p.fitmentText || undefined,
+      oem: p.oem || undefined,
+      sku: p.partNumber || undefined,
+      gtin: p.barcode || undefined,
+      price: p.price > 0 ? p.price : undefined,
+      mrp: p.mrp > 0 ? p.mrp : undefined,
+      hsn: p.hsn || undefined,
+      unit: p.unit || undefined,
+      subCategory: p.subcategory || p.type || undefined,
+      make: p.compat?.[0]?.make || undefined,
+      model: p.compat?.[0]?.model || undefined,
+      year: p.compat?.[0]?.year || undefined,
+      imageUrl: p.imageUrl || undefined,
+      confidence: 'High',
+      confidenceReason: `Exact ${catHit.hit.matchedOn === 'oem' ? 'OEM' : catHit.hit.matchedOn === 'barcode' ? 'barcode' : 'part number'} match in the bundled offline catalogue (${catHit.count.toLocaleString('en-IN')} parts)`,
+    };
+    // Location suggestion from inventory (same part stocked / last used) —
+    // carried on the candidate so the review form shows it as editable advice.
+    const locSugg = await getLocationSuggestion([p.oem, p.partNumber, p.barcode, code], p.name).catch(() => null);
+    if (locSugg && locSugg.reason) {
+      catalogueCandidate.warehouse = locSugg.warehouse || undefined;
+      catalogueCandidate.rack = locSugg.rack || undefined;
+      catalogueCandidate.shelf = locSugg.shelf || undefined;
+      catalogueCandidate.bin = locSugg.bin || undefined;
+      catalogueCandidate.locationReason = locSugg.reason;
+    }
+    emit({ step: 'catalogue', status: 'found', detail: `Offline catalogue · ${p.name}` });
+    const payloadCandidate = candidateFromParsed(code, parsed);
+    if (payloadCandidate) {
+      emit({ step: 'payload', status: 'found', detail: payloadCandidate.confidenceReason });
+    } else {
+      emit({ step: 'payload', status: 'notfound', detail: 'No details encoded in the code' });
+    }
+    emit({ step: 'catalog', status: 'skipped', detail: 'Offline catalogue matched first' });
+    emit({ step: 'cache', status: 'skipped', detail: 'Offline catalogue matched first' });
+    emit({ step: 'upcitemdb', status: 'skipped', detail: 'Offline catalogue matched first' });
+    emit({ step: 'opengtin', status: 'skipped', detail: 'Offline catalogue matched first' });
+    emit({ step: 'web', status: 'skipped', detail: 'Offline catalogue matched first' });
+    const merged: LookupCandidate[] = [catalogueCandidate];
+    if (payloadCandidate && (payloadCandidate.batch || payloadCandidate.expiry || payloadCandidate.serial || payloadCandidate.gtin)) {
+      merged.push(payloadCandidate);
+    }
+    return { ...base, steps: [...steps], candidates: merged };
+  }
+  emit({
+    step: 'catalogue',
+    status: getCatalogueStatus().stage === 'ready' ? 'notfound' : 'skipped',
+    detail: getCatalogueStatus().stage === 'ready'
+      ? (catHit?.excludedByFilters
+        ? 'Catalogue match excluded by the active catalogue filters — continuing'
+        : 'No exact match in offline catalogue')
+      : 'Offline catalogue not installed yet — continuing with other sources',
+  });
 
   // 1b · CATALOG (shared knowledge cache — offline; local inventory above wins)
   emit({ step: 'catalog', status: 'running' });
@@ -876,6 +977,13 @@ export function buildManualDraft(outcome: LookupOutcome | null, extra?: Partial<
     sku: extra?.sku || p?.sku || firstNamed?.sku || outcome?.code || '',
     barcode: extra?.gtin || p?.gtin || firstNamed?.gtin || '',
     price: extra?.price ?? p?.price ?? firstNamed?.price,
+    mrp: extra?.mrp ?? firstNamed?.mrp,
+    hsn: extra?.hsn || firstNamed?.hsn || '',
+    unit: extra?.unit || firstNamed?.unit || '',
+    subCategory: extra?.subCategory || firstNamed?.subCategory || '',
+    make: extra?.make || firstNamed?.make || '',
+    model: extra?.model || firstNamed?.model || '',
+    year: extra?.year || firstNamed?.year || '',
     imageUrl: extra?.imageUrl || p?.imageUrl || firstNamed?.imageUrl,
     notes: notesParts.join(' · '),
   };

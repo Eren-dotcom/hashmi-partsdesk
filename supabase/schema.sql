@@ -173,6 +173,9 @@ create table if not exists public.daily_closings (
 -- Staff directory: one row per Supabase Auth user; shop_id = owner's uuid.
 -- The app reads ONLY its own row (id = auth.uid()) to resolve which shop
 -- partition to sync to; the owner needs a row too (role 'owner').
+-- The app AUTO-CREATES the owner's row at first sign-in (id = shop_id =
+-- auth.uid()); profiles_insert_owner below allows exactly that insert.
+-- Existing installs with RLS off on profiles: run profiles-rls-fix.sql.
 create table if not exists public.profiles (
   id           uuid primary key references auth.users (id) on delete cascade,
   shop_id      uuid not null,
@@ -183,6 +186,8 @@ create table if not exists public.profiles (
 
 -- Part catalog (Addendum 5): shared knowledge cache, separate from items.
 -- See catalog-migration.sql for the standalone version for existing installs.
+-- LEGACY (v1.2.1): the app no longer syncs this table — catalogue reference
+-- data is device-local only. Kept so older projects upgrade without errors.
 create table if not exists public.part_catalog (
   id          text primary key,
   code        text default '', oem text default '', sku text default '',
@@ -275,30 +280,43 @@ insert into storage.buckets (id, name, public)
 values ('part-photos', 'part-photos', false), ('invoice-photos', 'invoice-photos', false)
 on conflict (id) do nothing;
 
+-- A2 (v1.2.1 audit fix): photos upload under the SHOP folder (${shop_id}/…)
+-- because they are shared shop data. Access = legacy own-uid folder (kept so
+-- pre-fix objects stay reachable by their uploader) OR any folder named by
+-- the caller's own shop_id (owner + linked staff). Migration note: photos
+-- uploaded before this fix sit in the OWNER's uid folder (= shop_id), so the
+-- shop clause already lets shop staff read them; folders named by a STAFF
+-- uid (staff uploads before this fix) remain visible only to that staff
+-- user until re-uploaded.
 drop policy if exists part_photos_select on storage.objects;
 create policy part_photos_select on storage.objects for select to authenticated
-  using (bucket_id = 'part-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'part-photos' and ((storage.foldername(name))[1] = auth.uid()::text or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists part_photos_insert on storage.objects;
 create policy part_photos_insert on storage.objects for insert to authenticated
-  with check (bucket_id = 'part-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  with check (bucket_id = 'part-photos' and ((storage.foldername(name))[1] = auth.uid()::text or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists part_photos_update on storage.objects;
 create policy part_photos_update on storage.objects for update to authenticated
-  using (bucket_id = 'part-photos' and (storage.foldername(name))[1] = auth.uid()::text)
-  with check (bucket_id = 'part-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'part-photos' and ((storage.foldername(name))[1] = auth.uid()::text or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])))
+  with check (bucket_id = 'part-photos' and ((storage.foldername(name))[1] = auth.uid()::text or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists part_photos_delete on storage.objects;
 create policy part_photos_delete on storage.objects for delete to authenticated
-  using (bucket_id = 'part-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'part-photos' and ((storage.foldername(name))[1] = auth.uid()::text or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 
 drop policy if exists invoice_photos_select on storage.objects;
 create policy invoice_photos_select on storage.objects for select to authenticated
-  using (bucket_id = 'invoice-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'invoice-photos' and ((storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists invoice_photos_insert on storage.objects;
 create policy invoice_photos_insert on storage.objects for insert to authenticated
-  with check (bucket_id = 'invoice-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  with check (bucket_id = 'invoice-photos' and ((storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists invoice_photos_update on storage.objects;
 create policy invoice_photos_update on storage.objects for update to authenticated
-  using (bucket_id = 'invoice-photos' and (storage.foldername(name))[1] = auth.uid()::text)
-  with check (bucket_id = 'invoice-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'invoice-photos' and ((storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])))
+  with check (bucket_id = 'invoice-photos' and ((storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));
 drop policy if exists invoice_photos_delete on storage.objects;
 create policy invoice_photos_delete on storage.objects for delete to authenticated
-  using (bucket_id = 'invoice-photos' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id = 'invoice-photos' and ((storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.shop_id::text = (storage.foldername(name))[1])));

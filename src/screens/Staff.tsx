@@ -44,7 +44,7 @@ export function StaffScreen() {
       await createStaff(name.trim(), pin);
       store.bump();
       setName(''); setPin(''); setPin2('');
-      store.toast('Staff member added — they can now unlock with their name + PIN');
+      store.toast('Staff member added ✓ PIN saved on this device');
       await load();
     } catch (e:any) {
       store.toast(e?.message || 'Could not add staff');
@@ -84,7 +84,7 @@ export function StaffScreen() {
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBCard style={{ backgroundColor: COLORS.purple }}>
           <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.white }}>
-            Staff unlock with their own name + PIN. Their role automatically hides Earnings and every purchase price
+            Staff PINs are stored hashed on this phone and verified only in this Staff screen — there is no PIN unlock screen; access is controlled by who holds the phone. Their role automatically hides Earnings and every purchase price
             (part detail, inventory, PO costing). Billing, billing totals and stock ops work exactly the same.
           </Text>
         </NBCard>
@@ -127,13 +127,13 @@ export function StaffScreen() {
           <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>Add staff member</Text>
           <NBCard style={{ marginTop: 8, gap: 10 }}>
             <NBInput label="Staff name" value={name} onChangeText={setName} placeholder="e.g. Imran" />
-            <NBInput label="PIN (4–6 digits)" value={pin} onChangeText={setPin} placeholder="••••" keyboardType="number-pad" secureTextEntry hint="They will pick their name + this PIN on the unlock screen." />
+            <NBInput label="PIN (4–6 digits)" value={pin} onChangeText={setPin} placeholder="••••" keyboardType="number-pad" secureTextEntry hint="Stored hashed on this device. There is no PIN unlock screen." />
             <NBInput label="Repeat PIN" value={pin2} onChangeText={setPin2} placeholder="••••" keyboardType="number-pad" secureTextEntry />
             <NBButton title="＋ Add staff" loading={adding} onPress={() => void addStaff()} />
           </NBCard>
         </View>
 
-        <Pressable onPress={() => Alert.alert('PIN privacy', 'Staff PINs are salted + hashed on this phone and never stored in plaintext. The owner PIN lives in SecureStore. Neither PIN is ever synced.')} style={{ alignSelf: 'center' }}>
+          <Pressable onPress={() => Alert.alert('PIN privacy', 'Staff PINs are salted + hashed on this phone, never stored in plaintext, and never synced. There is no PIN unlock screen — staff sign in with their own linked account.')} style={{ alignSelf: 'center' }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>How PIN privacy works →</Text>
         </Pressable>
       </View>

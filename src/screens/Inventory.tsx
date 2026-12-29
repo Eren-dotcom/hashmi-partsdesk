@@ -7,6 +7,8 @@ import { Chip, EmptyState, F, ItemPhoto, NBButton, NBCard, NBInput, PriceText, S
 import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { getItemByCode, listBrandOptions, listCategories, listItems, normalizeCatalogKey, searchCatalog, type CatalogEntry } from '../db';
+import { searchCatalogueSemantic } from '../catalogue';
+import { describeCatalogueFilters, type ScoredPart } from '../semantic';
 import { inr, num } from '../format';
 import { locationPath, type Item } from '../types';
 
@@ -27,6 +29,7 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
   const [brands, setBrands] = useState<string[]>(['All']);
   const [refreshing, setRefreshing] = useState(false);
   const [catalogHits, setCatalogHits] = useState<CatalogEntry[]>([]);
+  const [offlineHits, setOfflineHits] = useState<ScoredPart[]>([]);
 
   // Catalog hits for the current search (offline knowledge cache) — shown
   // under the search box, excluding anything already in stock.
@@ -46,6 +49,21 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
     }, 300);
     return () => { alive = false; clearTimeout(t); };
   }, [query, items]);
+
+  // Bundled offline catalogue hits for the same search (separate section,
+  // never mixed with owned stock or seed rows; silent until catalogue ready).
+  useEffect(() => {
+    const q = query.trim();
+    if (!q || store.catalogueStatus.stage !== 'ready') { setOfflineHits([]); return; }
+    let alive = true;
+    const t = setTimeout(() => {
+      void searchCatalogueSemantic(q, { limit: 6, offset: 0, catalogueFilters: store.catalogueFilters }).then((res) => {
+        if (alive) setOfflineHits(res.items);
+      }).catch(() => { if (alive) setOfflineHits([]); });
+    }, 450);
+    return () => { alive = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, store.catalogueStatus.stage, store.catalogueFilters]);
 
   const load = useCallback(async () => {
     try {
@@ -134,9 +152,9 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
           </View>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
-          <NBButton title="▦ Bulk import" variant="white" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
-          <NBButton title="▤ Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} />
+          <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
+          <NBButton title="▦ Bulk import" variant="white" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
+          <NBButton title="▤ Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
         </View>
         {catalogHits.length > 0 ? (
           <NBCard style={{ gap: 6 }}>
@@ -155,13 +173,43 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{h.name || code}</Text>
                     <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
-                      {[h.oem && `OEM ${h.oem}`, h.sku && `SKU ${h.sku}`, h.brand, isSeed ? 'SEED · REFERENCE' : h.source].filter(Boolean).join(' · ')}
+                      {[h.oem && `OEM ${h.oem}`, h.sku && `SKU ${h.sku}`, h.brand, isSeed ? null : h.source].filter(Boolean).join(' · ')}
                     </Text>
                   </View>
                   <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>{code ? 'Add →' : 'View →'}</Text>
                 </Pressable>
               );
             })}
+          </NBCard>
+        ) : null}
+        {offlineHits.length > 0 ? (
+          <NBCard style={{ gap: 6 }}>
+            <Sticker text={`CATALOGUE · ${num(store.catalogueStatus.count)} REFERENCE`} variant="lime" />
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+              From the bundled offline catalogue — reference only, not your stock. Tap for details.
+            </Text>
+            {describeCatalogueFilters(store.catalogueFilters).length ? (
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+                Catalogue filters active: {describeCatalogueFilters(store.catalogueFilters).join(' · ')} — change them in the Catalogue tab.
+              </Text>
+            ) : null}
+            {offlineHits.map((h) => (
+              <Pressable
+                key={h.part.id}
+                onPress={() => store.navigate('CatalogueDetail', { partId: h.part.id })}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+                accessibilityLabel={`Catalogue part ${h.part.name}`}
+              >
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>📚</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{h.part.name}</Text>
+                  <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
+                    {[h.part.brand, h.part.oem && `OEM ${h.part.oem}`, h.part.partNumber && `#${h.part.partNumber}`, h.reasons[0]].filter(Boolean).join(' · ')}
+                  </Text>
+                </View>
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>View →</Text>
+              </Pressable>
+            ))}
           </NBCard>
         ) : null}
         {params.locationPathPrefix ? (

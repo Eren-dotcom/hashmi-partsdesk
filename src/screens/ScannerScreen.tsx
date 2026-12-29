@@ -136,8 +136,8 @@ export function ScannerScreen() {
     return (
       <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: topPadding, paddingHorizontal: 18, paddingBottom: insets.bottom + 30 }} keyboardShouldPersistTaps="handled">
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ fontFamily: F.black, fontSize: 22, color: COLORS.black }}>{req.title}</Text>
-          <Pressable onPress={store.closeScanner} style={closeBtn}>
+          <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black, flex: 1, flexShrink: 1, minWidth: 0 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{req.title}</Text>
+          <Pressable onPress={store.closeScanner} style={closeBtn} android_ripple={{ color: 'rgba(255,255,255,0.3)' }} accessibilityRole="button" accessibilityLabel="Close scanner">
             <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.white }}>✕</Text>
           </Pressable>
         </View>
@@ -179,16 +179,16 @@ export function ScannerScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: direction === 'OUT' ? COLORS.red : COLORS.lime, paddingTop: topPadding }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black, flex: 1 }}>{req.title}</Text>
-          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ fontFamily: F.black, fontSize: 19, color: COLORS.black, flexShrink: 1 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{req.title}</Text>
+          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black, flexShrink: 1 }} numberOfLines={1}>
             QR · EAN-13 · UPC · Code128/39 · DataMatrix
           </Text>
         </View>
-        <Pressable onPress={() => setTorch((t) => !t)} style={[miniBtn, torch ? { backgroundColor: COLORS.black } : null]}>
+        <Pressable onPress={() => setTorch((t) => !t)} style={[miniBtn, torch ? { backgroundColor: COLORS.black } : null]} android_ripple={{ color: 'rgba(10,10,10,0.14)' }} accessibilityRole="button" accessibilityLabel="Toggle torch" accessibilityState={{ selected: torch }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: torch ? COLORS.lime : COLORS.black }}>TORCH</Text>
         </Pressable>
-        <Pressable onPress={store.closeScanner} style={[closeBtn, { width: 44, height: 44 }]}>
+        <Pressable onPress={store.closeScanner} style={[closeBtn, { width: 44, height: 44 }]} android_ripple={{ color: 'rgba(255,255,255,0.3)' }} accessibilityRole="button" accessibilityLabel="Close scanner">
           <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.white }}>✕</Text>
         </Pressable>
       </View>
@@ -216,7 +216,7 @@ export function ScannerScreen() {
         {/* Scan frame + guidance (shown only once the preview is actually live) */}
         {cameraReady && !cameraError ? (
           <View style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-            <View style={{ width: 240, height: 240 }}>
+            <View style={{ width: '72%', maxWidth: 240, aspectRatio: 1 }}>
               <View style={[corner, { top: 0, left: 0, borderTopWidth: 5, borderLeftWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
               <View style={[corner, { top: 0, right: 0, borderTopWidth: 5, borderRightWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
               <View style={[corner, { bottom: 0, left: 0, borderBottomWidth: 5, borderLeftWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
@@ -282,7 +282,10 @@ export function ScannerScreen() {
                   />
                   <Pressable
                     onPress={() => setQueue((prev) => prev.filter((_, i) => i !== idx))}
-                    style={{ width: 34, height: 34, borderRadius: 9, borderWidth: 2.5, borderColor: COLORS.black, backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center' }}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                    android_ripple={{ color: 'rgba(255,255,255,0.3)' }}
+                    accessibilityRole="button" accessibilityLabel="Remove queued code"
+                    style={{ width: 40, height: 40, borderRadius: 9, borderWidth: 2.5, borderColor: COLORS.black, backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center' }}
                   >
                     <Text style={{ fontFamily: F.black, fontSize: 12, color: COLORS.white }}>✕</Text>
                   </Pressable>

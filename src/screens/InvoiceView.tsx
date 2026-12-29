@@ -14,7 +14,7 @@ import {
 import { amountInWordsEn, amountInWordsHi, dateTimeFmt, inr, parseMoney } from '../format';
 import type { Invoice, InvoiceLine } from '../types';
 import {
-  invoiceHtml, openUpi, openWhatsApp, persistPhoto, pickPhoto, printHtml, printHtmlToPdf,
+  invoiceHtml, openSms, openUpi, openWhatsApp, persistPhoto, pickPhoto, printHtml, printHtmlToPdf,
   qrDataUrl, shareFile, upiPayLink,
 } from '../services';
 
@@ -87,24 +87,40 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
     } finally { setBusy(false); }
   }, [inv, lines, store.settings, store.lang, upiQr, sharePdf, store]);
 
-  const sendWhatsApp = useCallback(async () => {
-    if (!inv) return;
-    const phone = (waPhone || inv.customerPhone).trim();
-    if (phone.replace(/\D/g, '').length < 10) {
-      Alert.alert('Mobile needed', 'Enter the customer WhatsApp number (10-digit) in the field, then tap WhatsApp again.');
-      return;
-    }
+  const buildInvoiceMessage = useCallback(() => {
+    if (!inv) return '';
     const due = inv.total - inv.paidAmount;
-    const msg =
+    return (
       `Namaste ${inv.customerName},\n` +
       `Invoice ${inv.invoiceNo} · Total ${inr(inv.total)} · Paid ${inr(inv.paidAmount)}` +
       (due > 0.001 ? ` · Due ${inr(due)}` : ' · Fully paid ✓') +
       `\nThank you for shopping with ${store.settings?.shopName || 'Hashmi'}.\n` +
       (due > 0.001 && store.settings?.upiId ? `UPI: ${store.settings.upiId} (${inr(due)} due)` : '') +
-      `\nPDF invoice is attached separately via Share/PDF.`;
-    const ok = await openWhatsApp(phone, msg);
+      `\nPDF invoice is attached separately via Share/PDF.`
+    );
+  }, [inv, store.settings]);
+
+  const sendWhatsApp = useCallback(async () => {
+    if (!inv) return;
+    const phone = (waPhone || inv.customerPhone).trim();
+    if (phone.replace(/\D/g, '').length < 10) {
+      Alert.alert('Mobile needed', 'Enter the customer mobile number (10-digit) in the field, then tap WhatsApp again.');
+      return;
+    }
+    const ok = await openWhatsApp(phone, buildInvoiceMessage());
     if (!ok) store.toast('Could not open WhatsApp — check the number');
-  }, [inv, waPhone, store.settings, store]);
+  }, [inv, waPhone, buildInvoiceMessage, store]);
+
+  const sendSms = useCallback(async () => {
+    if (!inv) return;
+    const phone = (waPhone || inv.customerPhone).trim();
+    if (phone.replace(/\D/g, '').length < 10) {
+      Alert.alert('Mobile needed', 'Enter the customer mobile number (10-digit) in the field, then tap SMS again.');
+      return;
+    }
+    const ok = await openSms(phone, buildInvoiceMessage());
+    if (!ok) store.toast('Could not open SMS — check the number, or use WhatsApp');
+  }, [inv, waPhone, buildInvoiceMessage, store]);
 
   const payDue = useCallback(async () => {
     if (!inv) return;
@@ -132,13 +148,17 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
 
   const attachPhoto = useCallback(async (source: 'camera' | 'gallery') => {
     if (!inv) return;
-    const uri = await pickPhoto(source);
-    if (!uri) return;
-    const saved = await persistPhoto(uri, 'invoice');
-    await attachInvoicePhoto(inv.id, saved);
-    store.bump();
-    store.toast('Invoice photo saved');
-    await load();
+    try {
+      const uri = await pickPhoto(source);
+      if (!uri) return;
+      const saved = await persistPhoto(uri, 'invoice');
+      await attachInvoicePhoto(inv.id, saved);
+      store.bump();
+      store.toast('Invoice photo saved');
+      await load();
+    } catch (e: any) {
+      store.toast(e?.message || 'Could not attach photo');
+    }
   }, [inv, store, load]);
 
   if (!inv) {
@@ -235,13 +255,14 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
           <NBButton title="🖨 Print" variant="black" onPress={() => void doPrint()} style={{ flex: 1 }} />
         </View>
         <NBCard>
-          <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>WHATSAPP TO CUSTOMER</Text>
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>SEND INVOICE TO CUSTOMER</Text>
           <View style={{ marginTop: 8 }}>
-            <NBInput label="WhatsApp number" value={waPhone} onChangeText={setWaPhone} placeholder="10-digit mobile" keyboardType="phone-pad" />
+            <NBInput label="Customer mobile (WhatsApp / SMS)" value={waPhone} onChangeText={setWaPhone} placeholder="10-digit mobile" keyboardType="phone-pad" />
           </View>
           <NBButton title="💬 Send WhatsApp message" variant="lime" onPress={() => void sendWhatsApp()} style={{ marginTop: 8 }} />
+          <NBButton title="💬 Send invoice SMS" variant="outline" onPress={() => void sendSms()} style={{ marginTop: 8 }} />
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 6 }}>
-            Sends the bill summary + due + UPI id on WhatsApp. Use Share PDF to attach the file itself.
+            Sends the bill summary + due + UPI id on WhatsApp or SMS. Use Share PDF to attach the file itself.
           </Text>
         </NBCard>
 

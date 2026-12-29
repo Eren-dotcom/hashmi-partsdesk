@@ -6,23 +6,23 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import NetInfo from '@react-native-community/netinfo';
 import { AppState } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+// SecureStore is no longer used here (PIN unlock removed — see Session note).
 import {
   getCart,
   getSetting,
   getShopSettings,
-  hashPin,
   initDB,
-  listStaff,
   saveCart,
   saveShopSettings,
   setSetting,
-  verifyStaffPin,
 } from './db';
 import { getSyncSnapshot, syncNow, type SyncReport, type SyncStateName } from './sync';
 import type { CartLine, ShopSettings } from './types';
 import { tr, type Lang } from './i18n';
-import { round2 as round2Safe, uid } from './format';
+import { round2 as round2Safe } from './format';
+import type { CatalogueStatus } from './catalogue';
+import type { CatalogueFilters } from './semantic';
+import { bootProgressForStage, type BootStage } from './boot';
 
 export type RouteName =
   | 'Home' | 'Inventory' | 'Billing' | 'More'
@@ -30,7 +30,9 @@ export type RouteName =
   | 'LowStock' | 'Khata' | 'Suppliers' | 'SupplierOcr'
   | 'Returns' | 'Locations' | 'Transfer' | 'Labels'
   | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup'
-  | 'LinkImport' | 'Catalog' | 'BulkImport';
+  | 'LinkImport' | 'Catalog' | 'BulkImport'
+  | 'Catalogue' | 'CatalogueDetail'
+  | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock';
 
 export interface Route {
   name: RouteName;
@@ -62,10 +64,20 @@ export interface SyncUiStatus {
   pending: number;
   lastSyncAt: number;
   message: string;
+  /** Honest backend-card fields (from getSyncSnapshot). */
+  signedInEmail?: string | null;
+  stuck?: number;
+  lastError?: string;
 }
 
 interface StoreValue {
   ready: boolean;
+  /** Real startup progress for the loading screen (stage + 0..1 + error). */
+  bootStage: BootStage;
+  bootProgress: number;
+  bootError: string | null;
+  retryBoot: () => void;
+  continueAfterBootError: () => void;
   onboardingSeen: boolean | null;
   completeOnboarding: () => Promise<void>;
   route: Route;
@@ -75,12 +87,8 @@ interface StoreValue {
   resetTo: (name: RouteName, params?: Record<string, any>) => void;
   user: SessionUser | null;
   isOwner: boolean;
-  hasOwnerPin: boolean;
-  setupOwner: (pin: string, ownerName: string) => Promise<void>;
-  unlockOwner: (pin: string) => Promise<boolean>;
-  unlockStaff: (staffId: string, pin: string) => Promise<boolean>;
+  // No PIN unlock exists (v1.1.3+): owner/staff is a role switch, not a lock screen.
   lock: () => void;
-  changeOwnerPin: (current: string, next: string) => Promise<boolean>;
   switchToOwner: () => void;
   settings: ShopSettings | null;
   reloadSettings: () => Promise<void>;
@@ -102,6 +110,13 @@ interface StoreValue {
   openScanner: (req: ScannerRequest) => void;
   closeScanner: () => void;
   syncStatus: SyncUiStatus;
+  catalogueStatus: CatalogueStatus;
+  catalogueRetry: () => void;
+  /** Shared catalogue filters (Year/Type/Model/Part brand/Vehicle brand) —
+   *  one state for Catalogue, Inventory catalogue hits and the scanner. */
+  catalogueFilters: CatalogueFilters;
+  setCatalogueFilters: (f: CatalogueFilters) => void;
+  clearCatalogueFilters: () => void;
   refreshSyncStatus: () => Promise<void>;
   runSync: (fullBackup?: boolean, force?: boolean) => Promise<SyncReport | undefined>;
 }
@@ -115,20 +130,40 @@ export function useStore(): StoreValue {
 }
 
 const TAB_ROOTS: RouteName[] = ['Home', 'Inventory', 'Billing', 'More'];
-const OWNER_SALT_KEY = 'hashmi_owner_salt';
-const OWNER_HASH_KEY = 'hashmi_owner_pin_hash';
+// The old owner-PIN SecureStore keys (hashmi_owner_salt / hashmi_owner_pin_hash)
+// are intentionally no longer read or written. Any values stored by older
+// versions are left exactly as they are — only the dead gate code is gone.
 
 export function HashmiProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [bootStage, setBootStage] = useState<BootStage>('starting');
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const retryBoot = useCallback(() => {
+    setBootError(null);
+    setBootStage('starting');
+    setBootAttempt((a) => a + 1);
+  }, []);
+  const continueAfterBootError = useCallback(() => {
+    // Explicit user choice after a failed boot: open with safe defaults
+    // (per-action errors will surface honestly) instead of trapping them.
+    setBootError(null);
+    setBootStage('ready');
+    setOnboardingSeen(false);
+    setUser({ id: 'owner', name: 'Hashmi', role: 'owner' });
+    setReady(true);
+  }, []);
   const [stack, setStack] = useState<Route[]>([{ name: 'Home', params: {} }]);
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [hasOwnerPin, setHasOwnerPin] = useState(false);
   const [onboardingSeen, setOnboardingSeen] = useState<boolean | null>(null);
   const [settings, setSettings] = useState<ShopSettings | null>(null);
   const [cart, setCartState] = useState<CartLine[]>([]);
   const [version, setVersion] = useState(0);
   const [toastState, setToastState] = useState<{ msg: string; key: number } | null>(null);
   const [scanner, setScanner] = useState<ScannerRequest | null>(null);
+  const [catalogueStatus, setCatalogueStatus] = useState<CatalogueStatus>({
+    stage: 'idle', progress: 0, count: 0, error: '', marker: '',
+  });
   const [syncStatus, setSyncStatus] = useState<SyncUiStatus>({
     state: 'pending', pending: 0, lastSyncAt: 0, message: '',
   });
@@ -151,8 +186,27 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
         pending: snap.pending,
         lastSyncAt: snap.lastSyncAt,
         message: prev.message,
+        signedInEmail: snap.signedInEmail,
+        stuck: snap.stuck,
+        lastError: snap.lastError,
       }));
     } catch { /* keep previous */ }
+  }, []);
+
+  const [catalogueFilters, setCatalogueFiltersState] = useState<CatalogueFilters>({});
+  const setCatalogueFilters = useCallback((f: CatalogueFilters) => setCatalogueFiltersState(f || {}), []);
+  const clearCatalogueFilters = useCallback(() => setCatalogueFiltersState({}), []);
+
+  const catalogueRetry = useCallback(() => {
+    void import('./catalogue').then((m) => {
+      m.subscribeCatalogue(setCatalogueStatus);
+      // A23: never leave an unhandled rejection. Extraction failure is
+      // surfaced through catalogue status (the Catalogue screen shows retry).
+      void m.reextractCatalogue().catch(() => undefined);
+    }).catch(() => {
+      // A23: honest failure toast instead of a silent swallow.
+      toast('Catalogue failed to load \u2014 check storage space, then tap retry');
+    });
   }, []);
 
   const runSync = useCallback(async (fullBackup?: boolean, force?: boolean) => {
@@ -180,32 +234,42 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
+        if (!cancelled) setBootStage('database');
         await initDB();
+        if (!cancelled) setBootStage('shop');
         const s = await getShopSettings();
         const c = await getCart();
-        const salt = await SecureStore.getItemAsync(OWNER_SALT_KEY).catch(() => null);
         const obSeen = await getSetting('onboarding_seen', '').catch(() => '');
         if (!cancelled) {
           setSettings(s);
           setCartState(c);
-          setHasOwnerPin(!!salt);
           // v1.1.3: no launch PIN gate — open straight into Owner view.
           setUser({ id: 'owner', name: s.shopName || (s.ownerName && !s.ownerName.includes('@') ? s.ownerName : '') || 'Hashmi', role: 'owner' });
           setOnboardingSeen(obSeen === '1');
         }
-      } catch {
-        // DB init failure: still open the gate (onboarding/PIN will surface
-        // per-action errors) instead of trapping the user on the splash.
-        if (!cancelled) { setOnboardingSeen(false); setHasOwnerPin(false); setUser({ id: 'owner', name: 'Hashmi', role: 'owner' }); }
+      } catch (e: any) {
+        // Honest boot failure: the loading screen shows the real error with
+        // Retry / Continue-anyway — never a silent trap or a fake-ready app.
+        if (!cancelled) {
+          setBootError(e?.message ? String(e.message) : 'Could not open the shop database on this device.');
+        }
       } finally {
-        if (!cancelled) setReady(true);
+        if (!cancelled && !bootError) { setBootStage('ready'); setReady(true); }
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [bootAttempt]);
 
   useEffect(() => {
     if (!ready) return;
+    // Bundled offline catalogue: extract/validate in the background on first
+    // launch (progress surfaces on Dashboard + Catalogue). Never blocks the app.
+    let unsubCatalogue: (() => void) | undefined;
+    void import('./catalogue').then((m) => {
+      unsubCatalogue = m.subscribeCatalogue(setCatalogueStatus);
+      setCatalogueStatus(m.getCatalogueStatus());
+      void m.ensureCatalogue();
+    }).catch(() => undefined);
     void refreshSyncStatus();
     // Sync on launch when online (previously only on offline→online toggles,
     // so a fresh launch with pending changes never synced until reconnect).
@@ -226,7 +290,7 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
       }
       wasOffline.current = !online;
     });
-    return () => { unsub(); appSub.remove(); };
+    return () => { unsub(); appSub.remove(); if (unsubCatalogue) unsubCatalogue(); };
   }, [ready, refreshSyncStatus, runSync]);
 
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -252,36 +316,14 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     setStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
   }, []);
 
-  // ── Session / PINs ──────────────────────────────────────────────────────────
-  const setupOwner = useCallback(async (pin: string, ownerName: string) => {
-    const salt = uid();
-    await SecureStore.setItemAsync(OWNER_SALT_KEY, salt);
-    await SecureStore.setItemAsync(OWNER_HASH_KEY, hashPin(pin, salt));
-    setHasOwnerPin(true);
-    const name = ownerName.trim() || 'Hashmi';
-    await saveShopSettings({ ownerName: name });
-    await reloadSettings();
-    setUser({ id: 'owner', name, role: 'owner' });
-  }, [reloadSettings]);
-
-  const unlockOwner = useCallback(async (pin: string) => {
-    const salt = await SecureStore.getItemAsync(OWNER_SALT_KEY).catch(() => null);
-    const hash = await SecureStore.getItemAsync(OWNER_HASH_KEY).catch(() => null);
-    if (!salt || !hash) return false;
-    if (hashPin(pin, salt) !== hash) return false;
-    const s = await getShopSettings().catch(() => null);
-    setUser({ id: 'owner', name: s?.shopName || (s?.ownerName && !s.ownerName.includes('@') ? s.ownerName : '') || 'Hashmi', role: 'owner' });
-    return true;
-  }, []);
-
-  const unlockStaff = useCallback(async (staffId: string, pin: string) => {
-    const ok = await verifyStaffPin(staffId, pin).catch(() => false);
-    if (!ok) return false;
-    const staff = await listStaff().catch(() => []);
-    const m = staff.find((x) => x.id === staffId);
-    setUser({ id: staffId, name: m?.name || 'Staff', role: 'staff' });
-    return true;
-  }, []);
+  // ── Session / roles ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  // A4/A19 (v1.2.1 audit fix): there is NO PIN lock screen. The PinGate screen
+  // and its setupOwner/unlockOwner/unlockStaff/changeOwnerPin API were dead
+  // code (zero callers outside PinGate — grep-verified) and have been deleted.
+  // Owner/staff is a role SWITCH (switchToOwner below), never an auth gate.
+  // Stored PIN hashes are untouched: hashPin and existing SecureStore/DB
+  // values are not modified; this provider simply no longer reads them.
+  // Staff PINs remain managed and verified in the Staff screen (db.ts).
 
   const lock = useCallback(() => {
     setUser(null);
@@ -297,14 +339,6 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => setUser({ id: 'owner', name: 'Hashmi', role: 'owner' }));
   }, []);
 
-  const changeOwnerPin = useCallback(async (current: string, next: string) => {
-    const ok = await unlockOwner(current);
-    if (!ok) return false;
-    const salt = await SecureStore.getItemAsync(OWNER_SALT_KEY);
-    if (!salt) return false;
-    await SecureStore.setItemAsync(OWNER_HASH_KEY, hashPin(next, salt));
-    return true;
-  }, [unlockOwner]);
 
 
   // ── Settings / language ─────────────────────────────────────────────────────
@@ -371,15 +405,17 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value: StoreValue = {
-    ready, onboardingSeen, completeOnboarding, route, navDepth: stack.length, navigate, goBack, resetTo,
-    user, isOwner: user?.role === 'owner', hasOwnerPin,
-    setupOwner, unlockOwner, unlockStaff, lock, changeOwnerPin, switchToOwner,
+    ready, bootStage, bootProgress: bootProgressForStage(bootStage, ready), bootError, retryBoot, continueAfterBootError,
+    onboardingSeen, completeOnboarding, route, navDepth: stack.length, navigate, goBack, resetTo,
+    user, isOwner: user?.role === 'owner',
+    lock, switchToOwner,
     settings, reloadSettings, setLanguage, lang, t,
     cart, addToCart, setCartQty, setCartRate, removeFromCart, clearCart,
     version, bump, toast,
     toastMsg: toastState?.msg ?? null, toastKey: toastState?.key ?? 0,
     scanner, openScanner, closeScanner,
     syncStatus, refreshSyncStatus, runSync,
+    catalogueStatus, catalogueRetry, catalogueFilters, setCatalogueFilters, clearCatalogueFilters,
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

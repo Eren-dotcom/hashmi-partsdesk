@@ -1,7 +1,7 @@
 // ── Device & network services ──────────────────────────────────────────────────
 // Photos (persistent copies), document picking, internet part search, OCR.space
 // invoice OCR, QR data URLs, PDF generation (expo-print), sharing, WhatsApp,
-// UPI links and Hindi/English speech. Everything here is a REAL call — errors
+// UPI links and Hindi/English text. Everything here is a REAL call — errors
 // are thrown/returned honestly, never replaced with invented data.
 
 import { Directory, File, Paths } from 'expo-file-system';
@@ -113,7 +113,12 @@ function guessMime(uri: string): string {
 export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | null> {
   if (source === 'camera') {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) return null;
+    if (!perm.granted) {
+      // Honest denial (never a silent no-op): say what happened + the fix.
+      throw new Error(perm.canAskAgain
+        ? 'Camera permission was denied. Tap again and choose Allow — or open Android Settings → Apps → Hashmi → Permissions and allow Camera.'
+        : 'Camera permission is turned off for Hashmi. Open Android Settings → Apps → Hashmi → Permissions and allow Camera, then try again — or use Gallery / type the code manually.');
+    }
     const res = await ImagePicker.launchCameraAsync({
       mediaTypes: 'images', quality: 0.7, allowsEditing: false,
     });
@@ -122,7 +127,9 @@ export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | 
   }
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) {
-    // Fall through: launch may still surface the system picker on Android.
+    throw new Error(perm.canAskAgain
+      ? 'Photos permission was denied. Tap again and choose Allow — or open Android Settings → Apps → Hashmi → Permissions and allow Photos.'
+      : 'Photos permission is turned off for Hashmi. Open Android Settings → Apps → Hashmi → Permissions and allow Photos, then try again — or take a photo with the camera instead.');
   }
   const res = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: 'images', quality: 0.7, allowsEditing: false,
@@ -142,19 +149,39 @@ export async function scanInvoiceDocument(): Promise<string | null> {
   }
 }
 
-export async function pickDocumentFile(types: string[]): Promise<{ uri: string; name: string } | null> {
+export async function pickDocumentFile(types: string[]): Promise<{ uri: string; name: string; size?: number } | null> {
   const res = await DocumentPicker.getDocumentAsync({
     type: types,
     copyToCacheDirectory: true,
     multiple: false,
   });
   if (res.canceled || !res.assets?.length) return null;
-  return { uri: res.assets[0].uri, name: res.assets[0].name || 'file' };
+  const a = res.assets[0];
+  return { uri: a.uri, name: a.name || 'file', size: typeof a.size === 'number' ? a.size : undefined };
 }
+
+/** A8: backups over 32 MB are refused by SIZE before any read/parse (real
+ *  Hashmi backups are ~1–2 MB). Keep in sync with BACKUP_MAX_BYTES in db.ts,
+ *  which re-checks the parsed data at the write choke point. */
+export const BACKUP_PICK_MAX_BYTES = 32 * 1024 * 1024;
 
 export async function pickBackupJson(): Promise<any> {
   const picked = await pickDocumentFile(['application/json', 'text/plain', '*/*']);
   if (!picked) return null;
+  // Stat BEFORE reading: picker asset size first, else File info. If stat is
+  // unavailable we fall through to the read — importAllData still enforces
+  // the same cap before any database write — but an oversized file that we
+  // CAN measure is rejected here, unread.
+  let size = picked.size;
+  if (typeof size !== 'number') {
+    try {
+      const info = new File(picked.uri).info();
+      if (info?.exists && typeof info.size === 'number') size = info.size;
+    } catch { /* stat unavailable — the db.ts guard still applies */ }
+  }
+  if (typeof size === 'number' && size > BACKUP_PICK_MAX_BYTES) {
+    throw new Error('That backup is larger than 32 MB — import cancelled before reading. (Real Hashmi backups are usually under 2 MB.)');
+  }
   const text = await readTextFile(picked.uri);
   return JSON.parse(text);
 }
@@ -353,6 +380,64 @@ export interface OcrLine {
 export interface OcrResult {
   lines: OcrLine[];
   rawText: string;
+  /** Which engine actually read the image (honest labelling in review UI). */
+  source?: 'mlkit-latin' | 'mlkit-devanagari' | 'cloud';
+  sourceLabel?: string;
+}
+
+/**
+ * OFFLINE-FIRST OCR: Google ML Kit on-device runs first (Latin bundled; the
+ * Devanagari script is tried when `script` asks for Hindi). The cloud OCR
+ * (ocrImageFile) is used ONLY when ML Kit is unavailable in this build or
+ * yields nothing usable — and the result is labelled with its true source.
+ * Callers MUST show the editable review screen; nothing here saves anything.
+ */
+export async function ocrImageSmart(
+  uri: string,
+  apiKey: string,
+  opts: { script?: 'Latin' | 'Devanagari' } = {},
+): Promise<OcrResult> {
+  const [{ recognizeOnDevice }, { chooseOcrSource, ocrTextUsable }] = await Promise.all([
+    import('./mlkit'),
+    import('./features'),
+  ]);
+  const order: Array<'Latin' | 'Devanagari'> = opts.script === 'Devanagari' ? ['Devanagari', 'Latin'] : ['Latin'];
+  let mlkitText: string | null = null;
+  let mlkitSource: 'mlkit-latin' | 'mlkit-devanagari' | null = null;
+  for (const sc of order) {
+    const r = await recognizeOnDevice(uri, sc).catch(() => null);
+    if (r) {
+      mlkitText = r.text;
+      mlkitSource = r.source;
+      if (ocrTextUsable(r.text)) break;
+    }
+  }
+  let cloudText: string | null = null;
+  let cloudAttempted = false;
+  let cloudError = '';
+  if (!mlkitText || !ocrTextUsable(mlkitText)) {
+    cloudAttempted = true;
+    try {
+      const c = await ocrImageFile(uri, apiKey);
+      cloudText = c.rawText;
+    } catch (e: any) {
+      cloudError = e?.message || 'Cloud OCR unavailable';
+    }
+  }
+  const choice = chooseOcrSource({ mlkitText, mlkitSource, cloudText, cloudAttempted });
+  if (choice.source === 'none') {
+    throw new Error(
+      cloudError
+        ? `On-device OCR read nothing usable, and the cloud fallback failed (${cloudError}). Retake in daylight, or type the text manually below.`
+        : 'On-device OCR read no text from this image. Retake in daylight, or type the text manually below.',
+    );
+  }
+  return {
+    lines: parseOcrLines(choice.text),
+    rawText: choice.text,
+    source: choice.source === 'cloud' ? 'cloud' : choice.source,
+    sourceLabel: choice.label,
+  };
 }
 
 export async function ocrImageFile(uri: string, apiKey: string): Promise<OcrResult> {
@@ -382,7 +467,7 @@ export async function ocrImageFile(uri: string, apiKey: string): Promise<OcrResu
   }
   const text: string = j?.ParsedResults?.[0]?.ParsedText || '';
   if (!text.trim()) throw new Error('OCR read no text from this image. Retake in daylight or enter lines manually.');
-  return { lines: parseOcrLines(text), rawText: text };
+  return { lines: parseOcrLines(text), rawText: text, source: 'cloud', sourceLabel: 'Cloud OCR (OCR.space)' };
 }
 
 /** Heuristic line parser: "Brake Pad HS-BP-2041  4 x 850" / "Oil Filter 10 349.00". */
@@ -427,7 +512,8 @@ export function parseOcrLines(text: string): OcrLine[] {
  * asks for manual entry) — never invents a code.
  */
 export async function extractCodeFromImage(uri: string, apiKey: string): Promise<string> {
-  const { rawText } = await ocrImageFile(uri, apiKey);
+  // Offline-first: ML Kit reads the label on-device; cloud only if needed.
+  const { rawText } = await ocrImageSmart(uri, apiKey);
   const candidates = rawText.match(/[A-Za-z0-9][A-Za-z0-9\-_/]{3,31}/g) || [];
   const scored = candidates
     .map((c) => ({
@@ -592,11 +678,36 @@ export function simpleTableHtml(title: string, subtitle: string, headers: string
   <table><tr>${th}</tr>${trs}</table></body></html>`;
 }
 
-// ── WhatsApp / UPI / speech ────────────────────────────────────────────────────
+// ── WhatsApp / UPI ────────────────────────────────────────────────────
 export function whatsappLink(phone: string, message: string): string {
   const digits = (phone || '').replace(/\D/g, '');
   const intl = digits.length === 10 ? `91${digits}` : digits;
   return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+}
+
+export function smsLink(phone: string, message: string): string {
+  // Same normalisation as WhatsApp (10-digit Indian mobile -> +91), unencoded
+  // '+' kept for tel/SMS URIs. Body always URL-encoded.
+  const raw = (phone || '').trim();
+  const digits = raw.replace(/\D/g, '');
+  let intl = digits;
+  if (digits.length === 10) intl = `91${digits}`;
+  const prefix = intl.startsWith('+') ? '' : '+';
+  return `sms:${prefix}${intl.replace(/^\+/, '')}?body=${encodeURIComponent(message)}`;
+}
+
+export async function openSms(phone: string, message: string): Promise<boolean> {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length < 10) return false;
+  try {
+    const link = smsLink(phone, message);
+    const can = await Linking.canOpenURL(link).catch(() => false);
+    if (!can) return false;
+    await Linking.openURL(link);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function openWhatsApp(phone: string, message: string): Promise<boolean> {

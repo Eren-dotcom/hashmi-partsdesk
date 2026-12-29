@@ -236,6 +236,14 @@ export function EarningsScreen() {
               </Text>
             </NBCard>
 
+            <NBCard style={{ backgroundColor: COLORS.limeSoft, gap: 6 }}>
+              <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>Daily Closing card</Text>
+              <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+                Profit, cash, UPI, card, credit collected and new udhaar for one day — with PDF share.
+              </Text>
+              <NBButton title="Open Daily Closing →" variant="black" onPress={() => store.navigate('DailyClosing', {})} />
+            </NBCard>
+
             <NBCard>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>DAILY SALES</Text>

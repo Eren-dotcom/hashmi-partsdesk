@@ -3,20 +3,25 @@
 
 export const COLORS = {
   lime: '#C8FF00',
-  black: '#0A0A0A',
+  black: '#0D0D0F', // Deep Black (board HM-2024-V2)
   white: '#FFFFFF',
-  purple: '#7B2FFF',
+  purple: '#7C3AED',
   purpleDark: '#5E1FD6',
-  bg: '#F2F2ED',
+  bg: '#FAFAF7', // Off-White (board HM-2024-V2)
   red: '#E5484D',
-  muted: '#6B6B64',
-  borderSoft: '#E3E3DA',
+  muted: '#6F6F68',
+  borderSoft: '#E8E6DF',
+  limeSoft: '#F4FFD6',
+  // Loading/splash screen (dark premium frame around the approved logo).
+  splashBg: '#0D0D0F',
+  splashTrack: '#2B2B24',
+  splashMuted: '#9C9C90',
 };
 
-export const APP_TAGLINE = 'Stock. Scan. Sell. Sorted.';
+export const APP_TAGLINE = 'Stock • Scan • Sell • Sorted';
 export const APP_NAME = 'Hashmi';
 export const APP_SUBTITLE = 'Mechanical & Car Spare Parts';
-export const APP_VERSION = '1.1.3';
+export const APP_VERSION = '1.2.1';
 export const PACKAGE_ID = 'com.hashmi.inventory';
 export const LOCAL_SHOP_ID = 'local-shop';
 

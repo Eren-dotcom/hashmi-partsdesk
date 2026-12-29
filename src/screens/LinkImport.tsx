@@ -243,7 +243,6 @@ export function LinkImportScreen() {
             <NBCard style={{ gap: 8 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Sticker text={`SOURCE · ${meta.domain.toUpperCase()}`} variant="purple" />
-                <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{dateTimeFmt(fetchedAt)}</Text>
               </View>
               <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
                 {meta.image ? (
@@ -296,7 +295,7 @@ export function LinkImportScreen() {
                 <NBInput label="Price ₹" value={review.price} onChangeText={(v) => setReview({ ...review, price: v })} keyboardType="decimal-pad" placeholder={meta.price ? String(meta.price) : '0'} style={{ marginTop: 8 }} />
               </View>
               <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ width: 120 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <NBInput label="Qty (stock IN)" value={review.qty} onChangeText={(v) => setReview({ ...review, qty: v })} keyboardType="number-pad" placeholder="1" />
                 </View>
                 <View style={{ flex: 1 }}>

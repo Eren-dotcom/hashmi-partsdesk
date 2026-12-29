@@ -9,26 +9,38 @@
 // Deletes travel as soft-delete tombstones (deleted_at) so they propagate;
 // a legacy hard-'delete' outbox op is still flushed correctly if queued.
 // Nothing here fakes success — failures stay queued with the pending count.
+//
+// CATALOGUE SEPARATION (v1.2.1): the part catalogue (seed/import/reference
+// rows) is device-local reference data and NEVER syncs — it is not pulled,
+// not pushed, and must never enter the outbox (db.ts enforces this too).
+// Only inventory-originated data (items, ledger, invoices, khata, …) syncs.
+// 'Add to Inventory' copies a catalogue part into `items` first; that copy
+// is what syncs.
+//
+// OUTBOX POISON POLICY: a row that keeps failing (attempts >= 8) is SKIPPED
+// and left queued — it no longer blocks every row behind it (the old code
+// aborted the whole push at the first error, wedging the queue forever).
+// Manual "Sync Now" resets attempts and gives stuck rows one more try.
 
 import {
   applyRemoteRow,
+  cappedWatermark,
   bumpOutbox,
-  dedupeCatalogLocal,
-  getSetting,
-  setSetting,
   deleteOutbox,
   enqueueAllForPush,
   getLastPullMap,
   getLastSyncAt,
+  getOutboxHealth,
   listOutbox,
   pendingOutboxCount,
+  pullWindowStart,
   recomputeAllQty,
   recalcAllCustomerDues,
   resetOutboxAttempts,
   setLastPullMap,
   setLastSyncAt,
 } from './db';
-import { getSupabaseClient, resolveShopId, uploadPhotoToStorage } from './supabase';
+import { currentUserEmail, getSupabaseClient, resolveShopId, uploadPhotoToStorage } from './supabase';
 
 export type SyncStateName =
   | 'not-configured'
@@ -45,10 +57,16 @@ export interface SyncReport {
   pulled: number;
   pending: number;
   lastSyncAt: number;
+  /** Rows that failed on THIS run (queue continues past them). */
+  failed?: number;
+  /** Rows stuck at the attempt ceiling (skipped until a manual force-sync). */
+  stuck?: number;
 }
 
+export const OUTBOX_MAX_ATTEMPTS = 8;
+
 const PULL_ORDER = [
-  'suppliers', 'customers', 'items', 'part_catalog', 'stock_ledger',
+  'suppliers', 'customers', 'items', 'stock_ledger',
   'purchase_orders', 'po_lines', 'supplier_invoices',
   'invoices', 'invoice_lines', 'khata_entries',
   'returns', 'locations', 'stock_transfers', 'daily_closings', 'supplier_payments',
@@ -61,14 +79,25 @@ function isNetworkError(msg: string): boolean {
   return /network|fetch|internet|connection|timeout|timed out|failed to fetch|econn/i.test(msg);
 }
 
-async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: number; error?: string }> {
+async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: number; failed: number; stuck: number; firstError?: string }> {
   const client = await getSupabaseClient();
-  if (!client) return { pushed: 0, error: 'Backend not connected' };
+  if (!client) return { pushed: 0, failed: 0, stuck: 0, firstError: 'Backend not connected' };
   const entries = await listOutbox(1000);
-  const catalogEnabled = (await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0';
   let pushed = 0;
+  let failed = 0;
+  let stuck = 0;
+  let firstError: string | undefined;
   for (const e of entries) {
-    if (e.tableName === 'part_catalog' && !catalogEnabled) continue; // toggle off: leave pending
+    // Catalogue rows are device-local reference data — never pushed. If any
+    // legacy row is still queued, drop it silently instead of syncing it.
+    if (e.tableName === 'part_catalog') {
+      await deleteOutbox([e.id]).catch(() => undefined);
+      continue;
+    }
+    // Poison-row policy: repeatedly-failing rows are skipped (left queued
+    // with their error recorded) so healthy rows behind them still sync.
+    // A manual force-sync resets attempts and retries them.
+    if (e.attempts >= OUTBOX_MAX_ATTEMPTS) { stuck++; continue; }
     if (!(client as any).from(e.tableName)) continue;
     let payload: Record<string, any> = {};
     try { payload = JSON.parse(e.payload || '{}'); } catch { payload = {}; }
@@ -78,16 +107,15 @@ async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: num
       // Quantity travels ONLY as stock_ledger rows — never as a qty overwrite.
       delete payload.qty;
     }
-    const { error } = e.op === 'delete'
-      ? await client.from(e.tableName).delete().eq('id', e.recordId)
-      : await client.from(e.tableName).upsert(payload, { onConflict: 'id' });
-    if (error) {
-      await bumpOutbox(e.id, error.message);
-      return { pushed, error: error.message };
-    }
-    // Best-effort photo mirror to Storage (rows already synced honestly above;
-    // a photo failure never blocks or fakes the row sync, and the local file
-    // always remains on the phone).
+    // A3 + A2 (photo handling, before the row upsert):
+    // • A device-local file:// photo URI is meaningless on other phones, so
+    //   it is stripped to null for the row push. The receiving side treats a
+    //   null remote photo as "no information" and keeps its own local photo
+    //   (applyRemoteRow) — a null can never erase a phone's photo.
+    // • The file itself is mirrored best-effort to shared Storage under the
+    //   SHOP folder (${shopId}/…) so every shop member (owner + staff) can
+    //   read it under the shop-aware storage policies. A non-file photo_uri
+    //   (already a storage path/URL) is left untouched.
     const photoUri = String(payload.photo_uri || '');
     if (
       e.op === 'upsert' &&
@@ -96,43 +124,91 @@ async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: num
     ) {
       try {
         const bucket = e.tableName === 'items' ? 'part-photos' : 'invoice-photos';
-        await uploadPhotoToStorage(bucket, `${userId}/${e.tableName}/${e.recordId}.jpg`, photoUri);
+        await uploadPhotoToStorage(bucket, `${shopId}/${e.tableName}/${e.recordId}.jpg`, photoUri);
       } catch { /* local photo remains the source of truth */ }
+      payload.photo_uri = null;
+    }
+    const { error } = e.op === 'delete'
+      ? await client.from(e.tableName).delete().eq('id', e.recordId)
+      : await client.from(e.tableName).upsert(payload, { onConflict: 'id' });
+    if (error) {
+      await bumpOutbox(e.id, error.message).catch(() => undefined);
+      failed++;
+      if (!firstError) firstError = `${e.tableName}: ${error.message}`;
+      continue; // ← the fix: record + move on, never abort the whole queue
     }
     await deleteOutbox([e.id]);
     pushed++;
   }
-  return { pushed };
+  return { pushed, failed, stuck, firstError };
 }
 
 async function pullAll(shopId: string): Promise<{ pulled: number; error?: string }> {
   const client = await getSupabaseClient();
   if (!client) return { pulled: 0, error: 'Backend not connected' };
   const lastPull = await getLastPullMap();
-  const catalogEnabled = (await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0';
+  const nowMs = Date.now();
   let pulled = 0;
   for (const table of PULL_ORDER) {
-    if (table === 'part_catalog' && !catalogEnabled) continue;
     const tsCol = CREATED_AT_TABLES.has(table) ? 'created_at' : 'updated_at';
-    const since = lastPull[table] || 0;
-    let query = client.from(table).select('*').order(tsCol, { ascending: true }).limit(1000);
-    if (since > 0) query = query.gt(tsCol, since);
-    query = query.eq('shop_id', shopId);
-    const { data, error } = await query;
-    if (error) return { pulled, error: `${table}: ${error.message}` };
-    let maxTs = since;
-    for (const row of data || []) {
-      const ts = +row[tsCol] || +row.created_at || 0;
-      if (ts > maxTs) maxTs = ts;
-      const res = await applyRemoteRow(table, row as Record<string, any>);
-      if (res === 'applied') pulled++;
+    // A1/A14 pull discipline:
+    // • The stored watermark is capped at local now — a future-stamped
+    //   watermark (fast device clock) can never strand rows.
+    // • Each pull starts at watermark − 5 min OVERLAP, so boundary rows are
+    //   re-checked (applyRemoteRow is idempotent, LWW by updated_at).
+    // • Pages are DRAINED with a composite (ts, id) cursor ordered by
+    //   (tsCol, id): tables larger than one 1000-row page are fully pulled
+    //   (previously truncated), and same-ts rows at a page boundary can
+    //   never be skipped. No schema/server change needed — id is the PK.
+    // • The persisted watermark never exceeds local now.
+    const capped = cappedWatermark(lastPull[table] || 0, nowMs);
+    let afterTs = pullWindowStart(lastPull[table] || 0, nowMs);
+    let afterId: string | null = null;
+    let maxTs = capped;
+    for (let page = 0; page < 200; page++) {
+      let query = client.from(table).select('*').eq('shop_id', shopId);
+      if (afterId) {
+        // Composite cursor: strictly after (afterTs, afterId) in (ts, id) order.
+        // afterId is validated to uuid characters below, so the or-filter
+        // string cannot break out of its value.
+        query = query.or(`${tsCol}.gt.${afterTs},and(${tsCol}.eq.${afterTs},id.gt.${afterId})`);
+      } else {
+        query = query.gte(tsCol, afterTs);
+      }
+      const { data, error } = await query
+        .order(tsCol, { ascending: true })
+        .order('id', { ascending: true })
+        .limit(1000);
+      if (error) return { pulled, error: `${table}: ${error.message}` };
+      const rows = data || [];
+      if (!rows.length) break;
+      for (const row of rows) {
+        const ts = +row[tsCol] || +row.created_at || 0;
+        if (ts > maxTs) maxTs = ts;
+        const res = await applyRemoteRow(table, row as Record<string, any>);
+        if (res === 'applied') pulled++;
+      }
+      if (rows.length < 1000) break;
+      const last: any = rows[rows.length - 1];
+      const lastTs = +last[tsCol] || +last.created_at || 0;
+      const lastId = String(last.id || '');
+      if (/^[0-9a-fA-F-]{8,}$/.test(lastId)) {
+        afterTs = lastTs;
+        afterId = lastId;
+      } else {
+        // Non-uuid id (does not occur in this app): fall back to ts+1. The
+        // overlap window re-covers skipped same-ts rows on a later sync as
+        // long as the watermark stays behind them — here maxTs only advances
+        // to rows actually applied, and the fallback keeps it moving.
+        afterTs = lastTs + 1;
+        afterId = null;
+      }
     }
-    lastPull[table] = maxTs;
+    lastPull[table] = Math.min(maxTs, nowMs);
   }
   await setLastPullMap(lastPull);
-  // Catalog rows created independently on both phones converge by normalized
-  // code/OEM/SKU here (newest wins, blanks filled) — see dedupeCatalogLocal.
-  if (catalogEnabled) await dedupeCatalogLocal().catch(() => 0);
+  // (Catalogue reference data is device-local and intentionally not pulled —
+  // each phone keeps its own seed/catalogue copy; see header note.)
   // Quantities and customer dues are always re-derived locally after a pull
   // (ledger Σdelta / khata Σamount) — never trusted from remote payloads.
   await recalcAllCustomerDues();
@@ -165,18 +241,9 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
   }
   try {
     if (opts.fullBackup) await enqueueAllForPush();
-    // Retry backoff: after repeated push failures the automatic path pauses
-    // instead of hammering the server; a manual Sync Now (force) retries.
-    if (!opts.force && !opts.fullBackup) {
-      const head = await listOutbox(1);
-      if (head.length && head[0].attempts >= 4) {
-        return {
-          state: 'error',
-          message: `Sync paused after repeated failures (${head[0].lastError || 'network'}). Tap Sync Now in Settings to force a retry.`,
-          pushed: 0, pulled: 0, pending: pending0, lastSyncAt: lastSyncAt0,
-        };
-      }
-    }
+    // Poison rows at the attempt ceiling are skipped inside pushOutbox, so
+    // there is no head-of-line pause anymore. A manual Sync Now (force)
+    // resets attempts and retries everything once.
     if (opts.force || opts.fullBackup) await resetOutboxAttempts();
     const pull1 = await pullAll(shopId);
     if (pull1.error) {
@@ -187,26 +254,29 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
       };
     }
     const push = await pushOutbox(shopId, user.id);
-    if (push.error) {
+    if (push.failed > 0) {
+      const net = isNetworkError(push.firstError || '');
       return {
-        state: isNetworkError(push.error) ? 'offline' : 'error',
-        message: `Push failed — ${push.error}`,
-        pushed: push.pushed, pulled: pull1.pulled, pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
+        state: net ? 'offline' : 'error',
+        message: `Push incomplete — ${push.firstError || 'some changes failed'}. ${push.pushed} synced, ${push.failed} failed this run (kept queued), ${push.stuck} stuck. Fix the cause, then tap Sync Now.`,
+        pushed: push.pushed, pulled: pull1.pulled, failed: push.failed, stuck: push.stuck,
+        pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
       };
     }
     const pull2 = await pullAll(shopId).catch(() => ({ pulled: 0 }));
     const now = Date.now();
     await setLastSyncAt(now);
-    if ((await getSetting('catalog_sync_enabled', '1').catch(() => '1')) !== '0') {
-      await setSetting('catalog_last_sync_at', String(now)).catch(() => undefined);
-    }
     const pending = await pendingOutboxCount();
+    const stuckNote = push.stuck > 0
+      ? ` ${push.stuck} stuck change(s) were skipped — tap Sync Now in Settings to retry them.`
+      : '';
     return {
       state: 'synced',
-      message: `Synced ${push.pushed} change(s), pulled ${pull1.pulled + (pull2.pulled || 0)} record(s)`,
+      message: `Synced ${push.pushed} change(s), pulled ${pull1.pulled + (pull2.pulled || 0)} record(s)${stuckNote}`,
       pushed: push.pushed,
       pulled: pull1.pulled + (pull2.pulled || 0),
       pending,
+      stuck: push.stuck,
       lastSyncAt: now,
     };
   } catch (err: any) {
@@ -220,11 +290,27 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
 }
 
 /** Status snapshot for the UI badge. Never reports "synced" without a real sync. */
-export async function getSyncSnapshot(): Promise<{ pending: number; lastSyncAt: number; configured: boolean }> {
+export interface SyncSnapshot {
+  pending: number;
+  stuck: number;
+  lastSyncAt: number;
+  configured: boolean;
+  signedInEmail: string | null;
+  lastError: string;
+}
+
+/** Honest status for the Backend card + dashboard badge: never claims
+ *  "connected"/"synced" without a real client and session behind it. */
+export async function getSyncSnapshot(): Promise<SyncSnapshot> {
   const client = await getSupabaseClient();
+  const health = await getOutboxHealth().catch(() => ({ pending: 0, stuck: 0, lastError: '', maxAttempts: 0 }));
+  const signedInEmail = client ? await currentUserEmail().catch(() => null) : null;
   return {
-    pending: await pendingOutboxCount(),
+    pending: health.pending,
+    stuck: health.stuck,
     lastSyncAt: await getLastSyncAt(),
     configured: !!client,
+    signedInEmail,
+    lastError: health.lastError,
   };
 }

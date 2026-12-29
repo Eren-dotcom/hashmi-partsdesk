@@ -45,16 +45,7 @@ export function OnboardingScreen() {
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Sticker text="HASHMI" variant="lime" />
         {!last ? (
-          <Pressable
-            onPress={finish}
-            style={{
-              minHeight: 44, paddingHorizontal: 14, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
-              backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
-          >
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>SKIP →</Text>
-          </Pressable>
+          <NBButton title="SKIP →" variant="white" small onPress={finish} style={{ paddingHorizontal: 14 }} textStyle={{ fontSize: 13 }} />
         ) : <View style={{ width: 44 }} />}
       </View>
 
@@ -90,7 +81,7 @@ export function OnboardingScreen() {
         textStyle={{ fontSize: 17 }}
       />
       <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.muted, textAlign: 'center', marginTop: 10 }}>
-        Stock. Scan. Sell. Sorted. · Works fully offline
+        Stock • Scan • Sell • Sorted · Works fully offline
       </Text>
     </View>
   );

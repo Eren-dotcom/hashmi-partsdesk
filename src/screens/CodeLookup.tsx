@@ -16,10 +16,12 @@ import {
   type LookupCandidate, type LookupOutcome, type LookupStepResult, type StepKey,
 } from '../lookup';
 import { dateFmt, inr, parseMoney, parseQty, splitCodeTokens, tokenKindLabel, type CodeTokenKind } from '../format';
+import { generateSku } from '../semantic';
 import type { Item } from '../types';
 
 const STEP_LABELS: Record<StepKey, string> = {
   local: 'Your inventory',
+  catalogue: 'Offline catalogue (bundled, works offline)',
   catalog: 'Part catalog (saved knowledge)',
   cache: 'Saved cache',
   payload: 'Code payload (QR / GS1)',
@@ -27,12 +29,16 @@ const STEP_LABELS: Record<StepKey, string> = {
   opengtin: 'OpenGTIN',
   web: 'Web search (DuckDuckGo)',
 };
-const STEP_ORDER: StepKey[] = ['local', 'catalog', 'cache', 'payload', 'upcitemdb', 'opengtin', 'web'];
+const STEP_ORDER: StepKey[] = ['local', 'catalogue', 'catalog', 'cache', 'payload', 'upcitemdb', 'opengtin', 'web'];
 const pendingSteps = (): LookupStepResult[] => STEP_ORDER.map((step) => ({ step, status: 'pending' }));
 
 interface ReviewState {
   name: string; brand: string; category: string; fitment: string; oem: string;
   sku: string; barcode: string; price: string; notes: string;
+  mrp: string; hsn: string; unit: string; subCategory: string;
+  warehouse: string; rack: string; shelf: string; bin: string;
+  locationReason?: string;
+  make: string; model: string; year: string;
   imageUrl?: string; localImageUri?: string; sourceLabel: string;
 }
 
@@ -44,6 +50,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const [steps, setSteps] = useState<LookupStepResult[]>(pendingSteps);
   const [candidates, setCandidates] = useState<LookupCandidate[]>([]);
   const [localItem, setLocalItem] = useState<Item | null>(null);
+  const [localSiblings, setLocalSiblings] = useState<Item[] | null>(null);
   const [running, setRunning] = useState(false);
   const [ranOnce, setRanOnce] = useState(false);
   const [fromCacheAt, setFromCacheAt] = useState<number | null>(null);
@@ -96,9 +103,11 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     setSteps(pendingSteps());
     setCandidates([]);
     setLocalItem(null);
+    setLocalSiblings(null);
     setFromCacheAt(null);
     const outcome = await runWaterfall(searchCode, {
       ignoreCache,
+      catalogueFilters: store.catalogueFilters,
       isCancelled: () => cancelledRef.current,
       onStep: upsertStep,
     }).catch(() => null);
@@ -109,10 +118,17 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
     setRunning(false);
     if (outcome.localItem) {
       setLocalItem(outcome.localItem);
-      store.toast(`Found in your inventory — ${outcome.localItem.name}`);
-      navTimerRef.current = setTimeout(() => {
-        if (!cancelledRef.current) store.navigate('ItemDetail', { itemId: outcome.localItem!.id });
-      }, 750);
+      if (outcome.localSiblings && outcome.localSiblings.length > 1) {
+        // A12: several parts share this code — show the chooser card below
+        // and do NOT auto-open the first twin.
+        setLocalSiblings(outcome.localSiblings);
+        store.toast('Multiple parts share this code — pick the right one');
+      } else {
+        store.toast(`Found in your inventory — ${outcome.localItem.name}`);
+        navTimerRef.current = setTimeout(() => {
+          if (!cancelledRef.current) store.navigate('ItemDetail', { itemId: outcome.localItem!.id });
+        }, 750);
+      }
     }
   }, [searchCode, store, upsertStep]);
 
@@ -147,9 +163,17 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       category: c.category || '',
       fitment: c.fitment || '',
       oem: c.oem || oemToken,
-      sku: c.sku || skuToken || searchCode,
+      sku: c.sku || skuToken || searchCode || generateSku(c, searchCode),
       barcode: c.gtin || barcodeToken || (searchKind === 'barcode' ? searchCode : ''),
       price: c.price ? String(c.price) : '',
+      mrp: c.mrp ? String(c.mrp) : '',
+      hsn: c.hsn || '',
+      unit: c.unit || '',
+      subCategory: c.subCategory || '',
+      warehouse: c.warehouse || '',
+      rack: c.rack || '', shelf: c.shelf || '', bin: c.bin || '',
+      locationReason: c.locationReason,
+      make: c.make || '', model: c.model || '', year: c.year || '',
       notes: notesFor(c),
       imageUrl: c.imageUrl,
       sourceLabel: `${c.source}${c.sourceDetail ? ` · ${c.sourceDetail}` : ''} · ${c.confidence} confidence`,
@@ -229,7 +253,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       }
       const item = await addItem({
         name: review.name.trim(),
-        sku: review.sku.trim() || skuToken || searchCode,
+        sku: review.sku.trim() || skuToken || searchCode || generateSku({ oem: review.oem, barcode: review.barcode, name: review.name }),
         oem: review.oem.trim() || oemToken,
         barcode: review.barcode.trim() || barcodeToken || (searchKind === 'barcode' ? searchCode : ''),
         brand: review.brand.trim(),
@@ -238,10 +262,13 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         purchasePrice: 0,
         sellingPrice: parseMoney(review.price),
         gstRate: 18,
-        hsn: '',
+        hsn: review.hsn.trim(),
         warrantyMonths: 0,
-        warehouse: 'Main Shop',
-        rack: '', shelf: '', bin: '',
+        warehouse: review.warehouse.trim() || 'Main Shop',
+        rack: review.rack.trim(), shelf: review.shelf.trim(), bin: review.bin.trim(),
+        mrp: parseMoney(review.mrp), unit: review.unit.trim() || 'pcs',
+        subCategory: review.subCategory.trim(),
+        make: review.make.trim(), model: review.model.trim(), year: review.year.trim(),
         minStockLevel: 5,
         photoUri,
         notes: review.notes,
@@ -249,6 +276,9 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
       await recordCodeMapping(searchCode, item.id).catch(() => undefined);
       if (review.sku.trim()) await recordCodeMapping(review.sku.trim(), item.id).catch(() => undefined);
       if (review.barcode.trim()) await recordCodeMapping(review.barcode.trim(), item.id).catch(() => undefined);
+      // Barcode learning: the saved item's barcode always becomes a learned
+      // scan alias, so the next scan of this barcode resolves instantly local-first.
+      if (item.barcode && item.barcode !== review.barcode.trim()) await recordCodeMapping(item.barcode, item.id).catch(() => undefined);
       await dequeueLookupCode(searchCode).catch(() => undefined);
       // Keep the catalog in sync with what the user just confirmed/edited.
       await upsertCatalogEntry({
@@ -323,8 +353,11 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
                       <Pressable
                         key={kk}
                         onPress={() => setTokenKinds((prev) => ({ ...prev, [t.token]: kk }))}
+                        hitSlop={{ top: 2, bottom: 2, left: 2, right: 2 }}
+                        android_ripple={{ color: 'rgba(10,10,10,0.14)' }}
+                        accessibilityRole="button" accessibilityLabel={tokenKindLabel(kk)} accessibilityState={{ selected: k === kk }}
                         style={{
-                          paddingHorizontal: 10, paddingVertical: 8, borderWidth: 3, borderColor: COLORS.black, borderRadius: 10,
+                          paddingHorizontal: 10, minHeight: 40, justifyContent: 'center', borderWidth: 3, borderColor: COLORS.black, borderRadius: 10,
                           backgroundColor: k === kk ? COLORS.lime : COLORS.white,
                         }}
                       >
@@ -364,8 +397,24 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
           ) : null}
         </NBCard>
 
-        {/* Local hit */}
-        {localItem ? (
+        {/* Local hit — or, when several parts share the code (A12), a picker */}
+        {localItem && localSiblings ? (
+          <NBCard style={{ backgroundColor: COLORS.lime, alignItems: 'flex-start', gap: 8 }}>
+            <Sticker text="MULTIPLE PARTS — PICK ONE" variant="black" />
+            <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>
+              {localSiblings.length} parts share this code. Tap the right one:
+            </Text>
+            {localSiblings.map((it) => (
+              <View key={it.id} style={{ alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>{it.name}</Text>
+                  <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>{it.sku} · {it.qty} in stock</Text>
+                </View>
+                <NBButton title="Open" variant="black" onPress={() => { cancelledRef.current = true; store.navigate('ItemDetail', { itemId: it.id }); }} />
+              </View>
+            ))}
+          </NBCard>
+        ) : localItem ? (
           <NBCard style={{ backgroundColor: COLORS.lime, alignItems: 'flex-start', gap: 6 }}>
             <Sticker text="FOUND IN YOUR INVENTORY" variant="black" />
             <Text style={{ fontFamily: F.black, fontSize: 17, color: COLORS.black }}>{localItem.name}</Text>
@@ -460,7 +509,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
             <NBInput label="Fitment (cars)" value={review.fitment} onChangeText={(v) => setReview({ ...review, fitment: v })} placeholder="Only if the source stated it" />
             <NBInput label="Notes (batch / expiry / serial / source)" value={review.notes} onChangeText={(v) => setReview({ ...review, notes: v })} multiline />
             <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-end' }}>
-              <View style={{ width: 120 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
                 <NBInput label="Stock IN qty" value={qtyStr} onChangeText={setQtyStr} keyboardType="number-pad" placeholder="1" />
               </View>
               <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flex: 1, paddingBottom: 12 }}>
@@ -473,7 +522,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
               onPress={() => void saveFromReview()}
               style={{ minHeight: 56 }}
             />
-            <Pressable onPress={() => setReview(null)} style={{ alignSelf: 'center', padding: 6 }}>
+            <Pressable onPress={() => setReview(null)} accessibilityRole="button" accessibilityLabel="Discard this candidate" style={{ alignSelf: 'center', paddingHorizontal: 12, minHeight: 44, justifyContent: 'center' }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red }}>Discard this candidate ✕</Text>
             </Pressable>
           </NBCard>

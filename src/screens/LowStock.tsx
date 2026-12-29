@@ -1,16 +1,17 @@
 // (7) Low Stock — critical/low/out tabs, per-part reorder, Generate PO.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Linking, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  Chip, EmptyState, F, ItemPhoto, ModalSheet, NBButton, NBCard, QtyStepper, ScreenHeader, Skeleton, Sticker,
+  Chip, EmptyState, F, ItemPhoto, ModalSheet, NBButton, NBCard, NBInput, QtyStepper, ScreenHeader, Skeleton, Sticker,
 } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { createPO, getItemByCode, getLowStockItems, listSuppliers } from '../db';
 import { inr, num } from '../format';
 import { stockLevel, type Item, type Supplier } from '../types';
+import { buildSupplierOrderMessage, buildWhatsAppUrl, normalizeWhatsAppNumber } from '../features';
 
 type Tab = 'ALL' | 'CRITICAL' | 'LOW' | 'OUT';
 
@@ -25,6 +26,9 @@ export function LowStockScreen() {
   const [items, setItems] = useState<Item[]>([]);
   const [tab, setTab] = useState<Tab>('ALL');
   const [qtyMap, setQtyMap] = useState<Record<string, number>>({});
+  const [waOpen, setWaOpen] = useState(false);
+  const [waMessage, setWaMessage] = useState('');
+  const [waPhone, setWaPhone] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [poOpen, setPoOpen] = useState(false);
   const [poTargets, setPoTargets] = useState<Item[]>([]);
@@ -61,6 +65,37 @@ export function LowStockScreen() {
     () => filtered.reduce((s, i) => s + (qtyMap[i.id] ?? suggestionQty(i)) * i.purchasePrice, 0),
     [filtered, qtyMap],
   );
+
+  const openWhatsAppOrder = useCallback((targets: Item[]) => {
+    const supplier = suppliers.find((s) => s.id === supplierId);
+    const lines = targets.map((i) => ({
+      name: i.name,
+      sku: i.sku,
+      qty: qtyMap[i.id] ?? suggestionQty(i),
+    }));
+    setWaMessage(buildSupplierOrderMessage({
+      shopName: store.settings?.shopName,
+      supplierName: supplier?.name,
+      lines,
+    }));
+    setWaPhone(supplier?.phone || '');
+    setWaOpen(true);
+  }, [suppliers, supplierId, qtyMap, store.settings]);
+
+  const sendWhatsAppOrder = useCallback(async () => {
+    const url = buildWhatsAppUrl(waPhone, waMessage);
+    if (!url) {
+      store.toast('Add a valid 10-digit supplier WhatsApp number first — Suppliers screen');
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+      setWaOpen(false);
+      store.toast('Order opened in WhatsApp ✓');
+    } catch {
+      store.toast('Could not open WhatsApp — check it is installed, or copy the message');
+    }
+  }, [waPhone, waMessage, store]);
 
   const openPoFor = useCallback(async (targets: Item[]) => {
     setPoTargets(targets);
@@ -259,8 +294,37 @@ export function LowStockScreen() {
               </Text>
             ))}
           </ScrollView>
+          <NBButton title="💬 Order on WhatsApp" variant="lime" onPress={() => openWhatsAppOrder(poTargets)} />
           <NBButton title="Create PO ✓" loading={busy} onPress={() => void confirmPO()} />
           <NBButton title="Cancel" variant="white" onPress={() => setPoOpen(false)} />
+        </View>
+      </ModalSheet>
+
+      <ModalSheet visible={waOpen} onClose={() => setWaOpen(false)} title="WhatsApp order">
+        <View style={{ gap: 10 }}>
+          <NBInput
+            label="Supplier WhatsApp number"
+            value={waPhone}
+            onChangeText={setWaPhone}
+            keyboardType="phone-pad"
+            placeholder="10-digit mobile"
+            hint={normalizeWhatsAppNumber(waPhone) ? 'Number looks valid — we will open WhatsApp with it.' : '10-digit Indian mobile (we add the country code).'}
+          />
+          <View>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6, marginBottom: 5 }}>MESSAGE — EDIT BEFORE SENDING</Text>
+            <TextInput
+              value={waMessage}
+              onChangeText={setWaMessage}
+              multiline
+              style={{
+                borderWidth: 1.5, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white,
+                paddingHorizontal: 14, paddingVertical: 11, minHeight: 130,
+                fontFamily: F.bodyBold, fontSize: 14, color: COLORS.black,
+              }}
+            />
+          </View>
+          <NBButton title="Send order on WhatsApp →" variant="lime" onPress={() => void sendWhatsAppOrder()} />
+          <NBButton title="Cancel" variant="white" onPress={() => setWaOpen(false)} />
         </View>
       </ModalSheet>
     </ScrollView>

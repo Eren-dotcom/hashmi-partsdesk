@@ -368,7 +368,7 @@ export function BulkImportScreen() {
                 const label = col !== undefined && col >= 0 ? table.headers[col] : '— Ignore —';
                 return (
                   <View key={f.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black, width: 150 }}>
+                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black, flexShrink: 1, flexBasis: 120 }}>
                       {f.label}{f.requiredHint ? ' *' : ''}
                     </Text>
                     <Pressable

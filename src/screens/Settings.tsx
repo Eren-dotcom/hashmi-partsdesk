@@ -12,7 +12,7 @@ import {
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
   countSeedCatalog, clearSeedCatalog, installSeedCatalog,
 } from '../db';
-import { dateTimeFmt, rowsToCsv, todayKey } from '../format';
+import { dateTimeFmt, num, rowsToCsv, todayKey } from '../format';
 import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
@@ -58,9 +58,11 @@ export function SettingsScreen() {
     setAddress(s.address); setCity(s.city); setStateName(s.state);
     setGstin(s.gstin); setUpiId(s.upiId); setIntra(s.intraState);
     setOcrKey(s.ocrApiKey);
-    // Backend inputs prefer explicitly saved settings; config source shown honestly.
-    setSbUrl(s.supabaseUrl || '');
-    setSbKey(s.supabaseAnonKey || '');
+    // Backend inputs prefer explicitly saved settings; config source shown
+    // honestly. Never clobber values the user is typing but hasn't saved yet
+    // (a background settings reload must not wipe the URL/key mid-entry).
+    setSbUrl((prev) => prev || s.supabaseUrl || '');
+    setSbKey((prev) => prev || s.supabaseAnonKey || '');
     getSetting('default_warehouse', 'Main Shop').then(setDefaultWarehouse).catch(() => undefined);
     getSupabaseConfig().then(async (cfg) => {
       setSbSource(cfg.configured ? `configured via ${cfg.source}` : 'not configured');
@@ -99,6 +101,8 @@ export function SettingsScreen() {
       const r = await testConnection();
       setBackendMsg(r.ok ? '✓ Connected — Supabase answered. Now sign in below, then Sync.' : `✗ ${r.error || 'Connection failed'}`);
       if (r.ok) setSbSource('configured via settings');
+    } catch (e:any) {
+      setBackendMsg(`✗ ${e?.message || 'Connection test failed before it could run'}`);
     } finally { setBackendBusy(''); }
   }, [sbUrl, sbKey, store]);
 
@@ -116,6 +120,9 @@ export function SettingsScreen() {
       } else {
         setBackendMsg(`✗ ${r.error || 'Sign-in failed'}`);
       }
+      if (r.ok && r.profileError) setBackendMsg(`⚠ ${r.profileError}`);
+    } catch (e:any) {
+      setBackendMsg(`✗ ${e?.message || 'Sign-in failed before it could run'}`);
     } finally { setBackendBusy(''); }
   }, [email, password, sbUrl, sbKey, store]);
 
@@ -133,9 +140,11 @@ export function SettingsScreen() {
       } else {
         setSignedEmail(r.email || email.trim());
         setPassword('');
-        setBackendMsg('✓ Shop account created + signed in as ' + (r.email || email.trim()) + ' — tap Sync Now. Run the ONE owner-profile SQL snippet in BACKEND-SETUP.md step 6 so phone 2 can join this shop.');
+        setBackendMsg('✓ Shop account created + signed in as ' + (r.email || email.trim()) + (r.profileError ? '' : ' — your shop profile was created automatically. Tap Sync Now.') + (r.profileError ? ` ⚠ ${r.profileError}` : ''));
         await store.refreshSyncStatus();
       }
+    } catch (e:any) {
+      setBackendMsg(`✗ ${e?.message || 'Sign-up failed before it could run'}`);
     } finally { setBackendBusy(''); }
   }, [email, password, sbUrl, sbKey, store]);
 
@@ -148,6 +157,9 @@ export function SettingsScreen() {
       await store.refreshSyncStatus();
       setBackendMsg(report?.message || 'Sync checked');
       store.toast(report?.message || 'Sync checked');
+    } catch (e:any) {
+      setBackendMsg(`✗ ${e?.message || 'Sync failed before it could run'}`);
+      store.toast(e?.message || 'Sync failed');
     } finally { setBackendBusy(''); }
   }, [sbUrl, sbKey, store]);
 
@@ -269,17 +281,8 @@ export function SettingsScreen() {
     store.toast('Barcode API keys cleared — free/trial limits apply');
   }, [store]);
 
-  const [catalogSyncOn, setCatalogSyncOn] = useState(true);
-  useEffect(() => {
-    void getSetting('catalog_sync_enabled', '1').then((v) => setCatalogSyncOn(v !== '0')).catch(() => undefined);
-  }, []);
-  const toggleCatalogSync = useCallback(async () => {
-    const next = !catalogSyncOn;
-    await setSetting('catalog_sync_enabled', next ? '1' : '0');
-    setCatalogSyncOn(next);
-    setQueueTick((t) => t + 1);
-    store.toast(next ? 'Catalog sync enabled — next sync shares the catalog' : 'Catalog sync paused on this device (entries stay local)');
-  }, [catalogSyncOn, store]);
+  // (Catalogue sync toggle removed in v1.2.1: the catalogue is device-local
+  // reference data and never syncs — see the PART CATALOG section below.)
 
   const confirmClearCatalog = useCallback(() => {
     Alert.alert('Clear the whole catalog?', 'Every saved catalog entry on this device is deleted (and the deletions sync to the other phone). Stock parts and bills are NOT touched.', [
@@ -428,9 +431,42 @@ export function SettingsScreen() {
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>{backendMsg}</Text>
           ) : null}
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            Pending = changes made on this phone that have not uploaded yet: {store.syncStatus.pending}. They are safe here even offline.
-            Last sync: {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'}. Nothing is marked synced until Supabase confirms it — errors stay queued with retry.
+            Pending = changes made on this phone that have not uploaded yet: {store.syncStatus.pending}
+            {(store.syncStatus.stuck || 0) > 0 ? ` (stuck after repeated failures: ${store.syncStatus.stuck} — Sync Now retries them)` : ''}. They are safe here even offline.
+            {' '}{store.syncStatus.signedInEmail ? `Signed in as ${store.syncStatus.signedInEmail}.` : 'Not signed in.'}
+            {' '}Last sync: {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'}. Nothing is marked synced until Supabase confirms it — errors stay queued with retry.
+            {store.syncStatus.lastError ? ` Last error: ${store.syncStatus.lastError}` : ''}
           </Text>
+        </Section>
+
+        {/* Offline catalogue (bundled reference DB) */}
+        <Section title="OFFLINE CATALOGUE">
+          <View style={{
+            borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 11,
+            backgroundColor: store.catalogueStatus.stage === 'ready' ? COLORS.lime : COLORS.white,
+          }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
+              {store.catalogueStatus.stage === 'ready'
+                ? `✓ Ready — ${num(store.catalogueStatus.count)} parts on this phone (works fully offline)`
+                : store.catalogueStatus.stage === 'extracting'
+                  ? `Preparing… ${Math.round(store.catalogueStatus.progress * 100)}% (one-time setup)`
+                  : store.catalogueStatus.stage === 'validating'
+                    ? 'Checking catalogue file…'
+                    : store.catalogueStatus.stage === 'invalid'
+                      ? 'Catalogue file missing/invalid — reinstall the app to restore it'
+                      : store.catalogueStatus.stage === 'error'
+                        ? `Setup error — ${store.catalogueStatus.error || 'try again below'}`
+                        : 'Not prepared yet'}
+            </Text>
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 3 }}>
+              Reference only — searching it never adds stock. Inventory starts empty; “Add to Inventory” on a catalogue part just prefills the form for you to confirm.
+            </Text>
+          </View>
+          <NBButton
+            title={store.catalogueStatus.stage === 'ready' ? '↻ Re-extract catalogue' : '↻ Retry catalogue setup'}
+            variant="white"
+            onPress={() => { store.catalogueRetry(); store.toast('Catalogue setup restarted'); }}
+          />
         </Section>
 
         {/* Backup */}
@@ -516,15 +552,9 @@ export function SettingsScreen() {
           <CatalogStatus tick={queueTick} />
           <SeedCatalogControls tick={queueTick} />
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            {store.syncStatus.state === 'not-configured'
-              ? 'Catalog is LOCAL-ONLY right now — configure Supabase (Backend section above, run supabase/catalog-migration.sql once) to share it between both phones.'
-              : 'Catalog syncs with Supabase when online (last-write-wins by updated_at, deduped by code/OEM/SKU). Local catalog always works offline.'}
+            The catalog is REFERENCE-ONLY on this device and never syncs to Supabase — counts and search stay separate from your inventory everywhere.
+            When you tap “Add to Inventory” on a catalog part, a copy lands in Inventory (you confirm qty/price) and only that copy syncs.
           </Text>
-          <NBButton
-            title={catalogSyncOn ? 'Catalog sync: ON — tap to make this device local-only' : 'Catalog sync: OFF (this device only) — tap to enable'}
-            variant={catalogSyncOn ? 'lime' : 'white'}
-            onPress={() => void toggleCatalogSync()}
-          />
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <NBButton title="▦ Open catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1 }} />
             <NBButton title="🗑 Clear catalog" variant="black" textStyle={{ color: COLORS.lime }} onPress={confirmClearCatalog} style={{ flex: 1 }} />
@@ -548,7 +578,7 @@ export function SettingsScreen() {
             Shop profile quick-check: {shopName || '—'} · GSTIN {gstin || 'not set'} · UPI {upiId || 'not set'} · Default GST {intra ? 'Intra (CGST+SGST)' : 'Inter (IGST)'} · Last sync {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'} · Pending {store.syncStatus.pending}
           </Text>
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            Hashmi v{APP_VERSION} · {store.lang === 'hi' ? 'स्टॉक स्कैन बिक्री तय' : 'Stock. Scan. Sell. Sorted.'} · example amounts seen in design boards are samples only — this install starts empty.
+            Hashmi v{APP_VERSION} · {store.lang === 'hi' ? 'स्टॉक स्कैन बिक्री तय' : 'Stock • Scan • Sell • Sorted'} · example amounts seen in design boards are samples only — this install starts empty.
           </Text>
         </Section>
       </View>
@@ -634,13 +664,8 @@ function CatalogStatus({ tick }: { tick: number }) {
   useEffect(() => {
     void (async () => {
       try {
-        const [count, lastSync, enabled] = await Promise.all([
-          countCatalog().catch(() => 0),
-          getSetting('catalog_last_sync_at', ''),
-          getSetting('catalog_sync_enabled', '1'),
-        ]);
-        const last = lastSync ? dateTimeFmt(+lastSync) : 'never';
-        setText(`Catalog entries on this device: ${count} · Catalog sync ${enabled === '0' ? 'OFF' : 'ON'} · Last catalog sync: ${last}`);
+        const count = await countCatalog().catch(() => 0);
+        setText(`Catalog entries on this device: ${count} · Reference-only — never syncs to Supabase`);
       } catch {
         setText('Catalog status unavailable on this device.');
       }

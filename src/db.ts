@@ -317,6 +317,9 @@ async function ensureDefaults(): Promise<void> {
   for (const [k, v] of Object.entries(defaults)) {
     await run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', [k, v]);
   }
+  // Catalogue/inventory separation upgrade: drop any legacy catalogue sync
+  // rows older builds queued (the catalogue is reference-only from now on).
+  await purgeCatalogOutbox().catch(() => 0);
   try { await installSeedCatalog(false); } catch (e:any) { await run('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', ['seed_catalog_error', String(e?.message || e)]).catch(() => undefined); }
   const locCount = await first<{ c: number }>("SELECT COUNT(*) AS c FROM locations WHERE COALESCE(deleted_at,0)=0");
   if (!locCount || locCount.c === 0) {
@@ -425,6 +428,12 @@ export async function addCustomBrand(name: string): Promise<string[]> {
 
 // ── Outbox (must be called inside a transaction) ───────────────────────────────
 async function enqueueInTx(tableName: string, recordId: string, op: string, payload: Row): Promise<void> {
+  // HARD SEPARATION (v1.2.1): the catalogue (part_catalog seed/import/reference
+  // rows) is offline reference data on this phone ONLY. It must never enter
+  // the sync outbox — only inventory-originated copies (items/stock_ledger/
+  // invoices/…) sync to Supabase. Defence-in-depth: even if a future call
+  // site tries, catalogue rows are refused here.
+  if (tableName === 'part_catalog') return;
   await run(
     'INSERT INTO outbox(id,table_name,record_id,op,payload,attempts,last_error,created_at) VALUES(?,?,?,?,?,0,\'\',?)',
     [uid(), tableName, recordId, op, JSON.stringify(payload), Date.now()],
@@ -454,6 +463,14 @@ export interface ItemInput {
   minStockLevel?: number; photoUri?: string; supplierId?: string; notes?: string;
 }
 
+/** Money at the write boundary: negative prices are clamped to 0, exactly
+ *  like quantities (qty is Math.max(0, …) in addItem). parseMoney itself is
+ *  unchanged — negative input can still be parsed for display/editing. */
+function nzPrice(n: number): number {
+  const v = round2(n || 0);
+  return v < 0 ? 0 : v;
+}
+
 export async function addItem(input: ItemInput, openingQty: number, user: string): Promise<Item> {
   const now = Date.now();
   const id = uid();
@@ -461,9 +478,9 @@ export async function addItem(input: ItemInput, openingQty: number, user: string
     id, name: input.name.trim(), sku: input.sku.trim(), oem: (input.oem || '').trim(),
     barcode: (input.barcode || input.sku || '').trim(), brand: input.brand || '',
     category: input.category || '', carFitment: input.carFitment || '',
-    purchasePrice: round2(input.purchasePrice || 0), sellingPrice: round2(input.sellingPrice || 0),
+    purchasePrice: nzPrice(input.purchasePrice || 0), sellingPrice: nzPrice(input.sellingPrice || 0),
     gstRate: input.gstRate ?? 18, hsn: input.hsn || '', warrantyMonths: input.warrantyMonths || 0,
-    subCategory: input.subCategory || '', unit: input.unit || 'pcs', mrp: round2(input.mrp || 0),
+    subCategory: input.subCategory || '', unit: input.unit || 'pcs', mrp: nzPrice(input.mrp || 0),
     make: input.make || '', model: input.model || '', year: input.year || '', variantEngine: input.variantEngine || '',
     warehouse: input.warehouse || '', rack: input.rack || '', shelf: input.shelf || '',
     bin: input.bin || '', qty: Math.max(0, Math.floor(openingQty || 0)),
@@ -504,6 +521,11 @@ export async function updateItem(id: string, patch: Partial<Item>, user: string)
   if (!cur) throw new Error('Part not found');
   const next: Item = { ...cur, ...patch, id: cur.id, qty: cur.qty, createdAt: cur.createdAt };
   next.updatedAt = Date.now();
+  // A10: same write-boundary clamp as addItem (also heals any legacy
+  // negative price the next time the part is edited).
+  next.purchasePrice = nzPrice(next.purchasePrice);
+  next.sellingPrice = nzPrice(next.sellingPrice);
+  next.mrp = nzPrice(next.mrp);
   if (patch.name !== undefined) next.name = patch.name.trim();
   if (patch.sku !== undefined) next.sku = patch.sku.trim();
   await withTx(async () => {
@@ -561,6 +583,98 @@ export async function getItemByCode(code: string): Promise<Item | null> {
   return r ? itemFrom(r) : null;
 }
 
+/** Every live item whose sku/barcode/oem equals the code (trimmed,
+ *  case-insensitive) — getItemByCode returns only the first twin, this
+ *  returns them all. Used for the duplicate-SKU warning at save time and
+ *  for surfacing scan ambiguity instead of silently opening one twin. */
+export async function findItemsByCodeAll(code: string, excludeId?: string): Promise<Item[]> {
+  const c = (code || '').trim();
+  if (!c) return [];
+  const up = c.toUpperCase();
+  const rows = await all<Row>(
+    `SELECT * FROM items WHERE deleted_at=0
+       AND (upper(trim(sku))=? OR upper(trim(barcode))=? OR upper(trim(oem))=?)
+     ORDER BY created_at ASC`,
+    [up, up, up],
+  );
+  const items = rows.map(itemFrom);
+  return excludeId ? items.filter((i) => i.id !== excludeId) : items;
+}
+
+export interface LocationSuggestion {
+  warehouse: string; rack: string; shelf: string; bin: string;
+  /** Why this spot was suggested (shown verbatim in the form): the same
+   *  part is already stocked there / the shop's last used location. */
+  reason: string;
+}
+
+/**
+ * Suggest (never force) where a newly scanned/catalogue part should live:
+ *  1. the location of an existing inventory item matching any identifier
+ *     (sku/barcode/oem/part-number/name) — "same part already in Bin 1";
+ *  2. else the last-used location (most recently updated item that has one);
+ *  3. else '' fields + reason '' (honest empty — the form keeps its own
+ *     default and the user picks).
+ * The suggestion is always editable in the review form.
+ */
+export async function getLocationSuggestion(codes: string[] = [], name = ''): Promise<LocationSuggestion> {
+  const clean = Array.from(new Set((codes || []).map((c) => (c || '').trim()).filter(Boolean)));
+  const norm = (v: string) => (v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  for (const code of clean) {
+    const hit = await getItemByCode(code);
+    if (hit && (hit.warehouse || hit.rack || hit.shelf || hit.bin)) {
+      return {
+        warehouse: hit.warehouse || '', rack: hit.rack || '', shelf: hit.shelf || '', bin: hit.bin || '',
+        reason: `Same part already stocked at ${[hit.warehouse, hit.rack, hit.shelf, hit.bin].filter(Boolean).join(' › ')}`,
+      };
+    }
+  }
+  if (name && name.trim()) {
+    const rows = await all<Row>(
+      'SELECT * FROM items WHERE deleted_at=0 AND lower(name)=lower(?) LIMIT 5',
+      [name.trim()],
+    );
+    for (const r of rows) {
+      const it = itemFrom(r);
+      if (it.warehouse || it.rack || it.shelf || it.bin) {
+        return {
+          warehouse: it.warehouse || '', rack: it.rack || '', shelf: it.shelf || '', bin: it.bin || '',
+          reason: `Item with this name is at ${[it.warehouse, it.rack, it.shelf, it.bin].filter(Boolean).join(' › ')}`,
+        };
+      }
+    }
+  }
+  void norm;
+  const last = await first<Row>(
+    `SELECT * FROM items WHERE deleted_at=0 AND (warehouse<>'' OR rack<>'' OR shelf<>'' OR bin<>'')
+     ORDER BY updated_at DESC LIMIT 1`,
+  );
+  if (last) {
+    const it = itemFrom(last);
+    return {
+      warehouse: it.warehouse || '', rack: it.rack || '', shelf: it.shelf || '', bin: it.bin || '',
+      reason: 'Last used location — you can change it',
+    };
+  }
+  return { warehouse: '', rack: '', shelf: '', bin: '', reason: '' };
+}
+
+/** Shop-price-override map for catalogue display: normalised sku/barcode/oem
+ *  → the shop's own selling price + live qty for that inventory item. */
+export async function getInventoryPriceMap(): Promise<Map<string, { sellingPrice: number; qty: number; itemId: string }>> {
+  const map = new Map<string, { sellingPrice: number; qty: number; itemId: string }>();
+  const rows = await all<Row>('SELECT sku, barcode, oem, selling_price, qty, id FROM items WHERE deleted_at=0');
+  const norm = (v: string) => (v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  for (const r of rows) {
+    const hit = { sellingPrice: +r.selling_price || 0, qty: +r.qty || 0, itemId: String(r.id || '') };
+    for (const key of [r.sku, r.barcode, r.oem]) {
+      const n = norm(String(key || ''));
+      if (n) map.set(n, hit);
+    }
+  }
+  return map;
+}
+
 export async function findItemBySkuOrName(sku: string, name: string): Promise<Item | null> {
   if (sku) {
     const bySku = await getItemByCode(sku);
@@ -585,15 +699,21 @@ export interface ItemQuery {
   sort?: 'name' | 'qtyAsc' | 'priceAsc' | 'priceDesc' | 'newest';
 }
 
+/** Escape LIKE wildcards (% _ and the escape char itself) so user search
+ *  text matches literally; every LIKE in listItems pairs with ESCAPE '\'. */
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => '\\' + c);
+}
+
 export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
   const where: string[] = ['deleted_at=0'];
   const params: any[] = [];
   const needle = (q.query || '').trim();
   if (needle) {
-    const like = `%${needle}%`;
-    where.push(`(name LIKE ? OR sku LIKE ? OR oem LIKE ? OR barcode LIKE ? OR brand LIKE ? OR
-      car_fitment LIKE ? OR rack LIKE ? OR shelf LIKE ? OR bin LIKE ? OR warehouse LIKE ? OR category LIKE ?
-      OR sub_category LIKE ? OR make LIKE ? OR model LIKE ? OR year LIKE ? OR variant_engine LIKE ? OR unit LIKE ?)`);
+    const like = `%${escapeLike(needle)}%`;
+    where.push(`(name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR oem LIKE ? ESCAPE '\\' OR barcode LIKE ? ESCAPE '\\' OR brand LIKE ? ESCAPE '\\' OR
+      car_fitment LIKE ? ESCAPE '\\' OR rack LIKE ? ESCAPE '\\' OR shelf LIKE ? ESCAPE '\\' OR bin LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\'
+      OR sub_category LIKE ? ESCAPE '\\' OR make LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' OR year LIKE ? ESCAPE '\\' OR variant_engine LIKE ? ESCAPE '\\' OR unit LIKE ? ESCAPE '\\')`);
     params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like);
   }
   if (q.category && q.category !== 'All') { where.push('category=?'); params.push(q.category); }
@@ -602,9 +722,9 @@ export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
   if (q.locationPathPrefix) {
     const p = q.locationPathPrefix;
     where.push(
-      `(warehouse || ' › ' || rack || ' › ' || shelf || ' › ' || bin) LIKE ? OR warehouse LIKE ?`,
+      `(warehouse || ' › ' || rack || ' › ' || shelf || ' › ' || bin) LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\'`,
     );
-    params.push(`${p}%`, p);
+    params.push(`${escapeLike(p)}%`, escapeLike(p));
   }
   const order =
     q.sort === 'qtyAsc' ? 'qty ASC, name ASC'
@@ -1816,6 +1936,41 @@ export async function getEarnings(fromTs: number, toTs: number): Promise<Earning
   };
 }
 
+export interface DeadStockItemRow {
+  itemId: string; name: string; sku: string; brand: string; category: string;
+  qty: number; unit: string; purchasePrice: number; sellingPrice: number;
+  costValue: number; lastMovementAt: number; ageDays: number; photoUri: string;
+}
+
+/** Every stocked item with no ledger movement for 90+ days (full list, unlike
+ *  the top-10 slice inside getEarnings). Rule mirrors getEarnings exactly. */
+export async function listDeadStock(thresholdDays = 90): Promise<DeadStockItemRow[]> {
+  const nowTs = Date.now();
+  const cutoff = nowTs - thresholdDays * 86400000;
+  const stocked = await all<Row>('SELECT * FROM items WHERE deleted_at=0 AND qty>0');
+  const out: DeadStockItemRow[] = [];
+  for (const r of stocked) {
+    const lm = await first<{ t: number }>(
+      'SELECT MAX(created_at) AS t FROM stock_ledger WHERE item_id=?', [r.id],
+    );
+    const last = lm?.t ? +lm.t : (+r.created_at || 0);
+    if (last && last <= cutoff) {
+      out.push({
+        itemId: String(r.id), name: String(r.name || ''), sku: String(r.sku || ''),
+        brand: String(r.brand || ''), category: String(r.category || ''),
+        qty: +r.qty || 0, unit: String(r.unit || 'pcs'),
+        purchasePrice: round2(+r.purchase_price || 0), sellingPrice: round2(+r.selling_price || 0),
+        costValue: round2((+r.qty || 0) * (+r.purchase_price || 0)),
+        lastMovementAt: last,
+        ageDays: Math.floor((nowTs - last) / 86400000),
+        photoUri: String(r.photo_uri || ''),
+      });
+    }
+  }
+  out.sort((a, b) => b.costValue - a.costValue);
+  return out;
+}
+
 export async function saveDailyClosing(user: string): Promise<DailyClosing> {
   const { from, to } = rangeFor('today');
   const e = await getEarnings(from, to);
@@ -1866,6 +2021,29 @@ export async function deleteOutbox(ids: string[]): Promise<void> {
 export async function bumpOutbox(id: string, error: string): Promise<void> {
   await run('UPDATE outbox SET attempts=attempts+1, last_error=? WHERE id=?', [error.slice(0, 300), id]);
 }
+export async function purgeCatalogOutbox(): Promise<number> {
+  const r = await first<{ c: number }>("SELECT COUNT(*) AS c FROM outbox WHERE table_name='part_catalog'");
+  const n = r?.c || 0;
+  if (n) await run("DELETE FROM outbox WHERE table_name='part_catalog'");
+  return n;
+}
+
+export interface OutboxHealth { pending: number; stuck: number; lastError: string; maxAttempts: number }
+
+/** Honest queue health for the Backend card: how many rows wait, how many are
+ *  stuck (repeatedly failing), and the most recent error text. */
+export async function getOutboxHealth(): Promise<OutboxHealth> {
+  const p = await first<{ c: number }>('SELECT COUNT(*) AS c FROM outbox');
+  const st = await first<{ c: number; m: number }>('SELECT COUNT(*) AS c, COALESCE(MAX(attempts),0) AS m FROM outbox WHERE attempts >= 8');
+  const le = await first<{ last_error: string }>("SELECT last_error FROM outbox WHERE last_error <> '' ORDER BY created_at DESC LIMIT 1");
+  return {
+    pending: p?.c || 0,
+    stuck: st?.c || 0,
+    lastError: le?.last_error || '',
+    maxAttempts: st?.m || 0,
+  };
+}
+
 export async function resetOutboxAttempts(): Promise<void> {
   await run('UPDATE outbox SET attempts=0, last_error=\'\'');
 }
@@ -1899,7 +2077,7 @@ export async function exportAllData(): Promise<Record<string, any>> {
   return {
     app: 'Hashmi',
     format: 'hashmi-backup-v1',
-    version: '1.1.3',
+    version: '1.2.1',
     exportedAt: Date.now(),
     tables,
     settings,
@@ -1911,9 +2089,18 @@ function insertRowsSql(table: string, cols: string[]): { sql: string } {
   return { sql: `INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})` };
 }
 
+/** Hard cap for backup import. 32 MB of JSON is far beyond any real shop
+ *  backup (a 1,000-part shop exports ~1–2 MB) and keeps a hostile or corrupt
+ *  file from exhausting memory during parse/write. Enforced at the picker
+ *  (stat before read, services.ts) AND here at the write choke point. */
+export const BACKUP_MAX_BYTES = 32 * 1024 * 1024;
+
 export async function importAllData(data: any, mode: 'replace' | 'merge'): Promise<{ counts: Record<string, number> }> {
   if (!data || data.format !== 'hashmi-backup-v1' || !data.tables) {
     throw new Error('This is not a Hashmi backup file');
+  }
+  if (JSON.stringify(data).length > BACKUP_MAX_BYTES) {
+    throw new Error('Backup is too large to import safely (over 32 MB) — nothing was changed.');
   }
   const counts: Record<string, number> = {};
   await withTx(async () => {
@@ -2139,7 +2326,6 @@ export async function upsertCatalogEntry(input: CatalogInput, user: string): Pro
          merged.currency, merged.description, merged.source, merged.source_url, merged.fetched_at, now, existing.id],
       );
       const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [existing.id]);
-      if (row) await enqueueInTx('part_catalog', String(existing.id), 'upsert', row);
       if (+merged.price !== (+existing.price || 0)) {
         await run('INSERT INTO catalog_price_history(id,catalog_id,source_url,price,fetched_at) VALUES(?,?,?,?,?)',
           [uid(), String(existing.id), merged.source_url || String(existing.source_url || ''), +merged.price || 0, now]);
@@ -2158,7 +2344,6 @@ export async function upsertCatalogEntry(input: CatalogInput, user: string): Pro
          LOCAL_SHOP_ID, now, user, 0],
       );
       const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [id]);
-      if (row) await enqueueInTx('part_catalog', id, 'upsert', row);
       if (+merged.price > 0) {
         await run('INSERT INTO catalog_price_history(id,catalog_id,source_url,price,fetched_at) VALUES(?,?,?,?,?)',
           [uid(), id, merged.source_url || '', +merged.price, now]);
@@ -2219,12 +2404,11 @@ export async function deleteCatalogEntry(id: string): Promise<void> {
   await withTx(async () => {
     const now = Date.now();
     await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, id]);
-    const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [id]);
-    if (row) await enqueueInTx('part_catalog', id, 'upsert', row); // tombstone propagates
+    // Catalogue is local reference only — tombstone stays on this device.
   });
 }
 
-/** Wipe the local catalog (and queue remote deletes so both phones converge). */
+/** Wipe the local catalog on this device only (catalogue never syncs). */
 export async function clearCatalog(): Promise<number> {
   let n = 0;
   await withTx(async () => {
@@ -2233,8 +2417,7 @@ export async function clearCatalog(): Promise<number> {
     const now = Date.now();
     for (const r of rows) {
       await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [now, now, String(r.id)]);
-      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [String(r.id)]);
-      if (row) await enqueueInTx('part_catalog', String(r.id), 'upsert', row); // tombstones propagate
+      // Catalogue is local reference only — no outbox rows for tombstones.
     }
   });
   return n;
@@ -2326,8 +2509,7 @@ export async function dedupeCatalogLocal(): Promise<number> {
         mergedInput.description = fill(other.description, mergedInput.description);
         if (!mergedInput.price && +other.price > 0) mergedInput.price = +other.price;
         await run('UPDATE part_catalog SET deleted_at=?, updated_at=? WHERE id=?', [Date.now(), Date.now(), other.id]);
-        const lrow = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [other.id]);
-        if (lrow) await enqueueInTx('part_catalog', String(other.id), 'upsert', lrow); // loser tombstone
+        // Local-only dedupe: loser tombstone never enters the sync outbox.
         merged++;
       }
       // rewrite survivor with merged fields (norms recomputed by upsert path logic)
@@ -2346,8 +2528,7 @@ export async function dedupeCatalogLocal(): Promise<number> {
          mergedInput.description || '', mergedInput.source || '', mergedInput.sourceUrl || '',
          mergedInput.fetchedAt || now, now, survivor.id],
       );
-      const row = await first<Row>('SELECT * FROM part_catalog WHERE id=?', [survivor.id]);
-      if (row) await enqueueInTx('part_catalog', String(survivor.id), 'upsert', row);
+      // Local-only dedupe: survivor rewrite never enters the sync outbox.
     }
   });
   return merged;
@@ -2489,15 +2670,26 @@ export async function getSupplierPricesForPart(sku: string, name: string): Promi
 export async function applyRemoteRow(table: string, row: Row): Promise<'applied' | 'skipped'> {
   const cols = BACKUP_TABLES[table];
   if (!cols || !row || !row.id) return 'skipped';
-  const tsCol = table === 'stock_ledger' || table === 'khata_entries' || table === 'invoice_lines' ? 'created_at' : 'updated_at';
-  const remoteTs = +row[tsCol] || +row.created_at || 0;
+  // Single LWW comparison for every table: updated_at where the table has
+  // one, else created_at. The three append-only tables (stock_ledger,
+  // khata_entries, invoice_lines) have no updated_at column at all, so this
+  // is exactly equivalent to the old per-table branch — verified against
+  // their CREATE TABLE definitions.
+  const remoteTs = +row.updated_at || +row.created_at || 0;
   const local = await first<Row>(`SELECT * FROM ${table} WHERE id=?`, [String(row.id)]);
-  const localTs = local ? (+local[tsCol] || +local.created_at || 0) : 0;
+  const localTs = local ? (+local.updated_at || +local.created_at || 0) : 0;
   if (local && localTs > remoteTs) return 'skipped';
   const params = cols.map((c) => {
     if (table === 'items' && c === 'qty') {
       // Quantity is ledger-derived only — never overwrite from server payload.
       return local ? (+local.qty || 0) : 0;
+    }
+    if (c === 'photo_uri' && (row[c] === null || row[c] === undefined) && local && local.photo_uri) {
+      // A3: the pusher strips its device-local file:// photo to null (see
+      // sync.ts) — that null must never erase this device's local photo.
+      // (Consequence: clearing a photo on one phone does not clear it on
+      // others; documented residual in the audit report.)
+      return local.photo_uri;
     }
     return row[c] === undefined ? null : row[c];
   });
@@ -2506,6 +2698,24 @@ export async function applyRemoteRow(table: string, row: Row): Promise<'applied'
     await run(`INSERT OR REPLACE INTO ${table}(${cols.join(',')}) VALUES(${placeholders})`, params);
   });
   return 'applied';
+}
+
+// ── Pull-window helpers (A1/A14) ────────────────────────────────────────────────────────────
+// A stored watermark can lie in the future when a device clock runs ahead of
+// the server/other phones. Trusting it would strand every row stamped before
+// that future time. So: cap any watermark at local now, and always re-pull
+// from (cap − overlap) — rows stamped slightly in the future arrive once
+// local time catches up. sync.ts drains pages with a (ts, id) composite
+// cursor on top of pullWindowStart.
+export const PULL_OVERLAP_MS = 5 * 60 * 1000;
+
+export function cappedWatermark(stored: number, now: number): number {
+  const s = +stored || 0;
+  return s > 0 ? Math.min(s, now) : 0;
+}
+
+export function pullWindowStart(stored: number, now: number): number {
+  return Math.max(0, cappedWatermark(stored, now) - PULL_OVERLAP_MS);
 }
 
 export async function getLastPullMap(): Promise<Record<string, number>> {
@@ -2529,6 +2739,9 @@ export async function enqueueAllForPush(): Promise<number> {
   let n = 0;
   await withTx(async () => {
     for (const t of Object.keys(BACKUP_TABLES)) {
+      // Catalogue reference rows are device-local and NEVER sync (separation).
+      // (They still ride along in local backup FILES via exportAllData.)
+      if (t === 'part_catalog') continue;
       const rows = await all<Row>(`SELECT * FROM ${t}`);
       for (const r of rows) {
         await enqueueInTx(t, String(r.id), 'upsert', r);

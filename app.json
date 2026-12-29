@@ -2,15 +2,15 @@
   "expo": {
     "name": "Hashmi",
     "slug": "hashmi-inventory",
-    "version": "1.1.3",
+    "version": "1.2.1",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/hashmi-logo.png",
     "userInterfaceStyle": "light",
     "scheme": "hashmi",
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/hashmi-logo.png",
       "resizeMode": "contain",
-      "backgroundColor": "#C8FF00"
+      "backgroundColor": "#0D0D0F"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -25,10 +25,10 @@
     },
     "android": {
       "package": "com.hashmi.inventory",
-      "versionCode": 4,
+      "versionCode": 6,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#C8FF00"
+        "foregroundImage": "./assets/hashmi-logo.png",
+        "backgroundColor": "#0D0D0F"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -40,7 +40,9 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Hashmi needs camera access to scan part barcodes and QR codes."
+          "cameraPermission": "Hashmi needs camera access to scan part barcodes and QR codes.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
         }
       ],
       [
@@ -52,11 +54,23 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-icon.png",
+          "image": "./assets/hashmi-logo.png",
           "resizeMode": "contain",
-          "backgroundColor": "#C8FF00"
+          "backgroundColor": "#0D0D0F"
         }
-      ]
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "enablePngCrunchInReleaseBuilds": true,
+            "extraProguardRules": "# Hashmi release rules: protect reflection/native entry points\n# while R8 shrinks everything else (optimization 5, config only).\n-keepattributes Signature,InnerClasses,EnclosingMethod\n-keepclassmembers class * { native <methods>; }\n-keepclassmembers class * extends android.os.Parcelable { public static final android.os.Parcelable$Creator *; }"
+          }
+        }
+      ],
+      "./plugins/withArm64Only"
     ],
     "extra": {
       "supabaseUrl": "https://gyiaffoigffcwsprhrrp.supabase.co",

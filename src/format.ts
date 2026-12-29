@@ -91,7 +91,14 @@ export function parseMoney(v: string): number {
 }
 
 export function parseQty(v: string): number {
-  const n = parseInt(normalizeDigits(v || '').replace(/[^0-9\-]/g, ''), 10);
+  // Quantities are whole numbers. Decimals are TRUNCATED at the first dot —
+  // never re-interpreted ('3.9' → 3, not 39). Commas/spaces are grouping
+  // noise ('1,000' → 1000). Devanagari/Arabic/fullwidth digits are mapped to
+  // ASCII by normalizeDigits first, so they keep working.
+  const s = normalizeDigits(v || '').replace(/[,\s]/g, '');
+  const m = /-?\d+/.exec(s);
+  if (!m) return 0;
+  const n = parseInt(m[0], 10);
   return isFinite(n) ? n : 0;
 }
 

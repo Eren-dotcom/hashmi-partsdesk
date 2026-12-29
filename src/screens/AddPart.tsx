@@ -20,7 +20,8 @@ import {
 import { parseMoney, parseQty, inr, splitCodeTokens } from '../format';
 import { fetchImageToFile, parseScannedCode, persistPhoto, pickPhoto, searchInternet, type InternetSuggestion } from '../services';
 import { recordCodeMapping, type LookupDraft } from '../lookup';
-import { getItemByCode, upsertCatalogEntry } from '../db';
+import { generateSku } from '../semantic';
+import { findItemsByCodeAll, getItemByCode, getLocationSuggestion, upsertCatalogEntry } from '../db';
 import type { Item, LocationNode, Supplier } from '../types';
 
 interface FormState {
@@ -52,6 +53,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
   const [fitments, setFitments] = useState<string[]>([]);
   const [fitmentInput, setFitmentInput] = useState('');
   const [openingQty, setOpeningQty] = useState('0');
+  const [locationSuggestion, setLocationSuggestion] = useState('');
   const [currentQty, setCurrentQty] = useState<number | null>(null);
   const [cats, setCats] = useState<string[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
@@ -106,12 +108,42 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         name: draft.name || prev.name,
         brand: draft.brand || prev.brand,
         category: draft.category || prev.category,
+        subCategory: draft.subCategory || prev.subCategory,
         oem: draft.oem || prev.oem,
         sku: draft.sku || prev.sku,
         barcode: draft.barcode || prev.barcode,
         selling: draft.price ? String(draft.price) : prev.selling,
+        mrp: draft.mrp ? String(draft.mrp) : prev.mrp,
+        hsn: draft.hsn || prev.hsn,
+        unit: draft.unit || prev.unit,
+        make: draft.make || prev.make,
+        model: draft.model || prev.model,
+        year: draft.year || prev.year,
+        warehouse: draft.warehouse || prev.warehouse,
+        rack: draft.rack || prev.rack,
+        shelf: draft.shelf || prev.shelf,
+        bin: draft.bin || prev.bin,
         notes: draft.notes || prev.notes,
       }));
+      if (draft.qty !== undefined && draft.qty > 0) setOpeningQty(String(draft.qty));
+      // Location suggestion (editable): from the draft when present, else
+      // asked from inventory (same part stocked / last used spot).
+      if (draft.locationReason) setLocationSuggestion(draft.locationReason);
+      if (!draft.warehouse && !draft.rack && !draft.shelf && !draft.bin) {
+        getLocationSuggestion([draft.oem || '', draft.sku || '', draft.barcode || ''], draft.name || '')
+          .then((sugg) => {
+            if (!sugg.reason) return;
+            setLocationSuggestion(sugg.reason);
+            setF((prev) => ({
+              ...prev,
+              warehouse: sugg.warehouse || prev.warehouse,
+              rack: sugg.rack || prev.rack,
+              shelf: sugg.shelf || prev.shelf,
+              bin: sugg.bin || prev.bin,
+            }));
+          })
+          .catch(() => undefined);
+      }
       if (draft.fitment) {
         setFitments(draft.fitment.split(',').map((s) => s.trim()).filter(Boolean));
       }
@@ -263,13 +295,30 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
     const purchase = isOwner ? parseMoney(f.purchase) : 0;
     const selling = parseMoney(f.selling);
     if (selling < 0 || purchase < 0) { Alert.alert('Prices cannot be negative'); return; }
+    // A12: duplicate SKUs stay allowed (no DB constraint — a shop may truly
+    // stock twins), but warn first so the ambiguity is a conscious choice.
+    // Scans of a duplicated code will offer all matches for picking.
+    const twins = await findItemsByCodeAll(f.sku.trim(), isEdit ? params.itemId : undefined).catch(() => []);
+    if (twins.length) {
+      const proceed = await new Promise<boolean>((resolve) => {
+        Alert.alert(
+          'Duplicate SKU',
+          `${twins.length} existing part${twins.length === 1 ? '' : 's'} already use${twins.length === 1 ? 's' : ''} this code: ${twins.slice(0, 3).map((t) => t.name).join(', ')}. Save another part with the same SKU?`,
+          [
+            { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+            { text: 'Save anyway', onPress: () => resolve(true) },
+          ],
+        );
+      });
+      if (!proceed) return;
+    }
     setBusy(true);
     try {
       const structuredCar = [f.make, f.model, f.year, f.variantEngine].map((x) => x.trim()).filter(Boolean).join(' ');
       const carFitment = [...fitments, ...(structuredCar && !fitments.includes(structuredCar) ? [structuredCar] : [])].join(',');
       if (isEdit) {
         const patch: Partial<Item> = {
-          name: f.name.trim(), sku: f.sku.trim(), oem: f.oem.trim(), brand: f.brand, category: f.category,
+          name: f.name.trim(), sku: f.sku.trim() || generateSku({ oem: f.oem, barcode: f.barcode, name: f.name }, params.lookupCode as string | undefined), oem: f.oem.trim(), brand: f.brand, category: f.category,
           sellingPrice: selling, gstRate: f.gstRate, hsn: f.hsn.trim(),
           warrantyMonths: parseQty(f.warranty), warehouse: f.warehouse.trim(), rack: f.rack.trim(),
           shelf: f.shelf.trim(), bin: f.bin.trim(), minStockLevel: Math.max(0, parseQty(f.minLevel) || 5),
@@ -295,7 +344,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         store.goBack();
       } else {
         const item = await addItem({
-          name: f.name.trim(), sku: f.sku.trim(), oem: f.oem.trim(), barcode: f.barcode.trim() || f.sku.trim(),
+          name: f.name.trim(), sku: f.sku.trim() || generateSku({ oem: f.oem, barcode: f.barcode, name: f.name }, params.lookupCode as string | undefined), oem: f.oem.trim(), barcode: f.barcode.trim() || f.sku.trim() || generateSku({ oem: f.oem, name: f.name }),
           brand: f.brand, category: f.category, carFitment,
           purchasePrice: purchase, sellingPrice: selling, gstRate: f.gstRate, hsn: f.hsn.trim(),
           warrantyMonths: parseQty(f.warranty), warehouse: f.warehouse.trim(), rack: f.rack.trim(),
@@ -519,6 +568,11 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         {/* Location */}
         <View style={{ gap: 8 }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6 }}>STOCK LOCATION · WAREHOUSE › RACK › SHELF › BIN</Text>
+          {locationSuggestion ? (
+            <View style={{ borderWidth: 2, borderColor: COLORS.black, borderRadius: 10, backgroundColor: '#FFF3C4', padding: 8, paddingHorizontal: 10 }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>💡 Suggested spot: {locationSuggestion} — editable below</Text>
+            </View>
+          ) : null}
           {locations.length ? (
             <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {locations.slice(0, 12).map((n) => (

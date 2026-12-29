@@ -48,6 +48,14 @@ In the dashboard open **SQL Editor → New query**, paste, and click **Run**:
 After Run, check the **Table Editor**: you should see `items`,
 `invoices`, `khata_entries`, `part_catalog`, `profiles`, etc.
 
+**Step 3b — profiles RLS check (existing installs):** if Table Editor shows
+`profiles` with **RLS disabled**, run **`supabase/profiles-rls-fix.sql`** once
+(SQL Editor → Run). It enables RLS on `profiles` and installs the three
+owner policies, idempotently. The app creates your owner `profiles` row
+automatically at first sign-in (see step 5) — this file is what allows that
+insert on projects set up before the policies existed. Fresh `schema.sql`
+installs already include these policies; running 3b anyway is harmless.
+
 ## 4. Turn email confirmation OFF (recommended for a 2-phone shop)
 
 1. **Authentication → Providers → Email**.
@@ -69,7 +77,12 @@ Either way works — pick one:
 
 - **In the app (easiest):** Settings → Backend → fill URL + anon key →
   **Save backend keys** → enter your email + a 6+ character password →
-  **Create shop account**. You're signed in immediately (confirmation OFF).
+  **Create shop account**. You're signed in immediately (confirmation OFF),
+  and the app **creates your shop profile automatically** (`profiles` row:
+  you are the owner of your own shop partition) — no SQL needed for the
+  owner's first phone. If the profile insert ever fails, the app says so on
+  screen ("⚠ Signed in, but your shop profile could not be created…") —
+  run `supabase/profiles-rls-fix.sql` (step 3b), then Sync Now.
 - **In the dashboard:** **Authentication → Users → Add user** → email +
   password → tick **“Auto confirm user”** → Create. Then sign in with those
   details in the app (step 7).
@@ -86,7 +99,10 @@ Each phone signs in with its **own** login, but both must sync into the
 owner's shop partition. The link is one row in `profiles`. In the SQL Editor
 (run each snippet once, replacing the emails):
 
-Owner row (makes the owner the shop):
+Owner row (makes the owner the shop): **the app creates this automatically**
+at first sign-in / account creation — you do NOT need to run it. It is kept
+here only as a manual fallback (e.g. you created the owner login in the
+dashboard and changed the display name):
 
 ```sql
 insert into public.profiles (id, shop_id, role, display_name, created_at)
@@ -145,9 +161,12 @@ service-role key** — there is no such code path.
 ## 8. Everyday notes
 
 - **Offline is fine.** Changes queue in the phone's outbox (SQLite — survives
-  restarts), flush in order when you're back online. Retries back off
-  automatically; if a sync keeps failing, tapping **Sync Now** forces a
-  retry. Failed rows are never silently dropped.
+  restarts) and flush when you're back online. If ONE change keeps failing
+  (a "poison" row — e.g. a corrupt payload), the app no longer wedges behind
+  it: after 8 failed attempts that row is skipped (left queued, error shown
+  in Settings → Backend) while everything behind it still syncs. Tapping
+  **Sync Now** manually resets attempt counters and retries stuck rows.
+  Failed rows are never silently dropped.
 - **Conflicts:** most records are last-write-wins by `updated_at`. Two
   exceptions never double-count: **stock quantity** always recomputes from
   `stock_ledger` rows, and **customer udhaar dues** recompute from
@@ -176,25 +195,100 @@ service-role key** — there is no such code path.
 | Sync error mentioning `profiles` / permission (RLS) | You ran an old schema.sql, or the staff link (step 6) is missing/wrong email. Re-run the updated `supabase/schema.sql` once, fix the link snippet, Sync again. |
 | Sync error mentioning a column (`deleted_at`, `updated_at`…) | Old schema in the cloud. Re-run the updated `supabase/schema.sql` (step 3) — your queued changes then flush; nothing was lost. |
 | Phone 2 doesn't see phone 1's data | Staff `profiles` link missing or done after first sync (step 6). Fix the link, then Sync Now on phone 2. |
-| “Sync paused after repeated failures” | Auto-retry backed off after 4 failures. Fix the cause above, then tap **Sync Now** to force. |
+| “Push incomplete — … failed this run” / stuck changes | One queued change keeps being rejected (see the error text). Healthy changes still synced. Fix the cause (often a missing column → re-run `schema.sql`), then tap **Sync Now** to retry stuck rows. |
+| “⚠ … shop profile could not be created” | Signed in, but the automatic `profiles` insert was rejected — usually RLS off/missing on `profiles`. Run `supabase/profiles-rls-fix.sql` (step 3b), then Sync Now. |
 | Project paused errors | Free-tier pause. Resume the project in the dashboard, Sync Now. |
 
 ## What syncs, what doesn't
 
 | Synced (both phones, via outbox) | Stays on device only |
 |---|---|
-| items, stock_ledger, invoices + lines, customers, khata_entries, suppliers, purchase_orders + lines, supplier_invoices, supplier_payments, returns, locations (incl. tombstones), stock_transfers, daily_closings, part_catalog | shop settings, PINs/hashes, cart, sync watermarks, OCR key, staff PIN directory, original photo files (best-effort copies in Storage) |
+| items, stock_ledger, invoices + lines, customers, khata_entries, suppliers, purchase_orders + lines, supplier_invoices, supplier_payments, returns, locations (incl. tombstones), stock_transfers, daily_closings | **the part catalogue** (seed catalog + imported/scanned reference parts + the bundled offline catalogue DB) — reference-only on each device, never synced; shop settings, PINs/hashes, cart, sync watermarks, OCR key, staff PIN directory, original photo files (best-effort copies in Storage) |
 
 `profiles` is not synced as data — it is the linking table the app reads once
 per sync to find your shop. `settings` (remote) is only a connectivity probe;
 real settings never leave the phone.
 
-## Part catalog note
+## Part catalog note (changed in v1.2.1)
 
-The shared **part catalog** (`public.part_catalog`) is included in
-`supabase/schema.sql` for fresh installs; existing installs can run
-`supabase/catalog-migration.sql` instead (same table, indexes on
-`norm_code`/`norm_oem`/`norm_sku`, same shared-shop RLS). Catalog images are
-URLs — they are not uploaded to Storage — and the catalog sync can be paused
-per-device from Settings → PART CATALOG. If Supabase is unconfigured, the
-catalog is simply local-only on each phone.
+The part catalogue is **device-local reference data and never syncs** — this
+is deliberate: catalogue counts/search must never mix with your real stock.
+The bundled offline catalogue DB, the seed catalog, and parts you
+scan/import into the catalog all stay on the phone. When you tap
+**Add to Inventory** on a catalogue part, Hashmi copies it into your
+inventory (you confirm quantity and price) — only that inventory copy syncs.
+`public.part_catalog` still exists in `schema.sql` for older installs; the
+app no longer reads or writes it, and any queued catalogue rows from older
+builds are purged automatically on upgrade.
+
+## Scan flow (how a scanned part becomes synced stock)
+
+1. **Scan** a barcode/QR/OEM in the Scanner (or type a code). The camera
+   permission is requested only here, when you tap Scan.
+2. **Offline Catalogue** lookup first — details (name, brand, category,
+   fitment, OEM, part number, barcode, price/MRP, HSN, unit, years) come from
+   the bundled on-device catalogue DB. No network is needed for this step.
+3. **Review** — everything is prefilled into an editable form. SKU is never
+   blank (part number, else generated from OEM/barcode/scanned code). The
+   storage spot Warehouse › Rack › Shelf › Bin is **suggested** (the same
+   part's existing spot, else your last used spot) and clearly labelled —
+   edit it before saving. Fields the catalogue doesn't have stay honestly
+   empty; nothing is invented.
+4. **Save** creates the **inventory** row (+ opening stock) on this phone.
+5. **Sync** — only that inventory copy syncs to Supabase (both phones).
+   **The catalogue itself never syncs** — it is reference data on each device.
+
+Barcode learning: every save teaches Hashmi that barcode → this part, so the
+next scan of the same barcode resolves instantly from local data first. When
+a catalogue part is also in your stock, your **inventory price overrides the
+catalogue price** everywhere the part is shown ("YOUR PRICE").
+
+## Catalogue DB upgrade (real file injected before APK build)
+
+The source ZIP ships a tiny placeholder (`assets/catalogue.db.gz`, 609 B) so
+the repo stays light. Before building the APK, replace it with the real
+catalogue database (~11 MB, SHA-256
+`f836d32a8c008ec5b1efea42490e50d55ea8ee38c1284fdf2dece0d694f435c7`).
+This build uses its new columns: `parts.year_from/year_to` (the Year filter
+reads them directly), `fuel` (fuel filter/search token — recorded on only
+~3.6k rows, so fuel-less parts honestly don't match a fuel filter),
+`hindi_alias` (Devanagari search), `verified_rank` (verified parts float up
+among equals, but never above an exact OEM/part-number/barcode match), plus
+indexes on year/fuel. Older/placeholder DBs without these columns still work —
+every new column is optional.
+
+## Permissions (complete list — nothing else is requested, ever)
+
+| Permission | Why | Declared | Runtime flow | If denied |
+|---|---|---|---|---|
+| `CAMERA` | Scanner (barcode/QR), part photos, label/invoice photos | Yes (`app.json` + expo-camera plugin) | Requested per feature, only when you tap Scan / Take photo | Honest message + "open Settings → allow Camera" guidance; scanner keeps manual-code entry + gallery fallback |
+| `READ_MEDIA_IMAGES` | Pick part/invoice photos from gallery | Yes (`app.json` + expo-image-picker) | Requested only when you tap Gallery | Honest message + Settings guidance; camera/manual paths unaffected |
+| `INTERNET` | Supabase sync, optional cloud OCR/lookups | Yes | No prompt (normal permission) | n/a — features that need network say so and queue/fall back |
+| **Microphone** | — voice was removed | **Absent** (`recordAudioAndroid: false` stops the camera plugin adding it) | never requested | — |
+| **Location** | — not used anywhere | **Absent** (no location dependency) | never requested | — |
+| **Notifications** | — reminders are in-app only (Returns due list + Khata WhatsApp button) | **Absent** (no notifications dependency) | never requested | — |
+| **Legacy storage** (`READ/WRITE_EXTERNAL_STORAGE`) | — not needed | **Absent** | Backup/export/share/PDF use scoped app storage + share sheet | — |
+
+## Troubleshooting: “Auth users = 0 / no requests in the logs”
+
+If Supabase shows **zero** Auth users and zero API activity, sign-up never
+reached the server. Checklist (in order):
+
+1. **You created a local owner, not a Supabase account.** The app opens
+   straight into a local Owner view (no launch PIN/account gate) and works
+   fully offline — creating a PIN or using the app does **not** talk to
+   Supabase. The cloud account is created only in
+   **Settings → Backend → Create shop account** (or **Sign in** if the user
+   already exists in Authentication → Users).
+2. **Keys really saved?** Settings → Backend shows the config source
+   ("configured via settings"). If it says "not configured", paste the
+   Project URL (`https://<ref>.supabase.co`) and the **anon/publishable**
+   key (never service_role), tap **Save backend keys**, then **Test
+   connection** — it must say ✓ Connected before sign-up can work.
+3. **Read the on-screen error.** Every backend failure now shows in the
+   Backend card (and a toast). "Backend not connected" = step 2 failed.
+4. **Phone online?** The sign-up needs internet once. Airplane mode →
+   nothing leaves the phone (by design — local work keeps queueing).
+5. **Confirm-email ON?** Then sign-up creates an *unconfirmed* user (visible
+   in Authentication → Users) and the app tells you to check your inbox.
+   Truly zero users means the request never went out — see 1–4.
