@@ -1,0 +1,66 @@
+name: Import Hashmi v1.2.5 source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Inspect and extract zip into repo (no zip kept)
+        run: |
+          set -euo pipefail
+          ls -lh Hashmi-v125-final.zip
+          sha256sum Hashmi-v125-final.zip
+          mkdir -p /tmp/import
+          unzip -q Hashmi-v125-final.zip -d /tmp/import
+          echo "=== ZIP CONTENTS ==="
+          (cd /tmp/import && find . -type f | sort)
+          ROOT=$(find /tmp/import -maxdepth 3 -name package.json -printf '%d %h\n' | sort -n | head -1 | cut -d' ' -f2-)
+          echo "SOURCE ROOT: $ROOT"
+          test -n "$ROOT"
+          for f in app.json package.json eas.json; do echo "=== $f ==="; cat "$ROOT/$f" 2>/dev/null || echo missing; done
+          echo "=== WORKFLOWS IN ZIP ==="
+          find "$ROOT/.github" -type f -print -exec cat {} \; 2>/dev/null || echo none
+          rm -rf "$ROOT/.git" "$ROOT/node_modules" "$ROOT/.expo"
+          cp -a .github /tmp/github-preserve
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$ROOT"/. .
+          rm -rf .github
+          cp -a /tmp/github-preserve .github
+          find . -path ./.git -prune -o -type f -name '*.zip' -print -delete
+          find . -maxdepth 2 -name '.env*' ! -name '.env.example' -print -delete
+          rm -rf node_modules .expo
+          python3 - <<'PY'
+          import json, os
+          for fn in ['app.json', 'package.json']:
+              if os.path.exists(fn):
+                  d = json.load(open(fn))
+                  if fn == 'app.json' and 'expo' in d:
+                      print('app version before', d['expo'].get('version'))
+                      d['expo']['version'] = '1.2.5'
+                      a = d['expo'].setdefault('android', {})
+                      if isinstance(a.get('versionCode'), int) and a['versionCode'] < 125:
+                          a['versionCode'] = 125
+                  if fn == 'package.json':
+                      print('package version before', d.get('version'))
+                      if 'version' in d:
+                          d['version'] = '1.2.5'
+                  with open(fn, 'w') as fh:
+                      json.dump(d, fh, indent=2)
+                      fh.write('\n')
+          PY
+          echo "=== FINAL TREE ==="
+          find . -path ./.git -prune -o -type f -print | sort
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Upload Hashmi v1.2.5 source (extracted, no zip)"
+          git push origin HEAD:main
