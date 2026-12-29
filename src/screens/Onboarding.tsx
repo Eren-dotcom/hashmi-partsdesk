@@ -1,4 +1,4 @@
-// First-run onboarding — 3 neo-brutalist slides, skippable, shown once.
+// First-run onboarding — 3 Minimal Premium slides, skippable, shown once.
 // Persisted via the `onboarding_seen` setting (store.completeOnboarding).
 
 import { useState } from 'react';
@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { F, NBButton, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { Halftone, OnboardingArt } from '../art';
+import { OnboardingArt } from '../art';
 
 const SLIDES = [
   {
@@ -18,7 +18,7 @@ const SLIDES = [
   {
     sticker: 'STEP 2 · BILL',
     title: 'Sell. Sorted.',
-    body: 'Build the bill by scanning or searching. GST splits itself (CGST+SGST or IGST), and the invoice goes out as PDF, WhatsApp, or a UPI pay-QR.',
+    body: 'Build the bill by scanning or searching. Totals stay plain — price × qty − discount — and the invoice goes out as PDF, WhatsApp, or a UPI pay-QR.',
   },
   {
     sticker: 'STEP 3 · HISAB',
@@ -38,10 +38,6 @@ export function OnboardingScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg, paddingTop: insets.top + 14, paddingBottom: insets.bottom + 18, paddingHorizontal: 18 }}>
-      <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0 }}>
-        <Halftone width={150} height={120} spacing={14} maxR={4} opacity={0.45} />
-      </View>
-
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Sticker text="HASHMI" variant="lime" />
         {!last ? (
@@ -50,10 +46,9 @@ export function OnboardingScreen() {
       </View>
 
       <View style={{
-        flex: 1, marginTop: 18, backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black,
-        borderRadius: 20, padding: 20, alignItems: 'center', justifyContent: 'center', gap: 14,
-        shadowColor: COLORS.black, shadowOffset: { width: 5, height: 5 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4,
-      }}>
+        flex: 1, marginTop: 18, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft,
+        borderRadius: 16, padding: 20, alignItems: 'center', justifyContent: 'center', gap: 14,
+        }}>
         <Sticker text={slide.sticker} variant="purple" />
         <OnboardingArt index={index} size={230} />
         <Text style={{ fontFamily: F.black, fontSize: 30, color: COLORS.black, textAlign: 'center' }}>{slide.title}</Text>
@@ -67,7 +62,7 @@ export function OnboardingScreen() {
           <View
             key={i}
             style={{
-              width: i === index ? 34 : 16, height: 16, borderRadius: 5, borderWidth: 3, borderColor: COLORS.black,
+              width: i === index ? 34 : 16, height: 16, borderRadius: 5, borderWidth: 1, borderColor: COLORS.borderSoft,
               backgroundColor: i === index ? COLORS.lime : COLORS.white,
             }}
           />

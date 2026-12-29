@@ -1,0 +1,114 @@
+{
+  "generatedAt": "2026-12-29T16:06:54.938Z",
+  "generatedBy": "tools/enrich-maruti-fitment.cjs",
+  "source": "data/maruti-staged-import.json",
+  "sourceRows": 21913,
+  "provenance": "staged-import",
+  "confidence": "unconfirmed",
+  "note": "Make-level fitment is certain for every staged row (it is a Maruti Genuine Parts listing). Model-level fitment exists only where the staged row carries a model; rows without a model are left unconfirmed and are never guessed from the part name at import time.",
+  "counts": {
+    "rows": 21913,
+    "rowsWithMake": 21913,
+    "rowsWithModel": 394,
+    "rowsWithYear": 0,
+    "rowsWithFitment": 21913,
+    "rowsWithoutFitment": 0,
+    "modelFitmentCoverage": 0.018,
+    "anyFitmentCoverage": 1,
+    "distinctModels": 9
+  },
+  "models": [
+    "Alto",
+    "Baleno",
+    "Brezza",
+    "Dzire",
+    "Ertiga",
+    "S-Cross",
+    "Swift",
+    "Wagon R",
+    "XL6"
+  ],
+  "modelDetail": [
+    {
+      "model": "Maruti Alto",
+      "parts": 263,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti Baleno",
+      "parts": 263,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti Dzire",
+      "parts": 263,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti Swift",
+      "parts": 263,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti WagonR",
+      "parts": 263,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti Brezza",
+      "parts": 131,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti Ertiga",
+      "parts": 131,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti S-Cross",
+      "parts": 131,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    },
+    {
+      "model": "Maruti XL6",
+      "parts": 131,
+      "yearFrom": null,
+      "yearTo": null,
+      "fuels": [],
+      "provenance": "staged-import",
+      "confidence": "unconfirmed"
+    }
+  ]
+}

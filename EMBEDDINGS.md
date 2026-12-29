@@ -62,3 +62,97 @@ effort then: 2–4 days including low-end device QA.
   search. Results (when they exist) are shown as a count note only.
 - Nothing uploads shop data for this feature; the catalogue is global
   reference data, so embeddings can be generated once, centrally.
+
+## v123 update (2026-12-28): guarded adapter shipped; fallback enhanced; model still NOT bundled
+
+- `src/embeddings.ts` now carries the guarded adapter: an `Embedder`
+  contract, int8 quantize/cosine helpers, a bounded + versioned vector
+  index (invalidation = new catalogue stamp), a hybrid fusion helper that
+  pins exact part-number matches first, a per-query timeout, and
+  `resolveSearchMode(env)` — embeddings activate ONLY when every guard
+  passes (kill-switch off, model asset 5–32 MB, dev-build ONNX/TFLite
+  runtime linked, ≤120,000 precomputed vector rows, model+vectors within
+  the 220 MB RAM budget). The test suite exercises the switching with a
+  clearly-labelled mock embedder (plumbing proof only, not accuracy).
+- **Active mode today: `fallback`** (no asset bundled, no runtime linked).
+  The catalogue screen shows the resolver's mode label, so the UI never
+  claims "AI embeddings" while the model is not running.
+- The fallback itself was strengthened in `src/semantic.ts`: symptom
+  intents ("gaadi thandi nahi ho rahi" → radiator/thermostat/cooling-fan/
+  water-pump hint; AC variant → compressor/condenser/…) add a small
+  labelled "Symptom hint" boost (+40, below every explicit-signal tier),
+  plus common misspelling aliases ("brek pad", "break pad").
+- Storage maths (int8, 384 B/row): 89,084 vectors ≈ 34.2 MB;
+  106,227 vectors ≈ 40.8 MB. Model: all-MiniLM-L6-v2, Apache-2.0,
+  int8 ONNX ≈ 23 MB (verify the exact asset byte size at bundle time).
+- To enable for real (owner, on a build machine): (1) custom dev build
+  (not Expo Go) with ONNX Runtime or TFLite linked; (2) bundle the int8
+  ONNX asset and pass its true byte size + `runtimeAvailable: true` +
+  precomputed row count into `defaultEmbeddingEnv()`; (3) precompute
+  vectors OFF-device (never embed ~10⁵ docs on the phone) and ship them
+  as a versioned sidecar keyed to the catalogue stamp; (4) measure
+  query latency/RAM on the lowest-end target phone before flipping.
+
+## v124 update (2026-12-28): real MiniLM path implemented, still OFF until the owner fetches the model
+
+The full real-model path now exists in source. Nothing is claimed about device
+behaviour until the owner runs it on a phone — see "Verified vs NOT verified".
+
+### What is now in the tree
+| file | role |
+|---|---|
+| `src/minilm.ts` | WordPiece tokenizer (vocab-driven, `[CLS]`/`[SEP]`, `MINILM_MAX_LEN=256`), mean pooling, L2 normalization, `OnnxEmbedder` (lazy **shared** session, 256-entry query LRU, `dispose()`, every failure → `null`) |
+| `src/vectorSidecar.ts` | sidecar manifest validation, chunked loader with FNV-1a check, RAM/size maths, `rerankWithEmbeddings` (prefilter-rerank) |
+| `src/embeddingSearch.ts` | runtime glue: `planEmbeddingLoad()` (pure, tested) + lazy asset probe, model FNV check, vocab load, sidecar load; `semanticRerankerFor(query)`; `embeddingStatusLabel()` |
+| `src/embeddings.ts` | v123 guards unchanged + `EMBEDDING_ASSETS` (pinned commit/sizes/hashes) + `resolveSearchModeFull()` |
+| `tools/fetch-minilm-model.cjs` | downloads the pinned int8 ONNX model, verifies size + SHA-256 + FNV-1a, writes nothing on mismatch |
+| `tools/generate-vectors.py` | embeds the real `catalogue.db` offline into `vectors.bin` + `sidecar-manifest.json` (deterministic, idempotent) |
+| `assets/embeddings/` | real `vocab.txt` (231,508 B) + real `config.json`/`tokenizer_config.json`; **placeholder** `model.onnx`/`vectors.bin`/`sidecar-manifest.json`; Apache-2.0 licence + attribution |
+
+### Asset contract (all verified against the real artifact on 2026-12-28)
+Pinned commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`
+(`sentence-transformers/all-MiniLM-L6-v2`, Apache-2.0):
+
+| file | bytes | SHA-256 | runtime check |
+|---|---|---|---|
+| `onnx/model_qint8_arm64.onnx` → `assets/embeddings/model.onnx` | 23,026,053 | `4278337fd0ff…902474` | size ∈ [5 MB, 32 MB] **and** FNV-1a `f68f426b` |
+| `vocab.txt` | 231,508 | `07eced37…2038a3` | ≥1,000 tokens parsed |
+| `config.json` / `tokenizer_config.json` | 612 / 350 | pinned in `EMBEDDING_ASSETS` | reference only |
+
+The app verifies FNV-1a (32-bit, chunked 4 MB reads) on device instead of
+SHA-256 so a 23 MB hash never blocks the JS thread; SHA-256 is enforced at
+fetch time by the script. A wrong, truncated, oversized or missing file keeps
+the app on Search v2 with a specific reason on screen.
+
+### Sidecar format
+`vectors.bin` = int8, row-major, 384 B/row, rows in `ORDER BY id ASC` (the
+exact order `getCatalogueStamp()` hashes). Manifest fields: `formatVersion`,
+`modelId`, `dim`, `rows`, `catalogueStamp`, `vectorsBytes`, `vectorsFnv1a`,
+`vectorsSha256`, `generatedAt`, `docTemplate`, `idOrder`, `scale`.
+Embedded text per row: `name brand category type oem partNumber`.
+Any catalogue change alters the stamp → sidecar refused as stale.
+
+### Owner enable steps (in order)
+1. `node tools/fetch-minilm-model.cjs` — writes the real 23 MB `model.onnx`
+   (aborts on checksum mismatch).
+2. `python3 tools/generate-vectors.py --db /path/to/real/catalogue.db` —
+   writes `vectors.bin` + `sidecar-manifest.json` (needs `pip install
+   onnxruntime numpy`; the 3,000-row lab run took ~7 s on a desktop CPU).
+3. `npx expo prebuild --clean && eas build --profile development --platform android`
+   — dev client with `expo-dev-client` + `onnxruntime-react-native`.
+4. Run on the **lowest-end target phone**, search a few part types, and record
+   first-query latency, steady-state query latency and peak RSS.
+5. Only then consider a release build. `extra.embeddingsKillSwitch: true` in
+   `app.json` forces the Search v2 fallback even with everything bundled.
+
+### Verified vs NOT verified
+- **Verified in this workspace:** tokenizer/pooling/normalization maths, int8
+  quantize/cosine, manifest + checksum + stamp validation, RAM/size guard
+  boundaries, rerank invariants (exact code pinned, part-type gate
+  un-overridable), fallback on every failure mode, kill-switch, and the
+  generator/fetcher against the **real** model + a real SQLite DB
+  (cross-language stamp and FNV-1a match; "oil filter" → Oil Filter rows at
+  cosine 0.72 in the lab).
+- **NOT verified:** real ONNX inference on a phone, real-model search quality
+  on the shop's catalogue, and phone RAM/latency. No claim is made for any of
+  these. Until step 3–4 are done the app runs the v123 Search v2 path.

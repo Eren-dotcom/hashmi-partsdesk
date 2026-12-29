@@ -175,7 +175,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
 
   return (
     <View style={{ flex: 1 }}>
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title={inv.invoiceNo}
         subtitle={dateTimeFmt(inv.createdAt)}
@@ -186,11 +186,8 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
         <NBCard>
           <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>{inv.customerName}</Text>
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            {inv.customerPhone || 'Walk-in'} · {inv.paymentMode || '—'} · {inv.intraState ? 'CGST + SGST' : 'IGST'}
+            {inv.customerPhone || 'Walk-in'} · {inv.paymentMode || '—'}
           </Text>
-          {inv.customerGstin ? (
-            <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>Customer GSTIN: {inv.customerGstin}</Text>
-          ) : null}
           <View style={{ marginTop: 8, gap: 2 }}>
             {lines.map((l) => (
               <View key={l.id} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
@@ -202,23 +199,22 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
               </View>
             ))}
           </View>
-          <View style={{ borderTopWidth: 2, borderTopColor: COLORS.borderSoft, marginTop: 10, paddingTop: 8, gap: 2 }}>
+          <View style={{ borderTopWidth: 1, borderTopColor: COLORS.borderSoft, marginTop: 10, paddingTop: 8, gap: 2 }}>
             <Row label="Subtotal" value={inr(inv.subtotal)} />
             <Row label="Discount" value={`− ${inr(inv.discount)}`} />
-            <Row label={inv.intraState ? `CGST + SGST` : 'IGST'} value={inr(inv.gstTotal)} />
             <View style={{
-              backgroundColor: COLORS.black, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9,
-              flexDirection: 'row', justifyContent: 'space-between', marginTop: 6,
+              backgroundColor: COLORS.lime, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10,
+              flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6,
             }}>
-              <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.lime }}>TOTAL</Text>
-              <Text style={{ fontFamily: F.black, fontSize: 19, color: COLORS.lime }}>{inr(inv.total)}</Text>
+              <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.black }}>TOTAL</Text>
+              <Text style={{ fontFamily: F.black, fontSize: 19, color: COLORS.black }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}>{inr(inv.total)}</Text>
             </View>
             <Row label="Paid" value={inr(inv.paidAmount)} />
             <Row label="Due" value={inr(due)} bold />
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted, fontStyle: 'italic', marginTop: 4 }}>{words}</Text>
             {invQr ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 }}>
-                <Image source={{ uri: invQr }} style={{ width: 76, height: 76, borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 10 }} />
+                <Image source={{ uri: invQr }} style={{ width: 76, height: 76, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10 }} />
                 <View>
                   <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>{inv.invoiceNo}</Text>
                   <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>Invoice QR — scan at the till{`
@@ -233,7 +229,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
           <NBCard style={{ alignItems: 'center', gap: 8 }}>
             <Sticker text="SCAN TO PAY DUE" variant="purple" />
             {upiQr ? (
-              <Image source={{ uri: upiQr }} style={{ width: 190, height: 190, borderWidth: 3, borderColor: COLORS.black, borderRadius: 14 }} />
+              <Image source={{ uri: upiQr }} style={{ width: 190, height: 190, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16 }} />
             ) : (
               <Text style={{ fontFamily: F.bodyBold, color: COLORS.muted }}>Preparing QR…</Text>
             )}
@@ -267,7 +263,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
         </NBCard>
 
         {due > 0.001 ? (
-          <NBButton title={`₹ Record payment (${inr(due)} due)`} variant="purple" onPress={() => { setPayAmt(String(Math.round(due))); setPayOpen(true); }} />
+          <NBButton title={`₹ Record payment (${inr(due)} due)`} variant="black" onPress={() => { setPayAmt(String(Math.round(due))); setPayOpen(true); }} />
         ) : (
           <View style={{ alignItems: 'center' }}><Sticker text="HISAB CLEAR ✓" variant="lime" /></View>
         )}
@@ -275,7 +271,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
         {inv.photoUri ? (
           <NBCard>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black, marginBottom: 8 }}>INVOICE PHOTO</Text>
-            <Image source={{ uri: inv.photoUri }} style={{ width: '100%', height: 190, borderRadius: 12, borderWidth: 3, borderColor: COLORS.black }} resizeMode="cover" />
+            <Image source={{ uri: inv.photoUri }} style={{ width: '100%', height: 190, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft }} resizeMode="cover" />
           </NBCard>
         ) : null}
         <NBButton title="📷 Attach invoice photo" variant="white" onPress={() => {

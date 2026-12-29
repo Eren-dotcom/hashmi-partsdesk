@@ -1,4 +1,4 @@
-// Money, dates, GST math, amount-in-words (English + Hindi), hashing helpers.
+// Money, dates, plain billing math, amount-in-words (English + Hindi), hashing helpers.
 // Pure functions — unit-testable, no native dependencies.
 
 export function uid(): string {
@@ -82,6 +82,21 @@ export function splitCodeTokens(rawInput: string): CodeToken[] {
 
 export function tokenKindLabel(kind: CodeTokenKind): string {
   return kind === 'oem' ? 'PART NUMBER / OEM' : kind === 'barcode' ? 'BARCODE / EAN-UPC' : 'SKU';
+}
+
+/** THE selling-price rule (Bug 4): one source of truth for what a part
+ *  costs the customer. When the part is stocked, the inventory item's
+ *  sellingPrice wins (that is what Billing and Part Detail charge);
+ *  otherwise the catalogue price is shown. MRP/list is a SEPARATE field
+ *  and never feeds this resolver. Stored prices are never altered here —
+ *  this only decides which existing price is displayed as the selling price. */
+export function resolveSellingPrice(cataloguePrice?: number | null, inventoryPrice?: number | null): number {
+  if (inventoryPrice !== undefined && inventoryPrice !== null) {
+    const v = +inventoryPrice;
+    if (isFinite(v)) return round2(v);
+  }
+  const c = +(cataloguePrice || 0);
+  return isFinite(c) && c > 0 ? round2(c) : 0;
 }
 
 export function parseMoney(v: string): number {
@@ -179,16 +194,6 @@ export function rangeFor(preset: 'today' | 'yesterday' | 'last7' | 'month' | 'la
 
 export function daysBetween(a: number, b: number): number {
   return Math.round((dayStart(b) - dayStart(a)) / 86400000);
-}
-
-/** GST is charged ON TOP of the ex-GST selling price (matches the billing board). */
-export function gstSplit(taxable: number, gstRate: number, intraState: boolean): { cgst: number; sgst: number; igst: number; gst: number } {
-  const gst = round2((taxable * gstRate) / 100);
-  if (intraState) {
-    const half = round2(gst / 2);
-    return { cgst: half, sgst: round2(gst - half), igst: 0, gst };
-  }
-  return { cgst: 0, sgst: 0, igst: gst, gst };
 }
 
 /** Split an invoice-level discount across lines proportionally to gross,

@@ -98,7 +98,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
         valid.map((l) => ({
           name: l.name.trim(), sku: l.sku.trim(), qty: parseQty(l.qty),
           purchasePrice: parseMoney(l.purchase), sellingPrice: parseMoney(l.selling) || parseMoney(l.purchase),
-          gstRate: 18,
+          gstRate: 0,
         })),
         store.user?.name || 'Owner',
       );
@@ -114,7 +114,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
   }, [lines, suppliers, supplierId, invoiceNo, photoUri, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Supplier Invoice OCR" subtitle="Photo → read lines → stock in" onBack={store.goBack} badge={<Sticker text="OCR" variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBInput label="Supplier invoice no." value={invoiceNo} onChangeText={setInvoiceNo} placeholder="As printed on the bill" />
@@ -139,7 +139,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
         </View>
 
         {photoUri ? (
-          <View style={{ borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, overflow: 'hidden', backgroundColor: COLORS.white }}>
+          <View style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, overflow: 'hidden', backgroundColor: COLORS.white }}>
             <Image source={{ uri: photoUri }} style={{ width: '100%', height: 210 }} resizeMode="cover" />
             <View style={{ padding: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>Bill photo attached</Text>
@@ -156,12 +156,12 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
 
         {ocrError ? (
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 6,
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 6,
           }}>
             <Sticker text="OCR NEEDS ATTENTION" variant="purple" />
             <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{ocrError}</Text>
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-              Manual fallback is right below — type the lines and Add All. It works fully offline. (OCR needs internet + an OCR.space key in Settings; the shared demo key is rate-limited.)
+              Manual fallback is right below — type the lines and Add All. It works fully offline. (OCR runs on-device with ML Kit when available; the OCR.space fallback needs internet + a key in Settings.)
             </Text>
           </View>
         ) : null}
@@ -173,7 +173,7 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
         ) : null}
         {showRaw && rawText ? (
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.black, padding: 12,
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.black, padding: 12,
           }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime }}>RAW OCR TEXT</Text>
             <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.white, marginTop: 6 }}>{rawText}</Text>
@@ -199,14 +199,13 @@ export function SupplierOcrScreen({ params }: { params: Record<string, any> }) {
           </Text>
         ) : lines.map((l) => (
           <View key={l.key} style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 8,
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 8,
+            }}>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <View style={{ flex: 2 }}><NBInput label="Part name" value={l.name} onChangeText={(v) => setLine(l.key, { name: v })} /></View>
               <View style={{ flex: 1 }}><NBInput label="SKU" value={l.sku} onChangeText={(v) => setLine(l.key, { sku: v })} placeholder="auto if blank" /></View>
               <Pressable onPress={() => setLines((p) => p.filter((x) => x.key !== l.key))} style={{
-                width: 42, height: 42, borderRadius: 11, borderWidth: 2.5, borderColor: COLORS.black,
+                width: 42, height: 42, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
                 backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-end',
               }}>
                 <Text style={{ fontFamily: F.black, color: COLORS.white }}>✕</Text>

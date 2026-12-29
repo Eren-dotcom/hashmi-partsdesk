@@ -6,10 +6,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Chip, F, NBButton, NBCard, ScreenHeader, Skeleton, Sticker } from '../components';
+import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Skeleton, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { getEarnings, listClosings, listInvoices, saveDailyClosing, type EarningsResult } from '../db';
+import {
+  addExpense, closeDay, listClosingRecords, listExpenses, reopenDay, EXPENSE_CATEGORIES,
+  type ClosingRecord,
+} from '../dbBusiness';
+import { can, denyReason } from '../roles';
+import { reconcileCash, canReopenDay, closingTotalsText } from '../business';
 import { buildDailyClosingText, type DailyClosingSummary } from '../features';
 import { printHtmlToPdf, shareFile, simpleTableHtml } from '../services';
 import { inr, num } from '../format';
@@ -35,6 +41,14 @@ export function DailyClosingScreen() {
   const [udhaarToday, setUdhaarToday] = useState(0);
   const [closings, setClosings] = useState<DailyClosing[]>([]);
   const [busy, setBusy] = useState('');
+  // Day-end drawer: counted cash, cash expenses and the lock/reopen state.
+  const [openingFloat, setOpeningFloat] = useState('');
+  const [countedCash, setCountedCash] = useState('');
+  const [closeNote, setCloseNote] = useState('');
+  const [expenses, setExpenses] = useState<Array<{ id: string; category: string; amount: number; mode: string; note: string; at: number }>>([]);
+  const [expenseCat, setExpenseCat] = useState('Tea/Snacks');
+  const [expenseAmt, setExpenseAmt] = useState('');
+  const [records, setRecords] = useState<ClosingRecord[]>([]);
 
   const load = useCallback(async () => {
     const { from, to } = dayRange(offset);
@@ -52,6 +66,19 @@ export function DailyClosingScreen() {
       }
     }
     setUdhaarToday(Math.round(ud * 100) / 100);
+    const { key: k } = dayRange(offset);
+    const [ex, recs] = await Promise.all([
+      listExpenses(k).catch(() => []),
+      listClosingRecords(30).catch(() => [] as ClosingRecord[]),
+    ]);
+    setExpenses(ex);
+    setRecords(recs);
+    const today = recs.find((r) => r.closingDate === k);
+    if (today) {
+      setOpeningFloat(today.openingFloat ? String(today.openingFloat) : '');
+      setCountedCash(today.countedCash ? String(today.countedCash) : '');
+      setCloseNote(today.closeNote || '');
+    }
   }, [offset]);
 
   useEffect(() => { void load(); }, [load, store.version]);
@@ -69,12 +96,37 @@ export function DailyClosingScreen() {
     invoiceCount: data?.invoiceCount || 0,
   }), [data, udhaarToday]);
 
+  const cashBox = useMemo(() => reconcileCash({
+    openingFloat: Number(openingFloat) || 0,
+    cashReceived: summary.cashReceived,
+    expenses: expenses.reduce((a, e) => a + (e.mode === 'Cash' ? e.amount : 0), 0),
+    countedCash: Number(countedCash) || 0,
+  }), [openingFloat, summary.cashReceived, expenses, countedCash]);
+
+  const todayRecord = useMemo(() => records.find((r) => r.closingDate === key) || null, [records, key]);
+  const locked = !!(todayRecord && todayRecord.lockedAt);
+
   const saveClosing = useCallback(async () => {
     if (!store.isOwner) { store.toast('Owner only — staff can view the closing'); return; }
+    if (!can(store.user?.role, 'closing.lock')) { store.toast(denyReason(store.user?.role, 'closing.lock')); return; }
     setBusy('save');
     try {
-      const c = await saveDailyClosing(store.user?.name || 'Owner');
-      store.toast(`Closing saved for ${c.closingDate} ✓`);
+      const counted = Number(countedCash) || 0;
+      if (!(counted > 0)) { store.toast('Enter the cash counted in the drawer'); return; }
+      const { closing } = await closeDay({
+        closingDate: key,
+        openingFloat: Number(openingFloat) || 0,
+        countedCash: counted,
+        byMode: {
+          Cash: summary.cashReceived, UPI: summary.upiReceived,
+          Card: summary.cardReceived, Credit: summary.creditCollected,
+        },
+        refundsTotal: summary.returnsTotal,
+        note: closeNote,
+        lock: true,
+        user: store.user?.name || 'Owner',
+      });
+      store.toast(`Closing locked for ${closing.closingDate} ✓`);
       store.bump();
       await load();
     } catch (e: any) {
@@ -87,8 +139,8 @@ export function DailyClosingScreen() {
     try {
       const shop = store.settings?.shopName || '';
       const rows: string[][] = [
-        ['Billed (incl. GST)', inr(summary.salesTotal)],
-        ['Profit (ex-GST, after cost)', inr(summary.profit)],
+        ['Billed', inr(summary.salesTotal)],
+        ['Profit (after cost)', inr(summary.profit)],
         ['Cash received', inr(summary.cashReceived)],
         ['UPI received', inr(summary.upiReceived)],
         ['Card received', inr(summary.cardReceived)],
@@ -114,7 +166,7 @@ export function DailyClosingScreen() {
 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }}
-      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 140 }}>
+      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Daily Closing" subtitle={`Profit · cash · UPI · udhaar — ${key}`} onBack={store.goBack} badge={<Sticker text={offset === 0 ? 'TODAY' : key} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
@@ -128,7 +180,7 @@ export function DailyClosingScreen() {
         ) : (
           <>
             <View style={{
-              backgroundColor: COLORS.black, borderRadius: 24, padding: 18, gap: 4,
+              backgroundColor: COLORS.black, borderRadius: 16, padding: 18, gap: 4,
               shadowColor: COLORS.black, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 10, elevation: 3,
             }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime, letterSpacing: 1 }}>
@@ -165,6 +217,76 @@ export function DailyClosingScreen() {
               </Text>
             </NBCard>
 
+            <NBCard style={{ gap: 8 }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>DAY-END DRAWER</Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}><NBInput label="Opening float ₹" value={openingFloat} onChangeText={setOpeningFloat} keyboardType="numeric" placeholder="0" /></View>
+                <View style={{ flex: 1 }}><NBInput label="Cash counted ₹" value={countedCash} onChangeText={setCountedCash} keyboardType="numeric" placeholder="0" /></View>
+              </View>
+              <Row label="Cash received today" value={inr(cashBox.cashSales)} />
+              <Row label="Cash expenses" value={`− ${inr(cashBox.expenses)}`} />
+              <Row label="Expected in drawer" value={inr(cashBox.expectedCash)} bold />
+              <Row label={cashBox.matches ? 'Drawer matches' : 'Difference'} value={inr(cashBox.difference)} tone={cashBox.matches ? 'ok' : 'warn'} />
+              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{cashBox.note}</Text>
+            </NBCard>
+
+            <NBCard style={{ gap: 8 }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>CASH EXPENSES</Text>
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                {EXPENSE_CATEGORIES.map((c) => (
+                  <Chip key={c} label={c} small selected={expenseCat === c} onPress={() => setExpenseCat(c)} />
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-end' }}>
+                <View style={{ flex: 1 }}><NBInput label="Amount ₹" value={expenseAmt} onChangeText={setExpenseAmt} keyboardType="numeric" placeholder="0" /></View>
+                <View style={{ width: 130 }}>
+                  <NBButton title="Add" small variant="outline" onPress={async () => {
+                    const amt = Number(expenseAmt) || 0;
+                    if (amt <= 0) { store.toast('Enter an amount'); return; }
+                    try {
+                      await addExpense({ category: expenseCat, amount: amt, user: store.user?.name || 'owner' });
+                      setExpenseAmt('');
+                      await load();
+                    } catch (e: any) { store.toast(e?.message || 'Could not save expense'); }
+                  }} />
+                </View>
+              </View>
+              {expenses.length === 0 ? (
+                <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>No expenses recorded for {key}.</Text>
+              ) : expenses.map((e) => (
+                <View key={e.id} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                  <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black, flexShrink: 1 }} numberOfLines={1}>{e.category}</Text>
+                  <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>{inr(e.amount)} · {e.mode}</Text>
+                </View>
+              ))}
+            </NBCard>
+
+            <NBInput label={cashBox.matches ? 'Note (optional)' : 'Note — explain the difference'} value={closeNote} onChangeText={setCloseNote} placeholder="e.g. ₹20 short, tea money not billed" />
+
+            {locked ? (
+              <NBCard style={{ gap: 8, backgroundColor: COLORS.limeSoft }}>
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
+                  {key} is locked by {todayRecord?.lockedBy || 'owner'}
+                </Text>
+                <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+                  Reopened {todayRecord?.reopenedCount || 0} time(s). {canReopenDay(todayRecord!).ok ? '' : canReopenDay(todayRecord!).reason}
+                </Text>
+                {can(store.user?.role, 'closing.reopen') ? (
+                  <NBButton title="Reopen this day" small variant="outline" onPress={async () => {
+                    const reason = (closeNote || '').trim();
+                    if (!reason) { store.toast('Add a note saying why, then reopen'); return; }
+                    try {
+                      await reopenDay(key, store.user?.name || 'owner', reason);
+                      store.toast(`${key} reopened`);
+                      await load();
+                    } catch (e: any) { store.toast(e?.message || 'Could not reopen'); }
+                  }} />
+                ) : (
+                  <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{denyReason(store.user?.role, 'closing.reopen')}</Text>
+                )}
+              </NBCard>
+            ) : null}
+
             {offset === 0 ? (
               <NBButton title={busy === 'save' ? 'Saving closing…' : '💾 Save today’s closing'} variant="black" loading={busy === 'save'} onPress={() => void saveClosing()} />
             ) : (
@@ -197,8 +319,8 @@ export function DailyClosingScreen() {
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
     <View style={{
-      flex: 1, minWidth: 0, backgroundColor: COLORS.white, borderWidth: 1.5, borderColor: COLORS.borderSoft,
-      borderRadius: 20, padding: 14, gap: 3,
+      flex: 1, minWidth: 0, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft,
+      borderRadius: 16, padding: 14, gap: 3,
       shadowColor: COLORS.black, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 8, elevation: 2,
     }}>
       <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
@@ -207,6 +329,19 @@ function MiniStat({ label, value }: { label: string; value: string }) {
       <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
         {value}
       </Text>
+    </View>
+  );
+}
+
+function Row({ label, value, bold, tone }: { label: string; value: string; bold?: boolean; tone?: 'ok' | 'warn' }) {
+  const color = tone === 'warn' ? COLORS.black : COLORS.black;
+  return (
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+      <Text style={{ fontFamily: bold ? F.bodyBlack : F.body, fontSize: 12, color: COLORS.muted, flexShrink: 1 }} numberOfLines={1}>{label}</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        {tone ? <Sticker text={tone === 'ok' ? 'OK' : 'CHECK'} variant={tone === 'ok' ? 'lime' : 'red'} /> : null}
+        <Text style={{ fontFamily: bold ? F.black : F.bodyBold, fontSize: bold ? 15 : 12, color }} numberOfLines={1}>{value}</Text>
+      </View>
     </View>
   );
 }

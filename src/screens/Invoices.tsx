@@ -59,7 +59,7 @@ export function InvoicesScreen() {
         data={filtered}
         keyExtractor={(i) => i.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 120, gap: 10 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 86, gap: 10 }}
         ListEmptyComponent={loaded ? (
           <EmptyState
             stickerText="NO BILLS" art="invoice"

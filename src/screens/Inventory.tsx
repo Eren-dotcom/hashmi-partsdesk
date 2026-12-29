@@ -130,10 +130,9 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
           <Pressable
             onPress={scanToFind}
             style={{
-              width: 48, height: 48, borderRadius: 13, borderWidth: 3, borderColor: COLORS.black,
+              width: 48, height: 48, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft,
               backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
+              }}
           >
             <Text style={{ fontFamily: F.black, fontSize: 10, color: COLORS.black }}>SCAN</Text>
           </Pressable>
@@ -250,7 +249,7 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
         data={items}
         keyExtractor={(i) => i.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 130, gap: 10 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 96, gap: 10 }}
         ListEmptyComponent={
           loadErr ? (
             <NBCard style={{ gap: 8 }}>
@@ -288,10 +287,9 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
       <Pressable
         onPress={() => store.navigate('AddPart', {})}
         style={{
-          position: 'absolute', right: 18, bottom: insets.bottom + 104, width: 66, height: 66, borderRadius: 33,
-          backgroundColor: COLORS.lime, borderWidth: 3, borderColor: COLORS.black, alignItems: 'center', justifyContent: 'center',
-          shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 5,
-        }}
+          position: 'absolute', right: 18, bottom: insets.bottom + 84, width: 60, height: 60, borderRadius: 30,
+          backgroundColor: COLORS.lime, borderWidth: 1, borderColor: COLORS.borderSoft, alignItems: 'center', justifyContent: 'center',
+          }}
       >
         <Text style={{ fontFamily: F.black, fontSize: 30, color: COLORS.black }}>+</Text>
       </Pressable>
@@ -301,17 +299,20 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
 
 function InventoryCard({ item, onPress, isOwner }: { item: Item; onPress: () => void; isOwner: boolean }) {
   const path = locationPath(item);
+  // Stock progress from real qty vs the item's own min-stock level only.
+  const minLevel = item.minStockLevel || 0;
+  const stockPct = item.qty <= 0 ? 0 : minLevel > 0 ? Math.min(100, Math.max(6, Math.round((item.qty / (minLevel * 2)) * 100))) : 100;
+  const stockBar = item.qty <= 0 || (minLevel > 0 && item.qty <= minLevel) ? COLORS.red : item.qty <= minLevel * 2 ? COLORS.black : COLORS.lime;
   return (
-    <Pressable onPress={onPress}>
+    <Pressable onPress={onPress} accessibilityLabel={`${item.name}, ${item.qty} in stock`}>
       <View style={{
-        backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16,
-        padding: 10, flexDirection: 'row', gap: 12,
-        shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
+        backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
+        padding: 12, flexDirection: 'row', gap: 12,
       }}>
-        <ItemPhoto item={item} size={86} />
-        <View style={{ flex: 1, gap: 2 }}>
+        <ItemPhoto item={item} size={80} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-            <Text style={{ flex: 1, fontFamily: F.black, fontSize: 16, color: COLORS.black }} numberOfLines={2}>{item.name}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontFamily: F.black, fontSize: 16, color: COLORS.black }} numberOfLines={2}>{item.name}</Text>
             {stockSticker(item)}
           </View>
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
@@ -321,8 +322,8 @@ function InventoryCard({ item, onPress, isOwner }: { item: Item; onPress: () => 
             {item.carFitment ? `Fits: ${item.carFitment}` : 'Universal / fitment not set'}
             {path ? ` · ${path}` : ''}
           </Text>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 4 }}>
-            <View>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 4, gap: 8 }}>
+            <View style={{ flexShrink: 1, minWidth: 0 }}>
               <PriceText value={item.sellingPrice} size={17} />
               {isOwner && item.purchasePrice > 0 ? (
                 <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>cost {inr(item.purchasePrice)}</Text>
@@ -331,6 +332,17 @@ function InventoryCard({ item, onPress, isOwner }: { item: Item; onPress: () => 
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>
               {item.qty} {item.unit || 'pcs'}
             </Text>
+          </View>
+          <View style={{ marginTop: 6 }}>
+            <View style={{ height: 6, borderRadius: 999, backgroundColor: COLORS.surface, overflow: 'hidden' }}>
+              <View style={{ height: '100%', width: `${stockPct}%`, borderRadius: 999, backgroundColor: stockBar }} />
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 3 }}>
+              <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>Stock level</Text>
+              <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>
+                {minLevel > 0 ? `min ${minLevel}` : 'no min set'}
+              </Text>
+            </View>
           </View>
         </View>
       </View>

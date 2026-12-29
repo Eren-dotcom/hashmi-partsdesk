@@ -10,9 +10,10 @@ import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../co
 import { CategoryBadge } from '../art';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
-import { countCatalog, deleteCatalogEntry, getCatalogEntry, getCatalogPriceHistory, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry, type CatalogPricePoint, countSeedCatalog } from '../db';
+import { countCatalog, deleteCatalogEntry, getCatalogEntry, getCatalogPriceHistory, listCatalog, searchCatalog, upsertCatalogEntry, type CatalogEntry, type CatalogPricePoint } from '../db';
 import { fetchProductLink, LinkFetchError } from '../linkfetch';
 import { dateFmt, inr} from '../format';
+import { isPlaceholderImageUrl } from '../semantic';
 
 const STALE_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -22,7 +23,6 @@ export function CatalogScreen({ params }: { params?: { query?: string } }) {
   const [query, setQuery] = useState(params?.query || '');
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
   const [total, setTotal] = useState(0);
-  const [seedTotal, setSeedTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
   const [selected, setSelected] = useState<CatalogEntry | null>(null);
@@ -33,14 +33,12 @@ export function CatalogScreen({ params }: { params?: { query?: string } }) {
     setLoading(true);
     setLoadErr('');
     try {
-      const [list, count, seedCount] = await Promise.all([
+      const [list, count] = await Promise.all([
         q.trim() ? searchCatalog(q.trim(), 150) : listCatalog(150),
         countCatalog().catch(() => 0),
-        countSeedCatalog().catch(() => 0),
       ]);
       setEntries(list);
       setTotal(count);
-      setSeedTotal(seedCount);
     } catch (e:any) {
       setEntries([]);
       setLoadErr(e?.message || 'Could not load the catalog');
@@ -109,10 +107,10 @@ export function CatalogScreen({ params }: { params?: { query?: string } }) {
   const now = Date.now();
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Part Catalog"
-        subtitle={`${total} parts · ${seedTotal} seed reference · ${Math.max(0, total - seedTotal)} imported/scraped · works offline`}
+        subtitle={`${total} catalogue parts · works offline`}
         onBack={() => store.goBack()}
         badge={<Sticker text={`${total}`} variant="purple" />}
       />
@@ -196,13 +194,15 @@ export function CatalogScreen({ params }: { params?: { query?: string } }) {
 }
 
 function CatalogRow({ entry, stale, selected, onPress }: { entry: CatalogEntry; stale: boolean; selected: boolean; onPress: () => void }) {
-  const imgUri = entry.imageLocal || entry.imageUrl;
+  const [imgBad, setImgBad] = useState(false);
+  const rawImg = entry.imageLocal || entry.imageUrl || '';
+  const imgUri = rawImg && !imgBad && !isPlaceholderImageUrl(rawImg) ? rawImg : '';
   const codes = [entry.code, entry.oem, entry.sku].filter(Boolean).join(' · ');
   return (
     <Pressable onPress={onPress} accessibilityLabel={`Catalog entry ${entry.name}`}>
       <NBCard style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start', backgroundColor: selected ? COLORS.lime : COLORS.white }}>
         {imgUri ? (
-          <Image source={{ uri: imgUri }} style={{ width: 56, height: 56, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.bg }} resizeMode="cover" />
+          <Image source={{ uri: imgUri }} style={{ width: 56, height: 56, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.bg }} resizeMode="cover" onError={() => setImgBad(true)} />
         ) : (
           <CategoryBadge category={entry.category || 'PART'} size={56} />
         )}
@@ -228,6 +228,8 @@ function CatalogDetail({ entry, refreshing, priceHistory, onClose, onAdd, onRefr
   entry: CatalogEntry; refreshing: boolean; priceHistory?: CatalogPricePoint[];
   onClose: () => void; onAdd: () => void; onRefresh: () => void; onDelete: () => void;
 }) {
+  const [imgBad, setImgBad] = useState(false);
+  const detailUri = entry.imageLocal || entry.imageUrl || '';
   const stale = entry.source !== 'seed' && entry.fetchedAt > 0 && Date.now() - entry.fetchedAt > STALE_MS;
   const isUrl = /^https?:\/\//i.test(entry.sourceUrl || '');
   const rows: Array<[string, string]> = [
@@ -250,8 +252,8 @@ function CatalogDetail({ entry, refreshing, priceHistory, onClose, onAdd, onRefr
           </Pressable>
         </View>
       </View>
-      {(entry.imageLocal || entry.imageUrl) ? (
-        <Image source={{ uri: entry.imageLocal || entry.imageUrl }} style={{ width: '100%', height: 170, borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.bg }} resizeMode="cover" />
+      {detailUri && !imgBad && !isPlaceholderImageUrl(detailUri) ? (
+        <Image source={{ uri: detailUri }} style={{ width: '100%', height: 170, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.bg }} resizeMode="cover" onError={() => setImgBad(true)} />
       ) : null}
       <Text style={{ fontFamily: F.black, fontSize: 17, color: COLORS.black }}>{entry.name || '(no name saved)'}</Text>
       {rows.map(([k, v]) => (

@@ -63,7 +63,7 @@ export function LocationsScreen() {
   }, [store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Locations" subtitle="Warehouse › Rack › Shelf › Bin" onBack={store.goBack} badge={<Sticker text={`${rows.length} NODES`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 10 }}>
         {!loaded ? (
@@ -91,7 +91,7 @@ export function LocationsScreen() {
             <Pressable
               onPress={() => remove(node, parts)}
               style={{
-                width: 46, borderRadius: 14, borderWidth: 3, borderColor: COLORS.black,
+                width: 46, borderRadius: 14, borderWidth: 1, borderColor: COLORS.borderSoft,
                 backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center', minHeight: 64,
               }}
             >

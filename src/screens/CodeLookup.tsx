@@ -21,15 +21,16 @@ import type { Item } from '../types';
 
 const STEP_LABELS: Record<StepKey, string> = {
   local: 'Your inventory',
-  catalogue: 'Offline catalogue (bundled, works offline)',
+  catalogue: 'Offline catalogue',
   catalog: 'Part catalog (saved knowledge)',
   cache: 'Saved cache',
   payload: 'Code payload (QR / GS1)',
-  upcitemdb: 'UPCitemdb',
+  openfoodfacts: 'Open Products Facts',
+  upcitemdb: 'UPCitemdb (free plan)',
   opengtin: 'OpenGTIN',
   web: 'Web search (DuckDuckGo)',
 };
-const STEP_ORDER: StepKey[] = ['local', 'catalogue', 'catalog', 'cache', 'payload', 'upcitemdb', 'opengtin', 'web'];
+const STEP_ORDER: StepKey[] = ['local', 'catalogue', 'catalog', 'cache', 'payload', 'openfoodfacts', 'upcitemdb', 'opengtin', 'web'];
 const pendingSteps = (): LookupStepResult[] => STEP_ORDER.map((step) => ({ step, status: 'pending' }));
 
 interface ReviewState {
@@ -261,7 +262,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
         carFitment: review.fitment.trim(),
         purchasePrice: 0,
         sellingPrice: parseMoney(review.price),
-        gstRate: 18,
+        gstRate: 0,
         hsn: review.hsn.trim(),
         warrantyMonths: 0,
         warehouse: review.warehouse.trim() || 'Main Shop',
@@ -313,7 +314,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const wentOffline = steps.some((s) => s.status === 'offline');
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Fetching details…"
         subtitle={searchCode ? `Searching: ${searchCode.length > 42 ? `${searchCode.slice(0, 42)}…` : searchCode}${tokens.length > 1 ? ` · ${tokens.length} codes in this scan — pick one below` : ''}` : 'No code given'}
@@ -343,7 +344,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
               const k = kindOf(t.token);
               const active = searchCode === t.token;
               return (
-                <View key={t.token} style={{ marginTop: 12, borderWidth: active ? 3 : 0, borderColor: COLORS.black, borderRadius: 12, padding: active ? 8 : 0 }}>
+                <View key={t.token} style={{ marginTop: 12, borderWidth: active ? 3 : 0, borderColor: COLORS.borderSoft, borderRadius: 12, padding: active ? 8 : 0 }}>
                   <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.6 }}>
                     {tokenKindLabel(k)}{active ? ' · SEARCHING THIS ONE NOW' : ''}
                   </Text>
@@ -357,7 +358,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
                         android_ripple={{ color: 'rgba(10,10,10,0.14)' }}
                         accessibilityRole="button" accessibilityLabel={tokenKindLabel(kk)} accessibilityState={{ selected: k === kk }}
                         style={{
-                          paddingHorizontal: 10, minHeight: 40, justifyContent: 'center', borderWidth: 3, borderColor: COLORS.black, borderRadius: 10,
+                          paddingHorizontal: 10, minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10,
                           backgroundColor: k === kk ? COLORS.lime : COLORS.white,
                         }}
                       >
@@ -379,8 +380,15 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
 
         {/* Waterfall steps */}
         <NBCard style={{ gap: 2 }}>
-          <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>LOOKING UP — IN ORDER, NOTHING INVENTED</Text>
-          {STEP_ORDER.map((key) => {
+          <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>LOOKING UP</Text>
+          {STEP_ORDER.filter((key) => {
+            // Bug 12: minimal sheet — while the offline catalogue is
+            // checking (or matched), ONLY inventory + offline rows show.
+            // Online methods appear only after an offline miss.
+            const cat = steps.find((x) => x.step === 'catalogue');
+            if (!cat || cat.status === 'notfound' || cat.status === 'skipped') return true;
+            return key === 'local' || key === 'catalogue';
+          }).map((key) => {
             const s = steps.find((x) => x.step === key) || { step: key, status: 'pending' as const };
             return (
               <View key={key} style={{ flexDirection: 'row', gap: 10, paddingVertical: 5, alignItems: 'flex-start' }}>
@@ -485,7 +493,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <Image
                   source={{ uri: review.localImageUri || review.imageUrl }}
-                  style={{ width: 72, height: 72, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.bg }}
+                  style={{ width: 72, height: 72, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.bg }}
                   resizeMode="cover"
                 />
                 <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flex: 1 }}>
@@ -543,12 +551,12 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
             <NBButton title="🖼 Pick photo" variant="white" loading={ocrBusy} onPress={() => void runOcr('gallery')} style={{ flex: 1 }} />
           </View>
           {ocrError ? (
-            <View style={{ backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 10 }}>
+            <View style={{ backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 10 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red }}>{ocrError}</Text>
             </View>
           ) : null}
           {ocrRaw ? (
-            <View style={{ backgroundColor: COLORS.black, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 10 }}>
+            <View style={{ backgroundColor: COLORS.black, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 10 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime }}>RAW OCR TEXT (unedited)</Text>
               <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.white, marginTop: 4 }}>{ocrRaw.slice(0, 1200)}</Text>
             </View>
@@ -584,7 +592,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
 function StepIcon({ status }: { status: LookupStepResult['status'] }) {
   if (status === 'running') {
     return (
-      <View style={{ width: 28, height: 28, borderRadius: 9, borderWidth: 2.5, borderColor: COLORS.black, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: 28, height: 28, borderRadius: 9, borderWidth: 1, borderColor: COLORS.borderSoft, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' }}>
         <ActivityIndicator size="small" color={COLORS.purple} />
       </View>
     );
@@ -599,7 +607,7 @@ function StepIcon({ status }: { status: LookupStepResult['status'] }) {
   };
   const m = map[status] || map.pending;
   return (
-    <View style={{ width: 28, height: 28, borderRadius: 9, borderWidth: 2.5, borderColor: COLORS.black, backgroundColor: m.bg, alignItems: 'center', justifyContent: 'center' }}>
+    <View style={{ width: 28, height: 28, borderRadius: 9, borderWidth: 1, borderColor: COLORS.borderSoft, backgroundColor: m.bg, alignItems: 'center', justifyContent: 'center' }}>
       <Text style={{ fontFamily: F.black, fontSize: 13, color: m.fg }}>{m.txt}</Text>
     </View>
   );
@@ -625,7 +633,7 @@ function CandidateCard({ candidate, onApply, onEdit }: { candidate: LookupCandid
         {candidate.imageUrl ? (
           <Image
             source={{ uri: candidate.imageUrl }}
-            style={{ width: 64, height: 64, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.bg }}
+            style={{ width: 64, height: 64, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.bg }}
             resizeMode="cover"
           />
         ) : (
@@ -642,7 +650,7 @@ function CandidateCard({ candidate, onApply, onEdit }: { candidate: LookupCandid
         </View>
       </View>
       {rows.length ? (
-        <View style={{ borderTopWidth: 2, borderTopColor: COLORS.borderSoft, paddingTop: 6, gap: 1 }}>
+        <View style={{ borderTopWidth: 1, borderTopColor: COLORS.borderSoft, paddingTop: 6, gap: 1 }}>
           {rows.map(([k, v]) => (
             <View key={k} style={{ flexDirection: 'row', gap: 8 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, width: 96 }}>{k}</Text>

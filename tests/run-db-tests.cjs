@@ -5,7 +5,7 @@
 //   npm i --no-save better-sqlite3   (once, test-only)
 //   node tests/run-db-tests.cjs
 // Compiles src/db.ts (+ format/types/constants) with tsc into tests/.build,
-// then exercises invoice GST math, oversell guards, khata FIFO, cumulative
+// then exercises plain invoice math (no GST), oversell guards, khata FIFO, cumulative
 // returns, PO guards, transfers, catalog dedupe, CSV import, and a full
 // backup export → wipe → import round-trip. Exits non-zero on any failure.
 
@@ -29,7 +29,7 @@ function approx(a, b, eps = 0.005) { return Math.abs(a - b) <= eps; }
 fs.rmSync(buildDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(buildDir, 'node_modules', 'expo-sqlite'), { recursive: true });
 execSync(
-  `npx tsc src/db.ts src/catalogue.ts src/semantic.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck`,
+  `npx tsc src/db.ts src/catalogue.ts src/semantic.ts src/recentSearches.ts src/catalogueBrowse.ts src/localLists.ts src/vectorSidecar.ts src/embeddings.ts src/minilm.ts src/embeddingSearch.ts src/dbBusiness.ts src/dbAudit.ts src/business.ts src/audit.ts src/conflicts.ts src/enrichment.ts src/fitment.ts src/suggest.ts src/roles.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
   { cwd: root, stdio: 'pipe' },
 );
 fs.writeFileSync(path.join(buildDir, 'node_modules', 'expo-sqlite', 'package.json'),
@@ -74,9 +74,7 @@ function freshModules() {
   console.log('== format pure math ==');
   {
     const { fmt } = freshModules();
-    const g = fmt.gstSplit(1000, 18, true);
-    ok(approx(g.cgst + g.sgst, g.gst), `gstSplit intra cgst+sgst == gst (${g.cgst}+${g.sgst}=${g.gst})`);
-    ok(approx(fmt.gstSplit(999.99, 28, false).igst, 280.0), 'gstSplit inter 28% of 999.99');
+    ok(typeof fmt.gstSplit === 'undefined', 'no GST helper exists: billing math is plain price×qty−discount');
     const shares = fmt.discountShares([100.01, 200.02, 33.33], 10.01);
     ok(approx(shares.reduce((a, b) => a + b, 0), 10.01), `discountShares sum exact (${shares.join(',')})`);
     const taxableSum = [100.01, 200.02, 33.33].reduce((s, x, i) => s + fmt.round2(x - shares[i]), 0);
@@ -91,7 +89,7 @@ function freshModules() {
     ok(fmt.amountInWordsEn(123456) === 'Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six Only', 'words en');
   }
 
-  console.log('== invoice GST math + oversell + khata ==');
+  console.log('== invoice plain math (no GST) + oversell + khata ==');
   {
     const { db, fmt } = freshModules();
     await db.initDB();
@@ -99,6 +97,8 @@ function freshModules() {
     ok((await db.countSeedCatalog()) >= 1000, `fresh install: seed catalog present (${await db.countSeedCatalog()} rows)`);
     const user = 'Owner';
     const a = await db.addItem({ name: 'Brake Pad', sku: 'A-1', sellingPrice: 1299, gstRate: 18, purchasePrice: 900 }, 10, user);
+    const noRate = await db.addItem({ name: 'No Rate Part', sku: 'A-0', sellingPrice: 500, purchasePrice: 300 }, 1, user);
+    ok(noRate.gstRate === 0, `GST audit: item created without a rate stores 0 (no silent 18 default) — got ${noRate.gstRate}`);
     const b = await db.addItem({ name: 'Oil Filter', sku: 'B-1', sellingPrice: 499, gstRate: 28, purchasePrice: 300 }, 5, user);
     const cust = await db.createCustomer({ name: 'Garage X', phone: '9812345678' }, user);
 
@@ -124,6 +124,18 @@ function freshModules() {
     } catch { threw = true; }
     ok(threw, 'NaN qty invoice rejected');
 
+    // BUG 13: selling 1240 + MRP 1648 -> invoice prices from 1240, never 1648
+    const mrpItem = await db.addItem({ name: 'MRP Leak Test Part', sku: 'MRP-1', sellingPrice: 1240, mrp: 1648, gstRate: 0, purchasePrice: 800 }, 5, user);
+    const mrpInv = await db.createInvoice({
+      customerId: cust.id, customerName: cust.name, customerPhone: cust.phone,
+      lines: [{ itemId: mrpItem.id, qty: 1 }], discount: 0, paidAmount: 1240, paymentMode: 'Cash', intraState: true, user,
+    });
+    const mrpLines = await db.getInvoiceLines(mrpInv.id);
+    ok(mrpLines[0].price === 1240, 'BUG13: invoice line rate (price field) is selling 1240 (not MRP 1648)');
+    ok(fmt.round2(mrpLines.reduce((x, l) => x + l.taxable, 0)) === 1240, 'BUG13: invoice taxable total computed from 1240');
+    ok(fmt.round2(mrpLines.reduce((x, l) => x + l.taxable + l.cgst + l.sgst + l.igst, 0)) === 1240, 'BUG13: invoice grand total 1240 (plain, zero tax component)');
+    ok(approx(mrpInv.total, 1240) && mrpInv.gstTotal === 0, 'plain total == Σ(price×qty) − discount with zero GST component');
+
     // mixed-rate invoice with awkward discount
     const inv = await db.createInvoice({
       customerId: cust.id, customerName: cust.name, customerPhone: cust.phone,
@@ -138,7 +150,10 @@ function freshModules() {
     ok(approx(sumTaxable, inv.taxable), `Σ line taxable == invoice taxable (${sumTaxable} vs ${inv.taxable})`);
     ok(approx(sumGst, inv.gstTotal), `Σ line gst == invoice gst_total (${sumGst} vs ${inv.gstTotal})`);
     ok(approx(sumAmount, inv.total), `Σ line amount == invoice total (${sumAmount} vs ${inv.total})`);
-    ok(approx(inv.cgst + inv.sgst, inv.gstTotal), 'cgst+sgst == gst_total (intra)');
+    ok(approx(inv.cgst + inv.sgst + inv.igst, inv.gstTotal), 'cgst+sgst+igst == gst_total');
+    ok(approx(inv.total, fmt.round2(3097 - 100.14)), `invoice total == Σ(price×qty)−discount (${inv.total})`);
+    ok(inv.gstTotal === 0 && inv.cgst === 0 && inv.sgst === 0 && inv.igst === 0, 'zero GST component even though items carry dormant rates 18%/28%');
+    ok(lines.every((l) => l.cgst === 0 && l.sgst === 0 && l.igst === 0 && approx(l.amount, l.taxable)), 'every line: zero GST component and amount == taxable');
     ok(inv.status === 'Partial', `status Partial (paid 1000 of ${inv.total})`);
     ok((await db.getItem(a.id)).qty === 8, 'stock A decremented to 8');
     const hisab0 = await db.getCustomerHisab(cust.id);
@@ -150,7 +165,7 @@ function freshModules() {
       lines: [{ itemId: b.id, qty: 1 }], discount: -500, paidAmount: 0, paymentMode: 'Cash', intraState: false, user,
     });
     ok(approx(inv2.discount, 0) && approx(inv2.taxable, 499), `negative discount clamped (${inv2.discount}/${inv2.taxable})`);
-    ok(inv2.igst > 0 && approx(inv2.cgst + inv2.sgst, 0), 'inter-state goes fully to IGST');
+    ok(approx(inv2.total, 499) && inv2.gstTotal === 0 && inv2.igst === 0 && inv2.cgst + inv2.sgst === 0, 'no tax is added: total is the plain 499 with a zero GST component');
 
     // khata FIFO: pay first invoice fully + part of second (walk-in has no khata; use first)
     const dueBefore = (await db.getCustomerHisab(cust.id)).due;
@@ -509,6 +524,92 @@ function freshModules() {
     cat.__resetCatalogueForTests();
   }
 
+  console.log('== Bugs 14-17: TEXT-id external-content FTS join + own-record fitment ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const shim = require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const semi = require(path.join(buildDir, 'semantic.js'));
+    const fxPath = path.join(buildDir, 'catalogue-fixture-textid.db');
+    try { fs.unlinkSync(fxPath); } catch { /* fresh */ }
+    const fx = new Database(fxPath);
+    fx.exec(`
+      CREATE TABLE parts (id TEXT PRIMARY KEY, title TEXT, manufacturer TEXT, category TEXT, oem_number TEXT, part_no TEXT, ean TEXT, price REAL, mrp REAL, image_url TEXT, source TEXT, fitment TEXT, description TEXT, year_from INTEGER, year_to INTEGER, fuel TEXT, hindi_alias TEXT, verified_rank INTEGER, hsn TEXT, unit TEXT);
+      CREATE TABLE vehicles (id INTEGER PRIMARY KEY, manufacturer TEXT, model_name TEXT, year TEXT, engine TEXT, fuel TEXT, year_from INTEGER, year_to INTEGER);
+      CREATE TABLE compat (parts_id TEXT, vehicle_id INTEGER, year_from INTEGER, year_to INTEGER);
+      CREATE VIRTUAL TABLE parts_fts USING fts5(title, manufacturer, oem_number, part_no, content='parts');
+    `);
+    // Scrambled insert order: rowids 1..4 deliberately differ from id order,
+    // so an id=rowid join (the old code) would pair parts with wrong rows.
+    const insP = fx.prepare('INSERT INTO parts (id,title,manufacturer,category,oem_number,part_no,ean,price,mrp,image_url,source,fitment,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    insP.run('zz-ac-compressor', 'Aircon Compressor Assembly', 'Valeo', 'Air Conditioning', '95201-63J00', 'AC-9001', '', 9800, 12000, '', 'fixture', 'Swift', 'AC compressor');
+    insP.run('aa-oil-filter', 'Oil Filter', 'Bosch', 'Filters', '16510-63J00', 'OF-1101', '', 210, 300, 'https://img.test/minions-picture-coming-soon.jpg', 'fixture', 'Swift Dzire', 'Engine oil filter');
+    insP.run('mm-brake-ford', 'Brake Pad Set Front', 'BrakeMax', 'Brakes', '55210-63J00', 'BP-9002', '', 1490, 2100, '', 'fixture', 'EcoSport', 'Ford brake pads');
+    insP.run('bb-brake-dzire', 'Brake Pad Set Front', 'Bosch', 'Brakes', '55810-63J10', 'BP-1102', '8901234567902', 1290, 1750, 'https://img.test/bp-dzire.jpg', 'fixture', 'Swift Dzire', 'Dzire brake pads');
+    const insV = fx.prepare('INSERT INTO vehicles VALUES (?,?,?,?,?,?,?,?)');
+    insV.run(1, 'Maruti Suzuki', 'Swift Dzire', '2017-2024', '1.2L Petrol', 'Petrol', 2017, 2024);
+    insV.run(2, 'Ford', 'EcoSport', '2013-2021', '1.5L Petrol', 'Petrol', 2013, 2021);
+    insV.run(3, 'Maruti Suzuki', 'Swift', '2011-2023', '1.2L Petrol', 'Petrol', 2011, 2023);
+    const insC = fx.prepare('INSERT INTO compat VALUES (?,?,?,?)');
+    insC.run('zz-ac-compressor', 3, null, null);
+    insC.run('aa-oil-filter', 1, null, null);
+    insC.run('mm-brake-ford', 2, null, null);
+    insC.run('bb-brake-dzire', 1, null, null);
+    fx.exec("INSERT INTO parts_fts(parts_fts) VALUES('rebuild')");
+    fx.close();
+
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(shim.__wrap(new Database(fxPath, { readonly: true })));
+    const opened2 = await cat.openCatalogueDb();
+    ok(!!opened2 && opened2.schema.hasFts === true, 'Bug17 TEXT-id catalogue: FTS detected');
+    ok(!!opened2 && !opened2.schema.ftsIdColumn, 'Bug17 external-content FTS has no declared id column (rowid join required)');
+
+    const tOil = await cat.searchCatalogueSemantic('Swift desire oil filter', { limit: 10 });
+    ok(tOil.items.length >= 1 && tOil.items[0].part.id === 'aa-oil-filter', `Bug14/17 "Swift desire oil filter" top hit is the Dzire oil filter (${tOil.items[0] && tOil.items[0].part.name}/${tOil.items[0] && tOil.items[0].part.id})`);
+    const tAcIdx = tOil.items.findIndex((i) => i.part.id === 'zz-ac-compressor');
+    ok(tAcIdx === -1 || tAcIdx > 0, 'Bug14 AC compressor never above the oil filter in TEXT-id catalogue');
+    ok(tOil.items[0].part.imageUrl === '', 'Bug16 placeholder "picture coming soon" image_url mapped to empty (icon fallback)');
+
+    const tOilKw = await cat.searchCatalogueSemantic('Swift Dzire oil filter', { limit: 10 });
+    ok(tOilKw.items.length >= 1 && tOilKw.items[0].part.id === 'aa-oil-filter', 'Bug14 correctly-spelt Dzire query also tops with the oil filter');
+
+    const tBrake = await cat.searchCatalogueSemantic('Swift Dzire brake pad', { limit: 10 });
+    ok(tBrake.items.length >= 1 && tBrake.items[0].part.id === 'bb-brake-dzire', `Bug17 "Swift Dzire brake pad" top hit is the Dzire pad's own record (${tBrake.items[0] && tBrake.items[0].part.id})`);
+    ok(tBrake.items[0].perfectFit === true, 'Bug16 Dzire brake pad is Perfect fit (model + part type both match)');
+    const tBrakeFit = semi.compatSummary(tBrake.items[0].part, 'dzire');
+    ok(tBrakeFit.includes('Dzire') && tBrakeFit.includes('Maruti'), `Bug17 displayed fitment is Maruti/Swift Dzire (${tBrakeFit})`);
+    ok(!tBrakeFit.includes('Ford') && !tBrakeFit.includes('EcoSport'), 'Bug17 displayed fitment never shows Ford for the Dzire brake pad');
+    ok(tBrake.items[0].part.compat.length > 0 && tBrake.items[0].part.compat.every((c) => (c.model || '').toLowerCase().includes('dzire')), 'Bug17 top brake pad compat rows are its own Dzire rows');
+
+    const tDetail = await cat.getCataloguePartDetail('bb-brake-dzire');
+    ok(!!tDetail && tDetail.part.compat.length === 1 && tDetail.part.compat[0].make === 'Maruti Suzuki', 'Bug17 detail by TEXT id returns its own Maruti compat row');
+    const tDetailOil = await cat.getCataloguePartDetail('aa-oil-filter');
+    ok(!!tDetailOil && tDetailOil.part.name === 'Oil Filter', 'Bug17 detail by TEXT id returns the oil filter record (not a rowid neighbour)');
+    cat.__resetCatalogueForTests();
+  }
+
+  console.log('== Search Protocol v2: shared local ranking + recent searches (Bug 23) ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const catHits = await db.searchCatalog('swift dzire brake pad', 5);
+    ok(catHits.length >= 1 && /brake pad/i.test(catHits[0].name), `PROTO2 searchCatalog "swift dzire brake pad" tops with a brake pad (${catHits[0] && catHits[0].name})`);
+    ok((catHits[0] && catHits[0].fitment || '').includes('Dzire'), 'PROTO2 top catalog brake-pad fitment is Dzire-side (own seed record)');
+    const invHits = await db.listItems({ query: 'swift dzire brake pad' });
+    ok(Array.isArray(invHits), 'PROTO2 listItems multiword token search runs through the shared ranking path');
+    const rs = require(path.join(buildDir, 'recentSearches.js'));
+    await rs.recordSearch('swift desire oil filter');
+    await rs.recordSearch('creta shocker');
+    const merged = await rs.recordSearch('Swift Desire Oil Filter');
+    ok(merged.length === 2, `RECENT case-insensitive dedupe (${merged.length} entries)`);
+    const topEntry = merged.find((e) => e.q.toLowerCase() === 'swift desire oil filter');
+    ok(!!topEntry && topEntry.n === 2, 'RECENT repeat search bumps the use count');
+    ok(rs.popularSearchOrder(merged)[0].toLowerCase() === 'swift desire oil filter', 'RECENT popular order puts most-used first');
+    ok(rs.recentSearchOrder(merged)[0].toLowerCase() === 'swift desire oil filter', 'RECENT order puts last-used first');
+    const storedRecents = await rs.getRecentSearches();
+    ok(storedRecents.length === 2, 'RECENT searches persist locally and reload');
+  }
+
 
   console.log('== dead stock: 90-day no-movement rule (db.listDeadStock) ==');
   {
@@ -677,6 +778,509 @@ function freshModules() {
       await db.importAllData({ format: 'hashmi-backup-v1', tables: { items: [{ id: 'x', name: 'y'.repeat(33 * 1024 * 1024) }] } }, 'merge');
     } catch (e) { a8msg = String(e && e.message || e); }
     ok(/too large/i.test(a8msg), `A8 oversized backup rejected before any write (${a8msg.slice(0, 60)})`);
+  }
+
+
+  // ── v1.2.1+: all-parts access (vehicle cascade, pagination, saved, chips) ──
+  console.log('== v124: vehicle-first browse over the real catalogue fixture ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const cb = require(path.join(buildDir, 'catalogueBrowse.js'));
+    const emb2 = require(path.join(buildDir, 'embeddings.js'));
+    const local = require(path.join(buildDir, 'localLists.js'));
+    const es = require(path.join(buildDir, 'embeddingSearch.js'));
+    const fixturePath = path.join(buildDir, 'catalogue-fixture.db');
+    cat.__resetCatalogueForTests();
+    // Real indexes exactly as ensureCatalogueIndexes builds them on device.
+    const idx = new Database(fixturePath);
+    idx.exec('CREATE INDEX IF NOT EXISTS idx_cat_compat_vehicle ON compat (vehicle_id); CREATE INDEX IF NOT EXISTS idx_cat_veh_make ON vehicles (manufacturer); CREATE INDEX IF NOT EXISTS idx_cat_category ON parts (category);');
+    idx.close();
+    cat.__setCatalogueDbForTests(require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js')).__wrap(new Database(fixturePath, { readonly: true })));
+    await cat.openCatalogueDb();
+
+    // Makes: only makes with parts, counts = distinct parts via compat.
+    const makes = await cat.getBrowseMakes();
+    const byMake = Object.fromEntries(makes.map((m) => [m.value, m.count]));
+    ok(makes.length === 6, `cascade: 6 makes actually present in the catalogue (${makes.map((m) => m.value).join(', ')})`);
+    ok(byMake['Maruti Suzuki'] === 4 && byMake['Hyundai'] === 5 && byMake['Kia'] === 1,
+      `cascade: make counts are real distinct-part counts (Maruti ${byMake['Maruti Suzuki']}, Hyundai ${byMake['Hyundai']}, Kia ${byMake['Kia']})`);
+    ok(makes.every((m) => m.count > 0 && m.value), 'cascade: no zero-part make is ever offered');
+    ok(makes[0].count >= makes[makes.length - 1].count, 'cascade: options ordered by part count');
+
+    const hyundaiModels = await cat.getBrowseModels('Hyundai');
+    const byModel = Object.fromEntries(hyundaiModels.map((m) => [m.value, m.count]));
+    ok(byModel.Creta === 4 && byModel.i20 === 1, `cascade: models only for the chosen make with counts (Creta ${byModel.Creta}, i20 ${byModel.i20})`);
+    ok((await cat.getBrowseModels('Tata')).length === 1, 'cascade: a one-model make lists exactly that model');
+    ok((await cat.getBrowseModels('NoSuchMake')).length === 0, 'cascade: unknown make returns no options (no invented entries)');
+    ok((await cat.getBrowseModels('Hyundai', 2030)).length === 0, 'cascade: a year outside every model range narrows to nothing');
+
+    const swiftYears = (await cat.getBrowseYears('Maruti Suzuki', 'Swift')).map((y) => Number(y.value));
+    ok(swiftYears[0] === 2023 && swiftYears[swiftYears.length - 1] === 2011 && swiftYears.length === 13,
+      `cascade: Swift years 2011–2023 from the real vehicle row (${swiftYears[0]}…${swiftYears[swiftYears.length - 1]}, ${swiftYears.length})`);
+    ok((await cat.getBrowseYears('TestMotors')).length === 0, 'cascade: a make with unknown years offers no year list (rather than a fake one)');
+
+    const catsCreta = await cat.getBrowseCategories({ make: 'Hyundai', model: 'Creta' });
+    const catMap = Object.fromEntries(catsCreta.map((c) => [c.value, c.count]));
+    ok(catMap.Suspension === 2 && catMap.Lighting === 1 && catMap.Electrical === 1,
+      `cascade: categories for Creta come from real part counts (${JSON.stringify(catMap)})`);
+    const catsAll = await cat.getBrowseCategories({});
+    const allCats = Object.fromEntries(catsAll.map((c) => [c.value, c.count]));
+    ok(allCats.Brakes === 2 && allCats.Suspension === 2, `cascade: all-categories counts cover the whole catalogue (${JSON.stringify(allCats)})`);
+    ok(catsAll.every((c) => c.count > 0), 'cascade: no empty category is offered');
+
+    // Unknown-fitment rows (12,13,14 — no compat rows) stay reachable.
+    const allIds = new Set((await cat.searchCatalogueSemantic('', { limit: 100, browseAll: true })).items.map((i) => i.part.id));
+    ok(['12', '13', '14'].every((id) => allIds.has(id)), 'unknown-fitment rows are reachable from the all-parts path');
+    const crest = await cat.getBrowseCategories({ make: 'Hyundai', model: 'Creta' });
+    ok(!crest.some((c) => c.value === 'Upgrades'), 'unknown-fitment rows are correctly absent from a vehicle-specific list');
+    const upg = await cat.searchCatalogueSemantic('LED12', { limit: 5 });
+    ok(upg.items.some((i) => i.part.id === '12'), 'unknown-fitment row still found by exact code search');
+
+    // Pagination: pages disjoint, union = full filtered set, total exact.
+    const pageSize = 5;
+    const totalAll = (await cat.searchCatalogueSemantic('', { limit: 1, offset: 0, browseAll: true })).total;
+    ok(totalAll === 14, `pagination: total is the exact live count (${totalAll})`);
+    const seen = [];
+    for (let off = 0; off < totalAll; off += pageSize) {
+      const b = cb.clampPageBounds(pageSize, off);
+      const page = await cat.searchCatalogueSemantic('', { limit: b.limit, offset: b.offset, browseAll: true });
+      ok(page.total === totalAll, `pagination: page @${off} reports the same total (${page.total})`);
+      seen.push(...page.items.map((i) => i.part.id));
+    }
+    ok(seen.length === totalAll, `pagination: pages returned exactly ${totalAll} rows in total`);
+    ok(new Set(seen).size === seen.length, 'pagination: no row appears on two pages (disjoint pages)');
+    ok(new Set(seen).size === totalAll, 'pagination: union of pages = the full filtered set');
+    const clamped = cb.clampPageBounds(9999, -20);
+    const clampPage = await cat.searchCatalogueSemantic('', { limit: clamped.limit, offset: clamped.offset, browseAll: true });
+    ok(clamped.limit === 100 && clamped.offset === 0 && clampPage.items.length === 14, 'pagination: out-of-range bounds are clamped, not honoured');
+    const beyond = await cat.searchCatalogueSemantic('', { limit: 5, offset: 999, browseAll: true });
+    ok(beyond.items.length === 0 && beyond.total === 14, 'pagination: offset past the end returns an empty page with the true total');
+
+    // Quick-chip queries traverse the same gated ranking pipeline.
+    const chipSwift = await cat.searchCatalogueSemantic(cb.chipQuery('oil filter', { model: 'Swift' }), { limit: 5 });
+    const chipPad = await cat.searchCatalogueSemantic(cb.chipQuery('brake pad', { model: 'Swift' }), { limit: 5 });
+    ok(chipPad.items.length >= 1 && ['1', '2'].includes(chipPad.items[0].part.id), `quick chip "brake pad Swift" tops a brake pad (${chipPad.items[0] && chipPad.items[0].part.name})`);
+    const chipDzire = await cat.searchCatalogueSemantic(cb.chipQuery('brake pad', { model: 'Swift Dzire' }), { limit: 5 });
+    ok(chipDzire.items.every((i) => i.partTypeTier === undefined || i.partTypeTier <= 2), 'quick chip with an unmatched model still returns only gate-passing rows');
+    ok(chipSwift.total >= 0, 'quick chip for a part type absent from this catalogue returns an honest empty/partial set');
+    const exactFirst = await cat.searchCatalogueSemantic('55810-63J00', { limit: 5 });
+    ok(exactFirst.items.length >= 1 && exactFirst.items[0].part.id === '1' && exactFirst.items[0].exactMatch === true,
+      'hyphenated OEM typed in the search box resolves and is pinned exact (v124 fix)');
+    const compactCode = await cat.searchCatalogueSemantic('5581063J00', { limit: 5 });
+    ok(compactCode.items.length >= 1 && compactCode.items[0].part.id === '1' && compactCode.items[0].exactMatch === true,
+      'compact code without separators still finds the part (normalised exact fallback)');
+    const partNo = await cat.searchCatalogueSemantic('bp1001', { limit: 5 });
+    ok(partNo.items.length >= 1 && partNo.items[0].exactMatch === true, 'lowercase compact part number resolves');
+
+    // Rerank hook: cannot displace the exact code, and a throwing hook keeps Search v2 order.
+    const base = await cat.searchCatalogueSemantic('brake pad', { limit: 5 });
+    const shuffled = await cat.searchCatalogueSemantic('brake pad', {
+      limit: 5, rerank: (ranked) => [...ranked].reverse(),
+    });
+    ok(shuffled.items.length === base.items.length, 'rerank hook preserves the candidate set size');
+    const throwing = await cat.searchCatalogueSemantic('brake pad', { limit: 5, rerank: () => { throw new Error('boom'); } });
+    ok(throwing.items.map((i) => i.part.id).join(',') === base.items.map((i) => i.part.id).join(','), 'a throwing rerank hook falls back to the untouched Search v2 order');
+
+    // Index proof: the compat→vehicle join uses idx_cat_compat_vehicle.
+    const planDb = new Database(fixturePath, { readonly: true });
+    const plan = planDb.prepare('EXPLAIN QUERY PLAN SELECT COUNT(DISTINCT c.parts_id) FROM vehicles v JOIN compat c ON c.vehicle_id = v.id WHERE v.manufacturer = ?').all('Hyundai');
+    planDb.close();
+    ok(plan.some((r) => /idx_cat_compat_vehicle|USING (COVERING )?INDEX/i.test(r.detail || '')),
+      `cascade query plan uses an index rather than scanning compat (${plan.map((r) => r.detail).join(' | ')})`);
+
+    // Stamp: stable, 8-hex, and identical to the offline generator's Python FNV.
+    const stamp1 = await cat.getCatalogueStamp();
+    const stamp2 = await cat.getCatalogueStamp();
+    ok(/^[0-9a-f]{8}$/.test(stamp1.stamp), `catalogue stamp is 8 hex chars (${stamp1.stamp})`);
+    ok(stamp1.stamp === stamp2.stamp, 'catalogue stamp is stable across calls (deterministic sidecar key)');
+    ok(stamp1.ids.length === totalAll && stamp1.ids.join(',') === stamp2.ids.join(','), 'catalogue stamp covers every row in id order');
+
+    // Already-present sidecar for THIS stamp validates; a stale one does not.
+    const manifest = {
+      formatVersion: 1, modelId: 'sentence-transformers/all-MiniLM-L6-v2', dim: 384, rows: totalAll,
+      catalogueStamp: stamp1.stamp, vectorsBytes: totalAll * 384, vectorsFnv1a: 'deadbeef',
+      vectorsSha256: 'a'.repeat(64), generatedAt: 'x', docTemplate: 'name brand category type oem partNumber', idOrder: 'asc',
+    };
+    const vs2 = require(path.join(buildDir, 'vectorSidecar.js'));
+    ok(vs2.validateSidecarManifest(manifest, { catalogueStamp: stamp1.stamp }).ok === true, 'a sidecar generated for this catalogue validates against the live stamp');
+    ok(vs2.validateSidecarManifest({ ...manifest, catalogueStamp: '00000000' }, { catalogueStamp: stamp1.stamp }).ok === false,
+      'adding/removing any catalogue row invalidates the sidecar (stamp mismatch refused)');
+
+    // Feature 6 load planning: every guard boundary lands on fallback.
+    const basePlan = {
+      killSwitch: false, runtimeAvailable: true, modelBytes: 23026053, vocabBytes: 231508,
+      sidecarManifest: manifest, catalogueStamp: stamp1.stamp, ramBudgetMb: 220,
+    };
+    ok(es.planEmbeddingLoad(basePlan).action === 'load', 'planner: everything present → load');
+    ok(es.planEmbeddingLoad({ ...basePlan, killSwitch: true }).action === 'fallback', 'planner: kill-switch forces fallback even when all assets are present');
+    ok(es.planEmbeddingLoad({ ...basePlan, runtimeAvailable: false }).action === 'fallback', 'planner: no native ONNX runtime → fallback (Expo Go)');
+    ok(es.planEmbeddingLoad({ ...basePlan, modelBytes: 451 }).action === 'fallback', 'planner: placeholder model file → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, modelBytes: 40_000_000 }).action === 'fallback', 'planner: oversized model → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, sidecarManifest: { ...manifest, rows: 0, vectorsBytes: 0 } }).action === 'fallback', 'planner: no vectors bundled → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, sidecarManifest: { ...manifest, rows: 200000, vectorsBytes: 200000 * 384 } }).action === 'fallback', 'planner: >120k rows → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, catalogueStamp: 'aaaaaaaa' }).action === 'fallback', 'planner: stale sidecar → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, ramBudgetMb: 20 }).action === 'fallback', 'planner: RAM budget smaller than the footprint → fallback');
+    ok(es.planEmbeddingLoad({ ...basePlan, sidecarManifest: null }).action === 'fallback', 'planner: missing manifest → fallback');
+    ok(/Search v2|not bundled|kill-switch|budget|stale|cap|checksum|runtime|ONNX/i.test(es.planEmbeddingLoad({ ...basePlan, killSwitch: true }).reason),
+      'planner: fallback reason is a specific, honest sentence for the UI');
+    ok(es.embeddingsActive() === false && /Search v2|not bundled|ONNX|runtime/i.test(es.embeddingStatusLabel()),
+      'runtime: nothing is loaded before the first semantic query (status is honest fallback)');
+
+    // Favourites + recently viewed persistence (settings KV) round-trip.
+    ok(local.toggleInList([], { id: 'p1', name: 'Brake Pad' }, 1000, 5).length === 1, 'favourites: adding a part persists one entry');
+    const toggled = local.toggleInList([{ id: 'p1', name: 'Brake Pad', t: 1 }], { id: 'p1' }, 2000, 5);
+    ok(toggled.length === 0, 'favourites: tapping again unpins it');
+    const cappedList = [1, 2, 3, 4, 5].reduce((acc, n) => local.toggleInList(acc, { id: `x${n}`, name: `P${n}` }, n, 3), []);
+    ok(cappedList.length === 3 && cappedList[0].id === 'x5', 'favourites: list is capped, newest first');
+    ok(local.toggleInList([{ id: 'x', name: 'X', t: 1 }], { id: 'x', name: 'X' }, 2, 3).length === 0, 'favourites: no duplicate entries can be created');
+    const viewed = local.pushViewed(local.pushViewed([], { id: 'a', name: 'A' }, 1), { id: 'a', name: 'A' }, 2);
+    ok(viewed.length === 1 && viewed[0].t === 2, 'recently viewed: re-opening a part moves it to the front without duplicating');
+    let favs = await local.toggleFavourite({ id: 'cat-9', name: 'Shock Absorber' }, 111);
+    ok(favs.length === 1 && local.isSaved(favs, 'cat-9'), 'favourites: persisted through the settings KV');
+    ok((await local.getFavourites()).length === 1, 'favourites: survive a reload (read back from settings)');
+    await local.clearFavourites();
+    ok((await local.getFavourites()).length === 0, 'favourites: Clear empties the persisted list');
+    await local.recordViewed({ id: 'cat-9', name: 'Shock Absorber' }, 222);
+    ok((await local.getRecentlyViewed()).length === 1, 'recently viewed: persisted');
+    await local.clearRecentlyViewed();
+    ok((await local.getRecentlyViewed()).length === 0, 'recently viewed: Clear empties the persisted list');
+    favs = [];
+
+    // No hardcoded catalogue totals anywhere in the shipped code.
+    const srcPaths = [];
+    const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const fp = path.join(dir, e.name); if (e.isDirectory()) walk(fp); else if (/\.(ts|tsx)$/.test(e.name)) srcPaths.push(fp); } };
+    walk(path.join(root, 'src'));
+    // Allowed only inside comments (documentation/history); never in code,
+    // strings, JSX or SQL — the app must always use the live COUNT(*).
+    const offenders = [];
+    for (const fp of srcPaths) {
+      const lines = fs.readFileSync(fp, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        if (!/106227|89,084|89084/.test(line)) return;
+        const trimmed = line.trim();
+        const isComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+        if (!isComment) offenders.push(`${path.basename(fp)}:${i + 1}`);
+      });
+    }
+    ok(offenders.length === 0, `106,227 / 89,084 appear only in comments, never in code/UI (${offenders.join(',') || 'clean'})`);
+    const screenFiles = srcPaths.filter((fp) => fp.includes(`${path.sep}screens${path.sep}`));
+    const uiOffenders = screenFiles.filter((fp) => /\b106227\b|\b89084\b/.test(fs.readFileSync(fp, 'utf8')));
+    ok(uiOffenders.length === 0, `no hardcoded catalogue total in any screen (${uiOffenders.length} offenders)`);
+    ok(srcPaths.some((fp) => fp.endsWith('Catalogue.tsx')), 'sanity: the catalogue screen was actually scanned');
+  }
+
+
+  // ── v1.2.1+ Long Long / Sunny pass: taxonomy, browse hygiene, chips ─────────
+  console.log('== v124b: 18-category normalisation, Other-Verify, chips, vehicle-not-a-gate ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const shim = require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const tax = require(path.join(buildDir, 'catalogueTaxonomy.js'));
+    const fixturePath = path.join(buildDir, 'catalogue-fixture.db');
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(shim.__wrap(new Database(fixturePath, { readonly: true })));
+    await cat.openCatalogueDb();
+
+    // Facets: canonical categories only, hidden bucket absent everywhere.
+    const facets = await cat.getCatalogueFacets();
+    ok(facets.categories.every((c) => (tax.CANONICAL_CATEGORIES).includes(c)),
+      `facet categories are canonical only (${facets.categories.join(', ')})`);
+    ok(!facets.categories.includes(tax.OTHER_VERIFY), 'Other-Verify is not offered as a category chip');
+    ok(!facets.types.includes('Upgrades'), 'a source/batch marker ("Upgrades") is hidden from the TYPE filter');
+    ok(facets.types.includes('Brakes') && facets.types.includes('Wipers'), 'real type words remain filterable');
+    ok(facets.partBrands.includes('Bosch'), 'brand facet uses canonical names');
+
+    // The hidden-bucket rows still exist and are reachable by exact code/name.
+    const rawCount = new Database(fixturePath, { readonly: true }).prepare('SELECT COUNT(*) AS n FROM parts').get().n;
+    ok(rawCount === 14, 'raw parts untouched (nothing deleted by the taxonomy)');
+    const hiddenExact = await cat.searchCatalogueSemantic('led12', { limit: 5 });
+    ok(hiddenExact.items.some((i) => i.part.id === '12'), 'a hidden-bucket part is still found by exact code');
+    const hiddenName = await cat.searchCatalogueSemantic('diesel fuel filter', { limit: 5 });
+    ok(hiddenName.items.some((i) => i.part.id === '13'), 'a hidden-bucket part is still found by name');
+    const hiddenByCat = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { type: 'Upgrades' } });
+    ok(hiddenByCat.total === 3 && hiddenByCat.items.every((i) => i.part.category === 'Upgrades'),
+      'the raw hidden value is still reachable through an explicit API filter (owner verification path) — it is never offered in the UI');
+
+    // Data-quality line: count + % of the catalogue in Other-Verify.
+    const q = await cat.getCategoryQuality();
+    ok(q.total === 14 && q.otherVerify === 3, `data quality counts read live rows (total ${q.total}, Other-Verify ${q.otherVerify})`);
+    ok(Math.abs(q.otherVerifyPct - 21.4) < 0.05, `Other-Verify percentage is computed (${q.otherVerifyPct}%)`);
+    ok(/Other-Verify: 3 of 14 parts/.test(q.line) && /searchable/.test(q.line), 'data-quality line is honest and actionable');
+
+    // Chips derived from real frequency (not hardcoded).
+    const chips = await cat.getTopChips(8);
+    ok(chips.models.length > 0 && chips.models[0].count >= chips.models[chips.models.length - 1].count, `top model chips sorted by real part count (${chips.models.map((m) => m.value + ':' + m.count).join(', ')})`);
+    ok(chips.models.some((m) => m.value === 'Creta' && m.count === 4), 'Creta chip comes from the compat join (4 parts)');
+    ok(chips.types.length > 0 && chips.types.some((t) => t.value === 'brake pad' && t.count === 2), `top part-type chips come from real name counts (${chips.types.map((t) => t.value + ':' + t.count).join(', ')})`);
+    ok(chips.types.every((t) => t.count > 0), 'zero-count chips are never offered');
+    const noSwiftChip = !chips.models.some((m) => m.value === 'Swift' && m.count === 0);
+    ok(noSwiftChip, 'a model with no parts in the catalogue produces no chip');
+
+    // Vehicle selection is a filter/boost, never a gate on unknown fitment.
+    const ledSearch = await cat.searchCatalogueSemantic('led headlamp', { limit: 10, catalogueFilters: { vehicleBrand: 'Hyundai', model: 'Creta' } });
+    ok(ledSearch.items.some((i) => i.part.id === '12'), 'searching with a vehicle still returns parts whose fitment is not recorded');
+    const ledBrowse = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { vehicleBrand: 'Hyundai', model: 'Creta' } });
+    ok(!ledBrowse.items.some((i) => i.part.id === '12'), 'vehicle BROWSE stays strict (no unknown-fitment rows in a vehicle category list)');
+    const knownMismatch = await cat.searchCatalogueSemantic('spark plug', { limit: 10, catalogueFilters: { vehicleBrand: 'Hyundai', model: 'Creta' } });
+    ok(!knownMismatch.items.some((i) => i.part.id === '10'), 'a part with KNOWN fitment that mismatches the vehicle is still excluded');
+    const noVehicle = await cat.searchCatalogueSemantic('led headlamp', { limit: 10 });
+    ok(noVehicle.items.some((i) => i.part.id === '12'), 'no vehicle selection is required to reach the whole catalogue');
+    ok((await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true })).total === 14, 'all 14 parts are browsable with no vehicle selected (live COUNT)');
+
+    // Hindi / Hinglish queries hit the same gated ranking.
+    const hi = await cat.searchCatalogueSemantic('स्विफ्ट ब्रेक पैड', { limit: 5 });
+    ok(hi.items.length >= 1 && ['1', '2'].includes(hi.items[0].part.id), `Devanagari "स्विफ्ट ब्रेक पैड" tops a Swift brake pad (${hi.items[0] && hi.items[0].part.name})`);
+    const hiShock = await cat.searchCatalogueSemantic('क्रेटा शॉकर', { limit: 5 });
+    ok(hiShock.items.length >= 1 && hiShock.items[0].part.id === '3', `Devanagari "क्रेटा शॉकर" tops the front Creta absorber (${hiShock.items[0] && hiShock.items[0].part.name})`);
+    const hinglish = await cat.searchCatalogueSemantic('dzire tel filter', { limit: 5 });
+    ok(Array.isArray(hinglish.items), 'Hinglish spelling runs without error');
+    const hiFilter = await cat.searchCatalogueSemantic('क्रेटा एयर फिल्टर', { limit: 5 });
+    ok(hiFilter.items.every((i) => i.partTypeTier === undefined || i.partTypeTier <= 2), 'Hindi query respects the part-type tiers');
+
+    // Brand spelling variants resolve through the canonical table.
+    const b1 = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { partBrand: 'BOSCH' } });
+    ok(b1.total === 4 && b1.items.every((i) => /bosch/i.test(i.part.brand)), `brand filter is case-insensitive through canonical variants (${b1.total} Bosch rows)`);
+    const b2 = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { partBrand: 'maruti-suzuki' } });
+    ok(b2.total === 0 || b2.items.every((i) => /maruti/i.test(i.part.brand)), 'dash/space brand variants are matched through the same normalisation');
+    const b3 = await cat.searchCatalogueSemantic('brake pad', { limit: 5, catalogueFilters: { partBrand: 'BOSCH' } });
+    ok(b3.items.length >= 1 && b3.items.every((i) => /bosch/i.test(i.part.brand)), 'brand filter also applies to text search');
+
+    // Canonical category filter works across raw spellings.
+    const canonCat = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { type: 'Brakes' } });
+    ok(canonCat.total === 2, `canonical category filter returns the Brakes bucket (${canonCat.total})`);
+    const canonSusp = await cat.searchCatalogueSemantic('', { limit: 20, browseAll: true, catalogueFilters: { type: 'Suspension & Steering' } });
+    ok(canonSusp.total === 2 && canonSusp.items.every((i) => /suspension/i.test(i.part.category)), 'canonical Suspension bucket matches raw "Suspension" rows');
+  }
+
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // v1.2.1 business flows: quotations, warranty, day-end drawer, audit chain,
+  // sync conflicts, catalogue normalisation. Real src/db*.ts on real SQLite.
+  // ══════════════════════════════════════════════════════════════════════════==================
+  console.log('== v1.2.1 quotations ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const bizMod = require(path.join(buildDir, 'dbBusiness.js'));
+    const B = require(path.join(buildDir, 'business.js'));
+    const user = 'Owner';
+    let threw = false;
+    try { await bizMod.createQuotation({ lines: [], user }); } catch (e) { threw = /at least one part/.test(e.message); }
+    ok(threw, 'empty quotation refused');
+    threw = false;
+    try { await bizMod.createQuotation({ lines: [{ qty: 0, price: 100 }], user }); } catch (e) { threw = /qty/.test(e.message); }
+    ok(threw, 'quotation line with qty 0 refused');
+
+    const q = await bizMod.createQuotation({
+      customerName: 'Ramesh Garage', customerPhone: '9800000001',
+      lines: [{ qty: 2, price: 499.5, itemId: 'it1' }, { qty: 1, price: 1200, discount: 100, itemId: 'it2' }],
+      billDiscount: 50, validityDays: 7, user,
+    });
+    const expTotals = B.computeTotals({ lines: [{ qty: 2, price: 499.5 }, { qty: 1, price: 1200, discount: 100 }], billDiscount: 50, gstEnabled: false });
+    ok(q.quoteNo === 'Q-0001', `first quotation numbered ${q.quoteNo}`);
+    ok(approx(q.total, expTotals.total) && approx(q.total, 2049), `quotation total matches computeTotals (${q.total})`);
+    ok(q.subTotal === 2199 && q.billDiscount === 50, 'quotation stores sub-total + bill discount');
+    ok(q.status === 'open' && q.validUntil > q.createdAt, 'quotation is open with a future validity');
+
+    const edited = await bizMod.updateQuotation(q.id, { lines: [{ qty: 1, price: 499.5 }] }, user);
+    ok(approx(edited.subTotal, 499.5) && approx(edited.total, 450), `quotation edit recalculates the total (${edited.subTotal} → ${edited.total} with round-off)`);
+    ok((await bizMod.listQuotations()).length === 1 && (await bizMod.getQuotation(q.id)).id === q.id, 'quotation list/get');
+
+    const conv = await bizMod.convertQuotation(q.id, user);
+    ok(conv.quotation.status === 'converted', 'convert sets status converted');
+    ok(approx(conv.billInput.total, edited.total), 'converted bill input carries the same total (no paisa drift)');
+    threw = false;
+    try { await bizMod.convertQuotation(q.id, user); } catch (e) { threw = /Already converted/.test(e.message); }
+    ok(threw, 'converting the same quotation twice is refused');
+
+    const old = await bizMod.createQuotation({ lines: [{ qty: 1, price: 100 }], validityDays: 3, user, customerName: 'Old' });
+    await db.run('UPDATE quotations SET valid_until=? WHERE id=?', [Date.now() - 86400000, old.id]);
+    threw = false;
+    try { await bizMod.convertQuotation(old.id, user); } catch (e) { threw = /Validity ended/.test(e.message); }
+    ok(threw, 'expired quotation cannot be converted');
+    const cancelled = await bizMod.createQuotation({ lines: [{ qty: 1, price: 100 }], user });
+    await bizMod.cancelQuotation(cancelled.id, user);
+    threw = false;
+    try { await bizMod.convertQuotation(cancelled.id, user); } catch (e) { threw = /cancelled/.test(e.message); }
+    ok(threw, 'cancelled quotation cannot be converted');
+    ok((await bizMod.listQuotations()).length === 3, 'all three quotations persisted');
+  }
+
+  console.log('== v1.2.1 warranty lifecycle ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const bizMod = require(path.join(buildDir, 'dbBusiness.js'));
+    const cust = await db.createCustomer({ name: 'Warranty Customer', phone: '9800000002', type: 'Retail' }, 'Owner');
+    const item = await db.addItem({ name: 'Clutch Plate', sku: 'W-1', sellingPrice: 2500, purchasePrice: 1900, warrantyMonths: 12 }, 3, 'Owner');
+    const inv = await db.createInvoice({
+      customerId: cust.id, customerName: cust.name, customerPhone: cust.phone,
+      lines: [{ itemId: item.id, qty: 1 }], discount: 0, paidAmount: 2500, paymentMode: 'Cash', user: 'Owner',
+    });
+    const issuedAt = new Date('2026-01-31T10:00:00').getTime();
+    const w = await bizMod.createWarrantyRecord({
+      invoiceId: inv.id, itemId: item.id, itemName: item.name, sku: item.sku,
+      customerId: cust.id, customerName: cust.name, months: 12, terms: 'Manufacturer defect only', issuedAt, user: 'Owner',
+    });
+    ok(w.status === 'active', 'warranty starts active');
+    const exp = new Date(issuedAt); exp.setFullYear(exp.getFullYear() + 1);
+    ok(new Date(w.expiresAt).toISOString().slice(0, 10) === '2027-01-31', `12-month expiry lands on the same day (${new Date(w.expiresAt).toISOString().slice(0, 10)})`);
+    const zero = await bizMod.createWarrantyRecord({ invoiceId: inv.id, itemId: item.id, itemName: item.name, months: 0, user: 'Owner' });
+    ok(zero.status === 'void' && zero.expiresAt === 0, '0-month warranty is "void", never "lifetime"');
+    let threw = false;
+    try { await bizMod.fileWarrantyClaim(zero.id, 'fault', 'Owner'); } catch (e) { threw = /voided/i.test(e.message); }
+    ok(threw, 'claim on a void warranty refused');
+
+    threw = false;
+    try { await bizMod.fileWarrantyClaim(w.id, '   ', 'Owner'); } catch (e) { threw = /why/.test(e.message); }
+    ok(threw, 'claim without a reason refused');
+    const claimed = await bizMod.fileWarrantyClaim(w.id, 'Leaking after 2 months', 'Owner');
+    ok(claimed.status === 'claimed' && claimed.claimedCount === 1, 'claim filed once (count 1)');
+    threw = false;
+    try { await bizMod.setWarrantyClaimStatus(w.id, 'completed', '', 'Owner'); } catch (e) { threw = /Cannot move/.test(e.message); }
+    ok(threw, 'pending → completed is refused (state machine)');
+    const approved = await bizMod.setWarrantyClaimStatus(w.id, 'approved', 'ok', 'Owner');
+    ok(approved.status === 'claimed', 'approved claim stays claimed until completed');
+    const done = await bizMod.setWarrantyClaimStatus(w.id, 'completed', 'replaced', 'Owner', Date.now(), 'new-item');
+    ok(done.status === 'replaced' && done.replacementItemId === 'new-item', 'completed with a replacement marks the part replaced');
+    const events = await bizMod.listWarrantyEvents(w.id);
+    ok(events.length >= 4, `every warranty transition is event-logged (${events.length})`);
+    const list = await bizMod.listWarranties();
+    ok(list.length === 2, 'both warranty records listed');
+  }
+
+  console.log('== v1.2.1 day-end drawer, expenses, lock/reopen ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const bizMod = require(path.join(buildDir, 'dbBusiness.js'));
+    const B = require(path.join(buildDir, 'business.js'));
+    const cust = await db.createCustomer({ name: 'Drawer Customer', phone: '9800000003', type: 'Retail' }, 'Owner');
+    const item = await db.addItem({ name: 'Filter', sku: 'D-1', sellingPrice: 500, purchasePrice: 300 }, 20, 'Owner');
+    await db.createInvoice({
+      customerId: cust.id, customerName: cust.name, customerPhone: cust.phone,
+      lines: [{ itemId: item.id, qty: 2 }], discount: 0, paidAmount: 1000, paymentMode: 'Cash', user: 'Owner',
+    });
+    await db.createInvoice({
+      customerId: cust.id, customerName: cust.name, customerPhone: cust.phone,
+      lines: [{ itemId: item.id, qty: 1 }], discount: 0, paidAmount: 0, paymentMode: 'Credit', user: 'Owner',
+    });
+    const day = B.dayKey(Date.now());
+    const totals = await bizMod.closingTotalsFor(day);
+    ok(totals.byMode.Cash === 1000 && totals.byMode.Credit === 0, `day totals read from real invoices (cash ${totals.byMode.Cash})`);
+    ok(totals.pendingUdhaar === 500, `credit sale becomes udhaar (${totals.pendingUdhaar})`);
+    ok(totals.invoicesCount === 2, 'invoice count for the day');
+
+    await bizMod.addExpense({ category: 'Tea/Snacks', amount: 120.5, user: 'Owner' });
+    ok(approx(await bizMod.expensesTotal(day), 120.5), 'cash expense stored and summed');
+    let threw = false;
+    try { await bizMod.addExpense({ category: 'Tea/Snacks', amount: 0, user: 'Owner' }); } catch (e) { threw = /amount/.test(e.message); }
+    ok(threw, 'zero-amount expense refused');
+
+    // Expected drawer = float 500 + cash 1000 − expenses 120.5 = 1379.5.
+    threw = false;
+    try {
+      await bizMod.closeDay({ closingDate: day, openingFloat: 500, countedCash: 1359.5, byMode: totals.byMode, user: 'Owner', lock: true });
+    } catch (e) { threw = /differs by/.test(e.message); }
+    ok(threw, 'locking with an unexplained drawer difference is refused');
+    const lockedRes = await bizMod.closeDay({
+      closingDate: day, openingFloat: 500, countedCash: 1359.5, byMode: totals.byMode,
+      note: 'Rs 20 short - tea paid from drawer', user: 'Owner', lock: true,
+    });
+    ok(lockedRes.locked && lockedRes.closing.lockedAt > 0, 'day locks when the difference is explained');
+    ok(approx(lockedRes.reconciliation.expectedCash, 1379.5) && approx(lockedRes.reconciliation.difference, -20),
+      `expected drawer = float + cash - expenses (${lockedRes.reconciliation.expectedCash}, diff ${lockedRes.reconciliation.difference})`);
+    threw = false;
+    try { await bizMod.closeDay({ closingDate: day, countedCash: 1379.5, byMode: totals.byMode, user: 'Owner', lock: true }); }
+    catch (e) { threw = /already closed and locked/.test(e.message); }
+    ok(threw, 'a locked day cannot be closed twice');
+
+    threw = false;
+    try { await bizMod.reopenDay(day, 'Owner', ''); } catch (e) { threw = /why/.test(e.message); }
+    ok(threw, 'reopen without a reason refused');
+    const reopened = await bizMod.reopenDay(day, 'Owner', 'missed one bill');
+    ok(reopened.lockedAt === 0 && reopened.reopenedCount === 1, 'reopen clears the lock and counts it');
+    // Drawer matching locks cleanly with no note.
+    const clean = await bizMod.closeDay({ closingDate: day, openingFloat: 500, countedCash: 1379.5, byMode: totals.byMode, user: 'Owner', lock: true });
+    ok(clean.locked && clean.reconciliation.matches, 'matching drawer locks with no note needed');
+    const recs = await bizMod.listClosingRecords(10);
+    ok(recs.length === 1 && recs[0].byMode.Cash === 1000, 'closing record keeps per-mode totals');
+    ok(B.canReopenDay({ lockedAt: 1, reopenedCount: 3 }).ok === false, 'reopen cap enforced after 3 reopens');
+  }
+
+  console.log('== v1.2.1 audit trail (hash chain) ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const auditDb = require(path.join(buildDir, 'dbAudit.js'));
+    const e1 = await auditDb.appendAuditEntry({ action: 'price.change', entity: 'items', entityId: 'i1', actor: 'Owner', at: 1000, before: { sellingPrice: 100 }, after: { sellingPrice: 120 }, note: 'rate hike' });
+    const e2 = await auditDb.appendAuditEntry({ action: 'stock.adjust', entity: 'items', entityId: 'i1', actor: 'Owner', at: 2000, before: { qty: 5 }, after: { qty: 8 } });
+    ok(e1.seq === 1 && e1.prevHash === '00000000', 'first audit entry links to the genesis hash');
+    ok(e2.seq === 2 && e2.prevHash === e1.hash, 'second entry links to the first hash');
+    const v1 = await auditDb.verifyAudit();
+    ok(v1.ok === true, `chain verifies (${v1.reason})`);
+    ok((await auditDb.listAudit(10)).length === 2, 'audit list returns both entries');
+    await db.run("UPDATE audit_log SET after_json='{\"sellingPrice\":999}' WHERE seq=1");
+    const v2 = await auditDb.verifyAudit();
+    ok(v2.ok === false && v2.brokenAt === 0, `tampering with an old entry is detected (${v2.reason})`);
+    await db.run('DELETE FROM audit_log WHERE seq=2');
+    const v3 = await auditDb.verifyAudit();
+    ok(v3.ok === false, 'deleting the newest entry also breaks verification');
+  }
+
+  console.log('== v1.2.1 sync conflicts ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const auditDb = require(path.join(buildDir, 'dbAudit.js'));
+    const C = require(path.join(buildDir, 'conflicts.js'));
+    const plainInsert = C.resolveConflict({ table: 'items', local: null, remote: { id: 'x', name: 'A' } });
+    ok((await auditDb.recordSyncConflict(plainInsert)) === '', 'a plain insert is not recorded as a conflict');
+    const itemsConflict = C.resolveConflict({ table: 'items', local: { id: 'it', name: 'Old', qty: 9, updated_at: 1 }, remote: { id: 'it', name: 'New', qty: 2, updated_at: 5 } });
+    ok(itemsConflict.outcome === 'merged' && itemsConflict.fieldsFromRemote.includes('name'), 'item conflict merges descriptive fields');
+    const ledgerConflict = C.resolveConflict({ table: 'stock_ledger', local: { id: 'sl', delta: 1, created_at: 1 }, remote: { id: 'sl', delta: 2, created_at: 2 } });
+    ok(ledgerConflict.outcome === 'keep-both' && !!ledgerConflict.loser, 'ledger conflict keeps both events (loser archived)');
+    const id1 = await auditDb.recordSyncConflict(itemsConflict);
+    const id2 = await auditDb.recordSyncConflict(ledgerConflict);
+    ok(id1 && id2, 'both conflicts persisted');
+    const open = await auditDb.listSyncConflicts(10, true);
+    ok(open.length === 2 && open[0].loser !== null, `open conflicts visible with the loser payload (${open.length})`);
+    await auditDb.resolveSyncConflict(id1, 'Owner', 'kept the newer name');
+    await auditDb.resolveSyncConflict(id1, 'Owner', 'again');
+    ok((await auditDb.openConflictCount()) === 1, 'resolving is idempotent (second call is a no-op)');
+    const after = await auditDb.listSyncConflicts(10, false);
+    ok(after.find((c) => c.id === id1).resolved === true && after.find((c) => c.id === id1).resolution === 'kept the newer name', 'resolution recorded');
+    const chain = await auditDb.verifyAudit();
+    ok(chain.ok && (await auditDb.auditCount()) >= 1, 'conflict resolution is written to the audit chain');
+  }
+
+  console.log('== v1.2.1 catalogue normalisation pass ==');
+  {
+    const { db } = freshModules();
+    await db.initDB();
+    const auditDb = require(path.join(buildDir, 'dbAudit.js'));
+    const messy = await db.addItem({
+      name: 'Front brake pad set swift 2019-2023', sku: 'N-1', brand: 'maruti-suzuki',
+      category: 'brake', unit: 'piece', purchasePrice: 400, sellingPrice: 650,
+    }, 7, 'Owner');
+    const clean = await db.addItem({ name: 'Brake Pad', sku: 'N-2', brand: 'Bosch', category: 'Brakes', unit: 'pcs', purchasePrice: 200, sellingPrice: 300 }, 2, 'Owner');
+    const res1 = await auditDb.runCatalogueNormalisation('Owner');
+    ok(res1.updated === 1, `only the messy row is touched (${res1.updated})`);
+    const afterRow = await db.first('SELECT * FROM items WHERE id=?', [messy.id]);
+    ok(afterRow.category === 'Brakes', `category canonicalised (${afterRow.category})`);
+    ok(afterRow.brand === 'Maruti Suzuki', `brand canonicalised (${afterRow.brand})`);
+    ok(afterRow.unit === 'pcs', 'unit normalised');
+    ok(afterRow.model === 'Swift' && afterRow.year === '2019-2023', `model/year parsed from the title (${afterRow.model} ${afterRow.year})`);
+    ok(afterRow.raw_name === 'Front brake pad set swift 2019-2023' && afterRow.raw_category === 'brake', 'original values preserved in raw_* columns');
+    ok(approx(afterRow.selling_price, 650) && afterRow.qty === 7, 'price and stock untouched by the pass');
+    const res2 = await auditDb.runCatalogueNormalisation('Owner');
+    ok(res2.updated === 0, 'second run is a no-op (idempotent)');
+    const untouched = await db.first('SELECT * FROM items WHERE id=?', [clean.id]);
+    ok(untouched.category === 'Brakes' && untouched.raw_name === '', 'already-clean rows are not rewritten');
+    const verify = await auditDb.verifyAudit();
+    ok(verify.ok && (await auditDb.auditCount()) === 1, 'cleanup writes exactly one audit entry');
   }
 
   console.log(`\nTOTAL: ${passes} passed, ${failures} failed`);

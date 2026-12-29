@@ -9,7 +9,7 @@ import { findCatalogByAnyCode, findItemsByCodeAll, getItem, getItemByCode, getLo
 import { isOnline, ocrImageSmart, pickPhoto } from './services';
 import { splitCodeTokens } from './format';
 import { getCatalogueStatus, lookupCatalogueToken } from './catalogue';
-import { generateSku, type CatalogueFilterInput } from './semantic';
+import { dedupeLookupCandidates, generateSku, type CatalogueFilterInput } from './semantic';
 import { DEFAULT_BRANDS } from './constants';
 import type { Item } from './types';
 
@@ -46,7 +46,7 @@ export interface LookupCandidate {
   confidenceReason: string;
 }
 
-export type StepKey = 'local' | 'catalogue' | 'catalog' | 'cache' | 'payload' | 'upcitemdb' | 'opengtin' | 'web';
+export type StepKey = 'local' | 'catalogue' | 'catalog' | 'cache' | 'payload' | 'openfoodfacts' | 'upcitemdb' | 'opengtin' | 'web';
 export type StepStatus = 'pending' | 'running' | 'found' | 'notfound' | 'error' | 'offline' | 'skipped';
 export interface LookupStepResult { step: StepKey; status: StepStatus; detail?: string }
 
@@ -89,9 +89,80 @@ export interface LookupDraft {
 const CACHE_KEY = 'lookup_cache_v1';
 const MAP_KEY = 'code_part_map_v1';
 const QUEUE_KEY = 'lookup_queue_v1';
-const UPC_KEY = 'upcitemdb_api_key';
-const GTIN_KEY = 'opengtin_api_key';
 const FETCH_TIMEOUT_MS = 8000;
+
+// ── Free barcode APIs — configured in the app, NO user key needed ────────────
+// Verified against vendor docs (Dec 2026; see PHONE-FIXES report for the full
+// terms/limits table with sources). Order in the waterfall is deliberate:
+//   1 · Open Products Facts — COMPLETELY FREE, keyless, no sign-up.
+//       GET https://world.openfoodfacts.org/api/v2/product/<gtin>?product_type=all
+//       Limit ~15 product reads/min per IP (server answers 503 on excess).
+//       Data is ODbL community data — attribution shown in Review; verify
+//       every field before saving (auto parts are sparse here — honest fallback).
+//   2 · UPCitemdb FREE PLAN — no sign-up, no key.
+//       GET https://api.upcitemdb.com/prod/trial/lookup?upc=<gtin>
+//       (The `/prod/trial/` path name is historical: UPCitemdb's own plan docs
+//       describe this endpoint as the FREE plan.) Limits: 100 combined
+//       requests/day per IP, burst 6 lookups/min, sustainable 1 per 10s;
+//       HTTP 429 + X-RateLimit-* headers when exceeded. The PAID /prod/v1
+//       keyed endpoint is deliberately NOT used. If the free plan is ever
+//       withdrawn, this step degrades to an honest error — offline catalogue
+//       and cache keep working and nothing crashes.
+//   3 · OpenGTINDB public test id 400000000 — keyless but limited (~400/day
+//       per third-party manuals; its own query ids are donation/paid, so it
+//       is a last barcode resort, never presented as fully free).
+//   4 · DuckDuckGo Instant Answer — keyless summary API (NOT a barcode
+//       database; most codes return nothing honest — browser link-outs remain).
+// Every online result is cached locally (see setCachedCandidates) and the
+// client paces itself below each free limit (see respectFreeApiRate).
+export const FREE_BARCODE_APIS = {
+  openFoodFacts: {
+    name: 'Open Products Facts',
+    endpoint: 'https://world.openfoodfacts.org/api/v2/product/',
+    keyRequired: false,
+    limit: 'Completely free, keyless — ~15 reads/min per IP (ODbL data)',
+  },
+  upcItemDb: {
+    name: 'UPCitemdb free plan',
+    endpoint: 'https://api.upcitemdb.com/prod/trial/lookup',
+    keyRequired: false,
+    limit: 'Free plan, no key — 100 requests/day per IP, burst 6/min, sustainable 1 per 10s',
+  },
+  openGtinTestId: '400000000',
+  duckDuckGo: {
+    name: 'DuckDuckGo Instant Answer',
+    endpoint: 'https://api.duckduckgo.com/',
+    keyRequired: false,
+    limit: 'Free, keyless — summaries only, no published limit (results cached)',
+  },
+} as const;
+
+/** UPCitemdb free-plan sustainable rate: 1 lookup per 10 seconds. */
+export const UPCITEMDB_MIN_GAP_MS = 10_000;
+/** Open Products Facts: stay well under ~15 reads/min per IP. */
+export const OFF_MIN_GAP_MS = 4_000;
+
+const freeApiLastCall: Record<'off' | 'upc', number> = { off: 0, upc: 0 };
+const freeApiDisabledUntil: Record<'off' | 'upc', number> = { off: 0, upc: 0 };
+
+/**
+ * Client-side pacing for the free APIs: returns 'limited' when a call now
+ * would breach the free limit (or after a 429/503 back-off). Honest callers
+ * surface this as a rate-limit error with retry — never a silent skip.
+ */
+export function respectFreeApiRate(key: 'off' | 'upc', minGapMs: number): 'ok' | 'limited' {
+  const now = Date.now();
+  if (now < freeApiDisabledUntil[key]) return 'limited';
+  if (now - freeApiLastCall[key] < minGapMs) return 'limited';
+  freeApiLastCall[key] = now;
+  return 'ok';
+}
+
+/** Back off after a server-side limit answer (429/503) — callers stay honest. */
+export function noteFreeApiRateLimit(key: 'off' | 'upc', backoffMs: number): void {
+  freeApiDisabledUntil[key] = Date.now() + backoffMs;
+}
+
 
 export function normalizeCode(code: string): string {
   return (code || '').trim().toUpperCase().replace(/[\s-]/g, '');
@@ -428,31 +499,70 @@ function isTimeoutErr(e: any): boolean {
   return e?.name === 'AbortError' || /abort|timed?\s*out/i.test(String(e?.message || ''));
 }
 
-export async function getLookupKeys(): Promise<{ upcKey: string; gtinKey: string }> {
-  const [upcKey, gtinKey] = await Promise.all([
-    getSetting(UPC_KEY, '').catch(() => ''),
-    getSetting(GTIN_KEY, '').catch(() => ''),
-  ]);
-  return { upcKey: (upcKey || '').trim(), gtinKey: (gtinKey || '').trim() };
-}
-
-export async function saveLookupKeys(upcKey: string, gtinKey: string): Promise<void> {
-  await setSetting(UPC_KEY, upcKey.trim());
-  await setSetting(GTIN_KEY, gtinKey.trim());
-}
-
-// ── Step 3a: UPCitemdb ────────────────────────────────────────────────────────
-// Free trial: GET https://api.upcitemdb.com/prod/trial/lookup?upc=<code>
-// Keyed:      GET https://api.upcitemdb.com/prod/v1/lookup?upc=<code>
-//             with `user_key` + `key_type` headers. 404 = no match, 429 = limit.
-async function stepUpcItemDb(codeOrGtin: string): Promise<{ candidate: LookupCandidate | null; status: 'found' | 'notfound' | 'error'; detail: string }> {
-  const { upcKey } = await getLookupKeys();
-  const base = upcKey ? 'https://api.upcitemdb.com/prod/v1/lookup' : 'https://api.upcitemdb.com/prod/trial/lookup';
-  const headers: Record<string, string> = upcKey ? { user_key: upcKey, key_type: '1' } : {};
+// ── Step 3a: Open Products Facts (completely free, keyless) ──────────────────
+// GET <endpoint><gtin>?product_type=all — no key, no sign-up. Reads are
+// limited to ~15/min per IP (503 on excess); we pace at 1 per 4s client-side
+// and back off on 503. Community data (ODbL): a named hit is a suggestion for
+// Review, never an auto-save.
+async function stepOpenFoodFacts(gtin: string): Promise<{ candidate: LookupCandidate | null; status: 'found' | 'notfound' | 'error'; detail: string }> {
+  if (respectFreeApiRate('off', OFF_MIN_GAP_MS) === 'limited') {
+    return { candidate: null, status: 'error', detail: `Open Products Facts: free-API pace limit — retry in a few seconds (offline catalogue/cache already tried first)` };
+  }
+  const url = `${FREE_BARCODE_APIS.openFoodFacts.endpoint}${encodeURIComponent(gtin)}?product_type=all`;
   try {
-    const { status, text } = await fetchText(`${base}?upc=${encodeURIComponent(codeOrGtin)}`, headers);
+    const { status, text } = await fetchText(url, { 'User-Agent': 'HashmiInventory/1.2.1 (offline-first barcode lookup) product-type=all' });
+    if (status === 503) {
+      noteFreeApiRateLimit('off', 60_000);
+      return { candidate: null, status: 'error', detail: 'Open Products Facts: free-API rate limit reached — will retry later; offline results still work' };
+    }
+    let j: any = null;
+    try { j = JSON.parse(text); } catch { /* non-JSON error page */ }
+    const prod = j?.product;
+    const name = String(prod?.product_name_en || prod?.product_name || prod?.generic_name_en || prod?.generic_name || '').trim();
+    if (status === 200 && j?.status === 1 && prod && name) {
+      const brands = String(prod.brands || '').split(',').map((b: string) => b.trim()).filter(Boolean);
+      return {
+        candidate: {
+          id: uidLite(),
+          source: 'Open Products Facts',
+          sourceDetail: 'Open Products Facts (ODbL) · openfoodfacts.org',
+          name: name.slice(0, 160),
+          brand: brands[0] || undefined,
+          sku: gtin,
+          gtin: String(prod.code || gtin),
+          imageUrl: prod.image_url ? String(prod.image_url) : undefined,
+          confidence: 'Medium',
+          confidenceReason: 'Exact GTIN match in Open Products Facts (free, keyless) — community data, verify every field in Review',
+        },
+        status: 'found',
+        detail: 'Found in Open Products Facts (free)',
+      };
+    }
+    if (status === 404 || j?.status === 0) {
+      return { candidate: null, status: 'notfound', detail: 'No match in Open Products Facts' };
+    }
+    return { candidate: null, status: 'error', detail: `Open Products Facts: unexpected response (HTTP ${status})` };
+  } catch (e: any) {
+    if (isTimeoutErr(e)) return { candidate: null, status: 'error', detail: `Open Products Facts: timed out after ${FETCH_TIMEOUT_MS / 1000}s` };
+    return { candidate: null, status: 'error', detail: `Open Products Facts: ${e?.message || 'network error'}` };
+  }
+}
+
+// ── Step 3b: UPCitemdb free plan (keyless) ────────────────────────────────────
+// GET https://api.upcitemdb.com/prod/trial/lookup?upc=<code> — the FREE plan
+// endpoint (no sign-up, no key; see FREE_BARCODE_APIS). 404 = no match,
+// 429 = free-plan limit reached. The paid keyed endpoint is never used.
+async function stepUpcItemDb(codeOrGtin: string): Promise<{ candidate: LookupCandidate | null; status: 'found' | 'notfound' | 'error'; detail: string }> {
+  // Free plan, keyless (see FREE_BARCODE_APIS). Paced at 1 call / 10s
+  // client-side; a server 429 backs this source off instead of hammering it.
+  if (respectFreeApiRate('upc', UPCITEMDB_MIN_GAP_MS) === 'limited') {
+    return { candidate: null, status: 'error', detail: 'UPCitemdb free plan: pace limit (1 lookup/10s) — retry shortly; offline catalogue/cache were already tried first' };
+  }
+  try {
+    const { status, text } = await fetchText(`${FREE_BARCODE_APIS.upcItemDb.endpoint}?upc=${encodeURIComponent(codeOrGtin)}`);
     if (status === 429) {
-      return { candidate: null, status: 'error', detail: upcKey ? 'UPCitemdb: rate limit reached for this key — try later' : 'UPCitemdb: free trial rate limit reached — add a key in Settings or try later' };
+      noteFreeApiRateLimit('upc', UPCITEMDB_MIN_GAP_MS * 6);
+      return { candidate: null, status: 'error', detail: 'UPCitemdb free plan: daily/burst limit reached (100/day per IP) — other sources tried; cached and offline results still work' };
     }
     let j: any = null;
     try { j = JSON.parse(text); } catch { /* non-JSON error page */ }
@@ -484,7 +594,10 @@ async function stepUpcItemDb(codeOrGtin: string): Promise<{ candidate: LookupCan
       return { candidate: null, status: 'notfound', detail: 'No match in UPCitemdb database' };
     }
     if (status === 401 || status === 403) {
-      return { candidate: null, status: 'error', detail: 'UPCitemdb: API key rejected — check the key in Settings' };
+      // No key is sent, so this means the free endpoint changed/was withdrawn.
+      // Degrade honestly — never crash, never pretend a paid key is needed.
+      noteFreeApiRateLimit('upc', UPCITEMDB_MIN_GAP_MS * 6);
+      return { candidate: null, status: 'error', detail: 'UPCitemdb free plan endpoint no longer accepts keyless calls — offline/catalogue results still work' };
     }
     return { candidate: null, status: 'error', detail: `UPCitemdb: unexpected response (HTTP ${status})` };
   } catch (e: any) {
@@ -507,19 +620,21 @@ function plainField(text: string, re: RegExp): string {
 }
 
 async function stepOpenGtin(gtin: string): Promise<{ candidate: LookupCandidate | null; status: 'found' | 'notfound' | 'error'; detail: string }> {
-  const { gtinKey } = await getLookupKeys();
-  const queryId = gtinKey || '400000000';
+  // Keyless: OpenGTINDB's public test id only. Its own query ids are
+  // donation/paid (see FREE_BARCODE_APIS note) — this step is a limited
+  // last resort after the completely-free Open Products Facts + UPCitemdb.
+  const queryId = FREE_BARCODE_APIS.openGtinTestId;
   const url = `https://opengtindb.org/?ean=${encodeURIComponent(gtin)}&cmd=query&queryid=${encodeURIComponent(queryId)}`;
   try {
     const { status, text } = await fetchText(url);
-    if (status === 429) return { candidate: null, status: 'error', detail: 'OpenGTIN: rate limit reached — try later or add your query id in Settings' };
+    if (status === 429) return { candidate: null, status: 'error', detail: 'OpenGTIN: rate limit reached on the public test id — try later' };
     const errCode = plainField(text, /(?:^|\n)\s*error\s*[=:]\s*(\S+)/i);
     const name = plainField(text, /(?:product\s*name|productname|name)\s*[=:]\s*([^\n]+)/i);
     if (!name) {
       if (errCode) {
         return {
           candidate: null, status: 'notfound',
-          detail: `OpenGTINDB: error=${errCode} (no entry for this GTIN, or the ${gtinKey ? 'your' : 'free test'} query id is limited — add your own query id in Settings for full access)`,
+          detail: `OpenGTINDB: error=${errCode} (no entry for this GTIN, or the public test id limit was hit)`,
         };
       }
       return { candidate: null, status: 'notfound', detail: 'OpenGTINDB returned no product name' };
@@ -802,14 +917,13 @@ export async function runWaterfall(
     }
     emit({ step: 'catalog', status: 'skipped', detail: 'Offline catalogue matched first' });
     emit({ step: 'cache', status: 'skipped', detail: 'Offline catalogue matched first' });
+    emit({ step: 'openfoodfacts', status: 'skipped', detail: 'Offline catalogue matched first' });
     emit({ step: 'upcitemdb', status: 'skipped', detail: 'Offline catalogue matched first' });
     emit({ step: 'opengtin', status: 'skipped', detail: 'Offline catalogue matched first' });
     emit({ step: 'web', status: 'skipped', detail: 'Offline catalogue matched first' });
     const merged: LookupCandidate[] = [catalogueCandidate];
-    if (payloadCandidate && (payloadCandidate.batch || payloadCandidate.expiry || payloadCandidate.serial || payloadCandidate.gtin)) {
-      merged.push(payloadCandidate);
-    }
-    return { ...base, steps: [...steps], candidates: merged };
+    if (payloadCandidate) merged.push(payloadCandidate);
+    return { ...base, steps: [...steps], candidates: dedupeLookupCandidates(merged) };
   }
   emit({
     step: 'catalogue',
@@ -836,14 +950,13 @@ export async function runWaterfall(
       emit({ step: 'payload', status: 'notfound', detail: 'No details encoded in the code' });
     }
     emit({ step: 'cache', status: 'skipped', detail: 'Catalog matched first' });
+    emit({ step: 'openfoodfacts', status: 'skipped', detail: 'Catalog already has this code' });
     emit({ step: 'upcitemdb', status: 'skipped', detail: 'Catalog already has this code' });
     emit({ step: 'opengtin', status: 'skipped', detail: 'Catalog already has this code' });
     emit({ step: 'web', status: 'skipped', detail: 'Catalog already has this code' });
     const merged: LookupCandidate[] = [catCandidate];
-    if (payloadCandidate && (payloadCandidate.batch || payloadCandidate.expiry || payloadCandidate.serial || payloadCandidate.gtin)) {
-      merged.push(payloadCandidate);
-    }
-    return { ...base, steps: [...steps], candidates: merged };
+    if (payloadCandidate) merged.push(payloadCandidate);
+    return { ...base, steps: [...steps], candidates: dedupeLookupCandidates(merged) };
   }
   emit({ step: 'catalog', status: 'notfound', detail: 'Not in catalog yet' });
 
@@ -854,6 +967,7 @@ export async function runWaterfall(
     if (cached && cached.candidates.length) {
       emit({ step: 'cache', status: 'found', detail: `Cached · ${new Date(cached.at).toLocaleDateString('en-IN')}` });
       emit({ step: 'payload', status: 'skipped', detail: 'Served from cache' });
+      emit({ step: 'openfoodfacts', status: 'skipped', detail: 'Served from cache' });
       emit({ step: 'upcitemdb', status: 'skipped', detail: 'Served from cache' });
       emit({ step: 'opengtin', status: 'skipped', detail: 'Served from cache' });
       emit({ step: 'web', status: 'skipped', detail: 'Served from cache' });
@@ -883,6 +997,7 @@ export async function runWaterfall(
 
   // 3 · BARCODE APIS
   if (!online) {
+    emit({ step: 'openfoodfacts', status: 'offline', detail: 'Offline — queued for retry' });
     emit({ step: 'upcitemdb', status: 'offline', detail: 'Offline — queued for retry' });
     emit({ step: 'opengtin', status: 'offline', detail: 'Offline — queued for retry' });
     emit({ step: 'web', status: 'offline', detail: 'Offline — queued for retry' });
@@ -892,22 +1007,44 @@ export async function runWaterfall(
   }
 
   if (!gtinOrCode) {
+    emit({ step: 'openfoodfacts', status: 'skipped', detail: 'No GTIN/UPC in this code' });
     emit({ step: 'upcitemdb', status: 'skipped', detail: 'No GTIN/UPC in this code' });
     emit({ step: 'opengtin', status: 'skipped', detail: 'No GTIN/UPC in this code' });
   } else if (hasNamed()) {
+    emit({ step: 'openfoodfacts', status: 'skipped', detail: 'Skipped — the code itself had details' });
     emit({ step: 'upcitemdb', status: 'skipped', detail: 'Skipped — the code itself had details' });
     emit({ step: 'opengtin', status: 'skipped', detail: 'Skipped — the code itself had details' });
   } else {
-    emit({ step: 'upcitemdb', status: 'running' });
-    const upc = await stepUpcItemDb(gtinOrCode).catch((e: any) => ({ candidate: null, status: 'error' as const, detail: `UPCitemdb: ${e?.message || 'network error'}` }));
+    // Free-API chain (all keyless, app-configured): Open Products Facts
+    // (completely free) → UPCitemdb free plan → OpenGTIN test id. Stops at
+    // the first named hit; each source paces itself under its free limit.
+    emit({ step: 'openfoodfacts', status: 'running' });
+    const off = await stepOpenFoodFacts(gtinOrCode).catch((e: any) => ({ candidate: null, status: 'error' as const, detail: `Open Products Facts: ${e?.message || 'network error'}` }));
     if (cancelled()) return { ...base, steps: [...steps], candidates };
-    if (upc.candidate) {
-      candidates.push(upc.candidate);
-      emit({ step: 'upcitemdb', status: 'found', detail: upc.detail });
+    let freeHit = false;
+    if (off.candidate) {
+      candidates.push(off.candidate);
+      emit({ step: 'openfoodfacts', status: 'found', detail: off.detail });
+      freeHit = true;
     } else {
-      emit({ step: 'upcitemdb', status: upc.status === 'error' ? 'error' : 'notfound', detail: upc.detail });
+      emit({ step: 'openfoodfacts', status: off.status === 'error' ? 'error' : 'notfound', detail: off.detail });
+    }
+    if (!freeHit) {
+      emit({ step: 'upcitemdb', status: 'running' });
+      const upc = await stepUpcItemDb(gtinOrCode).catch((e: any) => ({ candidate: null, status: 'error' as const, detail: `UPCitemdb: ${e?.message || 'network error'}` }));
+      if (cancelled()) return { ...base, steps: [...steps], candidates };
+      if (upc.candidate) {
+        candidates.push(upc.candidate);
+        emit({ step: 'upcitemdb', status: 'found', detail: upc.detail });
+        freeHit = true;
+      } else {
+        emit({ step: 'upcitemdb', status: upc.status === 'error' ? 'error' : 'notfound', detail: upc.detail });
+      }
+    }
+    if (!freeHit) {
       emit({ step: 'opengtin', status: 'running' });
       const og = await stepOpenGtin(gtinOrCode).catch((e: any) => ({ candidate: null, status: 'error' as const, detail: `OpenGTIN: ${e?.message || 'network error'}` }));
+      if (cancelled()) return { ...base, steps: [...steps], candidates };
       if (og.candidate) {
         candidates.push(og.candidate);
         emit({ step: 'opengtin', status: 'found', detail: og.detail });
@@ -928,8 +1065,9 @@ export async function runWaterfall(
     emit({ step: 'web', status: web.status === 'error' ? 'error' : web.status, detail: web.detail });
   }
 
-  if (candidates.length) await setCachedCandidates(normalized, candidates).catch(() => undefined);
-  return { ...base, steps: [...steps], candidates };
+  const deduped = dedupeLookupCandidates(candidates);
+  if (deduped.length) await setCachedCandidates(normalized, deduped).catch(() => undefined);
+  return { ...base, steps: [...steps], candidates: deduped };
 }
 
 /** Retry queued offline lookups (on reconnect / app open / manual retry).

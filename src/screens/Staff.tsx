@@ -64,7 +64,7 @@ export function StaffScreen() {
 
   if (!isOwner) {
     return (
-      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 10 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 10, paddingBottom: insets.bottom + 86 }}>
         <ScreenHeader title="Staff & PINs" onBack={store.goBack} />
         <View style={{ paddingHorizontal: 16, alignItems: 'center', gap: 12, paddingTop: 30 }}>
           <Sticker text="OWNER ONLY" variant="black" />
@@ -79,7 +79,7 @@ export function StaffScreen() {
   }
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Staff & PINs" subtitle="Staff work the shop — owner sees the money" onBack={store.goBack} badge={<Sticker text="OWNER" variant="black" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBCard style={{ backgroundColor: COLORS.purple }}>

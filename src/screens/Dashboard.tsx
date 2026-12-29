@@ -3,20 +3,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { F, HLogo, ItemPhoto, NBButton, NBCard, Skeleton, Sticker, StatTile, SyncBadge } from '../components';
+import { F, HLogo, ItemPhoto, ModalSheet, NBButton, NBCard, Skeleton, Sticker, StatTile, SyncBadge } from '../components';
 import { BRAND_ACCENTS, COLORS } from '../constants';
 import { useStore } from '../store';
 import {
-  adjustStock,
-  countCatalog,
-  countSeedCatalog,
   getBrandCounts,
   getDashboardStats,
   getItemByCode,
   type DashboardStats,
 } from '../db';
+import { getCatalogueCount } from '../catalogue';
 import { inr, num, timeFmt } from '../format';
-import { BrandMark, CategoryArt, Halftone } from '../art';
+import { BrandMark, CategoryArt } from '../art';
 import { Item } from '../types';
 
 export function DashboardScreen() {
@@ -28,15 +26,17 @@ export function DashboardScreen() {
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [catalogCount, setCatalogCount] = useState<number | null>(null);
-  const [seedCount, setSeedCount] = useState<number | null>(null);
+  const [photoChoiceOpen, setPhotoChoiceOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [s, b, cc, sc] = await Promise.all([getDashboardStats(), getBrandCounts(), countCatalog().catch(() => 0), countSeedCatalog().catch(() => 0)]);
+      const [s, b, cc] = await Promise.all([getDashboardStats(), getBrandCounts(), getCatalogueCount().catch(() => 0)]);
       setStats(s);
       setBrands(b);
-      setCatalogCount(cc);
-      setSeedCount(sc);
+      // Bug 2: the count comes from the bundled offline catalogue DB (the
+      // real ~89k parts), never from the small local seed table. 0 means
+      // "not ready yet" — keep null so the card shows '…', not a wrong number.
+      setCatalogCount(cc > 0 ? cc : null);
     } catch (e:any) {
       store.toast(`Could not load dashboard — ${e?.message || 'pull to retry'}`);
     }
@@ -59,23 +59,20 @@ export function DashboardScreen() {
       title: direction === 'IN' ? 'Scan · Stock IN' : 'Scan · Stock OUT',
       mode: 'single',
       defaultDirection: direction,
-      onCode: async (code, qty, dir) => {
+      onCode: async (code) => {
+        // Bug 11: a scan NEVER writes stock directly. Known codes land on
+        // the Part Detail review screen (matched part, qty/dir editable);
+        // the ledger entry is written only when the user taps the explicit
+        // Add/Remove button there. Unknown codes go to CodeLookup review.
         const item = await getItemByCode(code);
+        store.closeScanner();
         if (!item) {
-          store.closeScanner();
           store.navigate('CodeLookup', { code });
           store.toast('Unknown code — fetching real details…');
           return;
         }
-        const delta = dir === 'IN' ? qty : -qty;
-        try {
-          await adjustStock(item.id, delta, dir === 'IN' ? 'STOCK_IN' : 'STOCK_OUT', 'scan', item.id, `Scanned ${code}`, store.user?.name || 'Owner');
-          store.bump();
-          store.toast(`${item.name}: stock ${dir} ×${qty} done`);
-        } catch (e:any) {
-          store.toast(e?.message || 'Stock update failed');
-          throw e;
-        }
+        store.navigate('ItemDetail', { itemId: item.id });
+        store.toast(`${item.name} — review, then confirm the stock move`);
       },
     });
   }, [store]);
@@ -88,6 +85,15 @@ export function DashboardScreen() {
     : store.syncStatus.state === 'not-configured' ? 'not-configured'
     : 'pending';
 
+  // Bug 18: never show a bare "N waiting". Configured-but-signed-out needs a
+  // clear sign-in prompt; a failed sync shows the real error + Retry.
+  const syncPending = store.syncStatus.pending;
+  const syncError = store.syncStatus.lastError || (badgeState === 'error' ? store.syncStatus.message : '');
+  const needsSignIn = badgeState === 'auth-required'
+    || (!!store.syncStatus.configured && syncPending > 0 && !store.syncStatus.signedInEmail && !syncError);
+  const showSignInPrompt = needsSignIn && syncPending > 0;
+  const showSyncError = badgeState === 'error' && !!syncError;
+
   const ownerName = store.settings?.shopName || (store.settings?.ownerName && !store.settings.ownerName.includes('@') ? store.settings.ownerName : 'Hashmi');
   const visibleBrands = showAllBrands ? brands : brands.slice(0, 8);
   const greetingHour = new Date().getHours();
@@ -96,19 +102,15 @@ export function DashboardScreen() {
   return (
     <ScrollView keyboardShouldPersistTaps="handled"
       style={{ flex: 1, backgroundColor: COLORS.bg }}
-      contentContainerStyle={{ paddingTop: insets.top + 6, paddingBottom: 120 }}
+      contentContainerStyle={{ paddingTop: insets.top + 6, paddingBottom: insets.bottom + 86 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}
     >
-      {/* Halftone hero backdrop (tasteful, behind header only) */}
-      <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0 }}>
-        <Halftone width={205} height={185} spacing={15} maxR={4.4} opacity={0.5} />
-      </View>
       {/* Header */}
       <View style={{ paddingHorizontal: 16 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <HLogo size={44} />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={{ fontFamily: F.black, fontSize: 21, color: COLORS.black }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>Hey, {ownerName}! 👋</Text>
+            <Text style={{ fontFamily: F.black, fontSize: 21, color: COLORS.black }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>Hey, {ownerName}!</Text>
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }} numberOfLines={1}>{badgeState === 'not-configured' || badgeState === 'auth-required' ? 'Local only — tap the badge to connect backup' : `${greetingWord} — let's move parts.`}</Text>
           </View>
         </View>
@@ -118,7 +120,7 @@ export function DashboardScreen() {
             state={badgeState}
             pending={store.syncStatus.pending}
             onPress={() => {
-              if (badgeState === 'not-configured' || badgeState === 'auth-required') { store.navigate('Settings', {}); return; }
+              if (badgeState === 'not-configured' || badgeState === 'auth-required' || (!!store.syncStatus.configured && store.syncStatus.pending > 0 && !store.syncStatus.signedInEmail && !store.syncStatus.lastError)) { store.toast('Sign in to sync your backup'); store.navigate('Settings', {}); return; }
               void (async () => {
                 const report = await store.runSync(false, true);
                 store.toast(report?.message || 'Sync checked');
@@ -132,19 +134,40 @@ export function DashboardScreen() {
             </Text>
           ) : (
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-              {store.syncStatus.pending > 0 ? `${store.syncStatus.pending} change(s) waiting on this phone` : 'working offline-ready'}
+              {store.syncStatus.pending > 0 && !showSignInPrompt && !showSyncError ? `${store.syncStatus.pending} change(s) waiting on this phone` : 'working offline-ready'}
             </Text>
           )}
         </View>
 
+        {showSignInPrompt ? (
+          <Pressable onPress={() => store.navigate('Settings', {})} style={{ alignSelf: 'flex-start', marginTop: 8, paddingVertical: 4 }} accessibilityLabel="Sign in to sync backup">
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple, textDecorationLine: 'underline' }}>
+              {`Sign in to sync backup — ${syncPending} change(s) waiting`}
+            </Text>
+          </Pressable>
+        ) : showSyncError ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red, flexShrink: 1 }} numberOfLines={3}>
+              {`Sync failed: ${syncError}${syncPending ? ` · ${syncPending} change(s) waiting` : ''}`}
+            </Text>
+            <Pressable
+              onPress={() => { void store.runSync(false, true).then(() => store.refreshSyncStatus()).catch(() => undefined); }}
+              style={{ paddingVertical: 6, paddingHorizontal: 10 }}
+              accessibilityLabel="Retry sync"
+            >
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red, textDecorationLine: 'underline' }}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* Offline catalogue setup banner (first launch extraction / problems) */}
       {store.catalogueStatus.stage === 'extracting' || store.catalogueStatus.stage === 'validating' ? (
         <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
-          <View style={{ borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 6 }}>
+          <View style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white, padding: 12, gap: 6 }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
               📚 Preparing offline catalogue… {Math.round(store.catalogueStatus.progress * 100)}%
             </Text>
-            <View style={{ height: 16, borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 9, backgroundColor: COLORS.bg, overflow: 'hidden' }}>
+            <View style={{ height: 16, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 999, backgroundColor: COLORS.surface, overflow: 'hidden' }}>
               <View style={{ height: '100%', width: `${Math.round(store.catalogueStatus.progress * 100)}%`, backgroundColor: COLORS.lime }} />
             </View>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>One-time setup — the full parts catalogue will then work offline. Keep using the app meanwhile.</Text>
@@ -152,9 +175,9 @@ export function DashboardScreen() {
         </View>
       ) : store.catalogueStatus.stage === 'invalid' || store.catalogueStatus.stage === 'error' ? (
         <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
-          <Pressable onPress={() => store.navigate('Settings', {})} style={{ borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.red, padding: 12 }}>
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.white }}>📚 Offline catalogue unavailable — tap for details</Text>
-            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.white }}>
+          <Pressable onPress={() => store.navigate('Settings', {})} style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, backgroundColor: COLORS.white, padding: 12 }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.red }}>📚 Offline catalogue unavailable — tap for details</Text>
+            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
               {(store.catalogueStatus.error || 'Catalogue file missing/invalid.').slice(0, 140)}
             </Text>
           </Pressable>
@@ -166,6 +189,13 @@ export function DashboardScreen() {
           <View style={{ flex: 1 }}>
             <SearchInline value={search} onChange={setSearch} onSubmit={() => store.navigate('Inventory', { query: search })} />
           </View>
+          <NBButton
+            title="OCR" icon="📷" variant="lime" small
+            onPress={() => setPhotoChoiceOpen(true)}
+            style={{ width: 72, height: 54, flexShrink: 0 }}
+            textStyle={{ fontSize: 11 }}
+            accessibilityLabel="Read part label with photo OCR"
+          />
           <NBButton
             title="SCAN" icon="◎" variant="black" small
             onPress={() => openScanStock('IN')}
@@ -236,15 +266,14 @@ export function DashboardScreen() {
           onPress={() => store.navigate('Catalog', {})}
           style={{
             flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: COLORS.white,
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 12,
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, padding: 12,
+            }}
         >
           <Text style={{ fontSize: 22 }}>📚</Text>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>Catalog: {catalogCount !== null ? `${num(catalogCount)} parts` : '…'}</Text>
+            <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>{catalogCount !== null ? `Catalogue ${num(catalogCount)} offline parts` : 'Catalogue … offline parts'}</Text>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-              offline knowledge{seedCount ? ` · ${num(seedCount)} starter parts` : ''} — searchable offline
+              Searchable offline — tap to open
             </Text>
           </View>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.purple }}>Open →</Text>
@@ -297,17 +326,16 @@ export function DashboardScreen() {
               key={c.name}
               onPress={() => store.navigate('Inventory', { category: c.name })}
               style={{
-                width: 92, height: 92, borderRadius: 16, borderWidth: 3, borderColor: COLORS.black,
-                backgroundColor: idx % 2 === 0 ? COLORS.lime : COLORS.purple,
+                width: 92, height: 92, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft,
+                backgroundColor: COLORS.white,
                 alignItems: 'center', justifyContent: 'center', padding: 8, gap: 4,
-                shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-              }}
+                }}
             >
               <CategoryArt category={c.name} size={36} />
-              <Text style={{ fontFamily: F.black, fontSize: 10, color: idx % 2 === 0 ? COLORS.black : COLORS.white, textAlign: 'center' }} numberOfLines={2}>
+              <Text style={{ fontFamily: F.black, fontSize: 10, color: COLORS.black, textAlign: 'center' }} numberOfLines={2}>
                 {c.name.toUpperCase()}
               </Text>
-              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: idx % 2 === 0 ? COLORS.black : COLORS.white }}>
+              <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.muted }}>
                 {c.count} parts
               </Text>
             </Pressable>
@@ -324,10 +352,9 @@ export function DashboardScreen() {
               key={b.name}
               onPress={() => store.navigate('Inventory', { brand: b.name })}
               style={{
-                width: '48%', borderWidth: 3, borderColor: COLORS.black, borderRadius: 14,
+                width: '48%', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
                 backgroundColor: COLORS.white, padding: 12, minHeight: 78,
-                shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-              }}
+                }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
                 <BrandMark name={b.name} size={34} />
@@ -338,10 +365,10 @@ export function DashboardScreen() {
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted }}>{b.count} PARTS</Text>
                 <View style={{
-                  width: 26, height: 26, borderRadius: 8, borderWidth: 2.5, borderColor: COLORS.black,
-                  backgroundColor: idx % 2 === 0 ? COLORS.lime : COLORS.purple, alignItems: 'center', justifyContent: 'center',
+                  width: 26, height: 26, borderRadius: 8, borderWidth: 1, borderColor: COLORS.borderSoft,
+                  backgroundColor: COLORS.limeSoft, alignItems: 'center', justifyContent: 'center',
                 }}>
-                  <Text style={{ fontFamily: F.black, fontSize: 13, color: idx % 2 === 0 ? COLORS.black : COLORS.white }}>→</Text>
+                  <Text style={{ fontFamily: F.black, fontSize: 13, color: COLORS.black }}>→</Text>
                 </View>
               </View>
             </Pressable>
@@ -349,10 +376,9 @@ export function DashboardScreen() {
           <Pressable
             onPress={() => setShowAllBrands((v) => !v)}
             style={{
-              width: '48%', borderWidth: 3, borderColor: COLORS.black, borderRadius: 14,
+              width: '48%', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
               backgroundColor: COLORS.purple, padding: 12, minHeight: 78, justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
+              }}
           >
             <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.white }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
               {showAllBrands ? 'SHOW LESS' : `+ ${Math.max(0, brands.length - 8)} MORE BRANDS`}
@@ -393,7 +419,7 @@ export function DashboardScreen() {
       {/* Top moving */}
       {stats && stats.topMoving.length > 0 ? (
         <View style={{ paddingHorizontal: 16, marginTop: 18 }}>
-          <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>TOP MOVING 🔥 <Text style={{ fontSize: 11, color: COLORS.muted }}>(last 7 days)</Text></Text>
+          <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>Top moving <Text style={{ fontSize: 11, color: COLORS.muted }}>(last 7 days)</Text></Text>
           <View style={{ marginTop: 8, gap: 8 }}>
             {stats.topMoving.map((t) => (
               <Pressable key={t.itemId} onPress={() => store.navigate('ItemDetail', { itemId: t.itemId })}>
@@ -407,7 +433,7 @@ export function DashboardScreen() {
                   <Pressable
                     onPress={() => { store.addToCart(t.itemId, 1); store.toast(`${t.name} added to bill`); }}
                     style={{
-                      width: 38, height: 38, borderRadius: 10, borderWidth: 2.5, borderColor: COLORS.black,
+                      width: 38, height: 38, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft,
                       backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
                     }}
                   >
@@ -433,7 +459,7 @@ export function DashboardScreen() {
             {stats.recentMovements.map((m, i) => (
               <View key={m.id} style={{
                 flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7, paddingHorizontal: 6,
-                borderBottomWidth: i < stats.recentMovements.length - 1 ? 2 : 0, borderBottomColor: COLORS.borderSoft,
+                borderBottomWidth: i < stats.recentMovements.length - 1 ? 1 : 0, borderBottomColor: COLORS.borderSoft,
               }}>
                 <Text style={{
                   fontFamily: F.bodyBlack, fontSize: 12, minWidth: 52,
@@ -454,6 +480,19 @@ export function DashboardScreen() {
         </View>
       ) : null}
 
+      <ModalSheet visible={photoChoiceOpen} onClose={() => setPhotoChoiceOpen(false)} title="Photo / OCR — read a part label">
+        <View style={{ gap: 10 }}>
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+            Photograph the label or pick a photo. Hashmi reads codes, brand, part name and fitment on-device first, checks your stock + offline catalogue, and shows a review — nothing is added to stock or billing automatically.
+          </Text>
+          <NBButton title="📷 Take photo" variant="lime" onPress={() => { setPhotoChoiceOpen(false); store.navigate('PhotoSearch', { autoCapture: 'camera', target: 'search' }); }} />
+          <NBButton title="🖼 Choose from gallery" variant="white" onPress={() => { setPhotoChoiceOpen(false); store.navigate('PhotoSearch', { autoCapture: 'gallery', target: 'search' }); }} />
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            English and हिंदी labels supported. No photo? Photo Search also accepts typed label text, fully offline.
+          </Text>
+        </View>
+      </ModalSheet>
+
       <View style={{ paddingHorizontal: 16, marginTop: 20, alignItems: 'center' }}>
         <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 1 }}>
           MADE FOR SHOPS THAT MOVE FAST · v1.2.1
@@ -471,7 +510,7 @@ function QuickAction({ label, onPress, bg, fg = COLORS.black }: { label: string;
       accessibilityRole="button"
       accessibilityLabel={label}
       style={({ pressed }) => ({
-        backgroundColor: bg, borderWidth: 1.5, borderColor: COLORS.borderSoft, borderRadius: 14, flexBasis: '48%', flexGrow: 1, minWidth: 0,
+        backgroundColor: bg, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, flexBasis: '48%', flexGrow: 1, minWidth: 0,
         paddingHorizontal: 12, paddingVertical: 10, minHeight: 46, justifyContent: 'center',
         opacity: pressed ? 0.88 : 1,
         shadowColor: COLORS.black, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 5, elevation: 1,
@@ -490,13 +529,12 @@ function SearchInline({ value, onChange, onSubmit }: { value: string; onChange: 
         onChangeText={onChange}
         onSubmitEditing={onSubmit}
         placeholder="Type to search inventory… (name, SKU, OEM, car, rack)"
-        placeholderTextColor="#9A9A92"
+        placeholderTextColor={COLORS.muted}
         returnKeyType="search"
         style={{
-          borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white,
+          borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, backgroundColor: COLORS.white,
           paddingHorizontal: 12, paddingVertical: 10, fontFamily: F.bodyBold, fontSize: 14, color: COLORS.black,
-          shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-        }}
+          }}
       />
     </View>
   );

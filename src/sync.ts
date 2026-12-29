@@ -22,6 +22,8 @@
 // aborted the whole push at the first error, wedging the queue forever).
 // Manual "Sync Now" resets attempts and gives stuck rows one more try.
 
+import { resolveConflict, appliesRemote } from './conflicts';
+import { recordSyncConflict } from './dbAudit';
 import {
   applyRemoteRow,
   cappedWatermark,
@@ -30,6 +32,7 @@ import {
   enqueueAllForPush,
   getLastPullMap,
   getLastSyncAt,
+  getLocalRow,
   getOutboxHealth,
   listOutbox,
   pendingOutboxCount,
@@ -61,6 +64,8 @@ export interface SyncReport {
   failed?: number;
   /** Rows stuck at the attempt ceiling (skipped until a manual force-sync). */
   stuck?: number;
+  /** Pulled rows kept out of the DB by a conflict rule (recorded + visible). */
+  conflicts?: number;
 }
 
 export const OUTBOX_MAX_ATTEMPTS = 8;
@@ -70,10 +75,15 @@ const PULL_ORDER = [
   'purchase_orders', 'po_lines', 'supplier_invoices',
   'invoices', 'invoice_lines', 'khata_entries',
   'returns', 'locations', 'stock_transfers', 'daily_closings', 'supplier_payments',
+  // Business-flow tables (v1.2.1): quotations, warranty, vehicles, expenses,
+  // audit trail and sync-conflict records all round-trip through the shop
+  // partition. audit_log/sync_conflicts are append-only by convention.
+  'vehicle_records', 'quotations', 'warranty_records', 'warranty_events',
+  'expenses', 'audit_log', 'sync_conflicts',
 ];
 
 // Tables whose row clock is created_at (no updated_at column).
-const CREATED_AT_TABLES = new Set(['stock_ledger', 'khata_entries', 'invoice_lines', 'supplier_invoices', 'returns', 'stock_transfers', 'daily_closings']); // locations uses updated_at (tombstones)
+const CREATED_AT_TABLES = new Set(['stock_ledger', 'khata_entries', 'invoice_lines', 'supplier_invoices', 'returns', 'stock_transfers', 'daily_closings', 'warranty_events', 'expenses', 'audit_log', 'sync_conflicts']); // locations uses updated_at (tombstones)
 
 function isNetworkError(msg: string): boolean {
   return /network|fetch|internet|connection|timeout|timed out|failed to fetch|econn/i.test(msg);
@@ -143,12 +153,14 @@ async function pushOutbox(shopId: string, userId: string): Promise<{ pushed: num
   return { pushed, failed, stuck, firstError };
 }
 
-async function pullAll(shopId: string): Promise<{ pulled: number; error?: string }> {
+async function pullAll(shopId: string): Promise<{ pulled: number; skipped: number; conflicts: number; error?: string }> {
   const client = await getSupabaseClient();
-  if (!client) return { pulled: 0, error: 'Backend not connected' };
+  if (!client) return { pulled: 0, skipped: 0, conflicts: 0, error: 'Backend not connected' };
   const lastPull = await getLastPullMap();
   const nowMs = Date.now();
   let pulled = 0;
+  let skipped = 0;
+  let conflicts = 0;
   for (const table of PULL_ORDER) {
     const tsCol = CREATED_AT_TABLES.has(table) ? 'created_at' : 'updated_at';
     // A1/A14 pull discipline:
@@ -179,12 +191,29 @@ async function pullAll(shopId: string): Promise<{ pulled: number; error?: string
         .order(tsCol, { ascending: true })
         .order('id', { ascending: true })
         .limit(1000);
-      if (error) return { pulled, error: `${table}: ${error.message}` };
+      if (error) return { pulled, skipped, conflicts, error: `${table}: ${error.message}` };
       const rows = data || [];
       if (!rows.length) break;
       for (const row of rows) {
         const ts = +row[tsCol] || +row.created_at || 0;
         if (ts > maxTs) maxTs = ts;
+        // Conflict-aware apply: a pulled row that collides with a local version
+        // is resolved by the documented rules in src/conflicts.ts. The losing
+        // version is never discarded — it is stored in sync_conflicts so the
+        // owner can see what happened (and it is audited when acknowledged).
+        let localRow: Record<string, any> | null = null;
+        try { localRow = await getLocalRow(table, String(row.id || '')); } catch { localRow = null; }
+        const decision = resolveConflict({ table, local: localRow, remote: row as Record<string, any> });
+        if (decision.outcome !== 'local-wins' || decision.rule === 'identical — nothing to do') {
+          if (decision.outcome !== 'remote-wins' || decision.rule !== 'insert') {
+            await recordSyncConflict(decision).catch(() => undefined);
+            conflicts++;
+          }
+        }
+        if (!appliesRemote(decision.outcome)) {
+          skipped++;
+          continue;
+        }
         const res = await applyRemoteRow(table, row as Record<string, any>);
         if (res === 'applied') pulled++;
       }
@@ -205,6 +234,9 @@ async function pullAll(shopId: string): Promise<{ pulled: number; error?: string
       }
     }
     lastPull[table] = Math.min(maxTs, nowMs);
+    // Persist progress per table: if a later table errors, completed tables
+    // keep their watermark instead of being fully re-pulled next sync.
+    await setLastPullMap(lastPull).catch(() => undefined);
   }
   await setLastPullMap(lastPull);
   // (Catalogue reference data is device-local and intentionally not pulled —
@@ -213,7 +245,7 @@ async function pullAll(shopId: string): Promise<{ pulled: number; error?: string
   // (ledger Σdelta / khata Σamount) — never trusted from remote payloads.
   await recalcAllCustomerDues();
   await recomputeAllQty();
-  return { pulled };
+  return { pulled, skipped, conflicts };
 }
 
 export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = {}): Promise<SyncReport> {
@@ -250,7 +282,8 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
       return {
         state: isNetworkError(pull1.error) ? 'offline' : 'error',
         message: `Pull failed — ${pull1.error}`,
-        pushed: 0, pulled: pull1.pulled, pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
+        pushed: 0, pulled: pull1.pulled, conflicts: pull1.conflicts || 0,
+        pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
       };
     }
     const push = await pushOutbox(shopId, user.id);
@@ -263,20 +296,25 @@ export async function syncNow(opts: { fullBackup?: boolean; force?: boolean } = 
         pending: await pendingOutboxCount(), lastSyncAt: lastSyncAt0,
       };
     }
-    const pull2 = await pullAll(shopId).catch(() => ({ pulled: 0 }));
+    const pull2 = await pullAll(shopId).catch(() => ({ pulled: 0, skipped: 0, conflicts: 0 }));
     const now = Date.now();
     await setLastSyncAt(now);
     const pending = await pendingOutboxCount();
     const stuckNote = push.stuck > 0
       ? ` ${push.stuck} stuck change(s) were skipped — tap Sync Now in Settings to retry them.`
       : '';
+    const totalConflicts = (pull1.conflicts || 0) + (pull2.conflicts || 0);
+    const conflictNote = totalConflicts > 0
+      ? ` ${totalConflicts} sync conflict(s) resolved by the sync rules — see Data → Sync conflicts.`
+      : '';
     return {
       state: 'synced',
-      message: `Synced ${push.pushed} change(s), pulled ${pull1.pulled + (pull2.pulled || 0)} record(s)${stuckNote}`,
+      message: `Synced ${push.pushed} change(s), pulled ${pull1.pulled + (pull2.pulled || 0)} record(s)${stuckNote}${conflictNote}`,
       pushed: push.pushed,
       pulled: pull1.pulled + (pull2.pulled || 0),
       pending,
       stuck: push.stuck,
+      conflicts: totalConflicts,
       lastSyncAt: now,
     };
   } catch (err: any) {

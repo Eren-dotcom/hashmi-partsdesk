@@ -18,7 +18,7 @@ import { Decompress } from 'fflate';
 import { getSetting, setSetting } from './db';
 import {
   buildFtsQuery, extractCatalogueTextFilters, extractYearRangesFromText, hasCatalogueFilters,
-  normalizeCatalogueFilters, normalizePartCode, parseCatalogueQuery, parseYearRange, partMatchesFilters,
+  isCodeQuery, isPlaceholderImageUrl, normalizeCatalogueFilters, normalizePartCode, parseCatalogueQuery, parseYearRange, partMatchesFilters,
   rankCatalogueParts, resolveCatalogueFilters, tokenizeText,
   type AppliedCatalogueFilter, type CatalogueFilterInput, type CatalogueFilterState, type CatalogueKnownValues,
   type CataloguePart, type CompatRow, type ParsedQuery, type ScoredPart, type YearRange,
@@ -26,6 +26,12 @@ import {
 
 declare function require(id: string): any;
 import type { LookupDraft } from './lookup';
+import { catalogueStamp, type CatalogueDocFields } from './vectorSidecar';
+import { availableQuickPartTypes, expandYearRanges, pruneEmpty, sortOptions, type BrowseOption } from './catalogueBrowse';
+import {
+  brandSqlVariants, CANONICAL_CATEGORIES, canonicalBrand, canonicalCategory, categoryQuality,
+  isOtherVerify, OTHER_VERIFY, topModelChips, topTypeChips, visibleCategories,
+} from './catalogueTaxonomy';
 export { cataloguePartToDraft } from './semantic';
 
 // ── Status ────────────────────────────────────────────────────────────────────
@@ -73,6 +79,8 @@ export interface SchemaMap {
     verifiedRank: string | null; hsn: string | null; unit: string | null;
   };
   hasFts: boolean;
+  /** Standalone-FTS id column when declared; null = external-content FTS (join on rowid). */
+  ftsIdColumn?: string | null;
   vehicles: { exists: boolean; id: string | null; make: string | null; model: string | null; year: string | null; yearFrom: string | null; yearTo: string | null; engine: string | null; fuel: string | null };
   compat: { exists: boolean; part: string | null; vehicle: string | null; year: string | null; yearFrom: string | null; yearTo: string | null };
 }
@@ -81,6 +89,9 @@ let dbHandle: CatalogueDbLike | null = null;
 let schema: SchemaMap | null = null;
 let countCache: number | null = null;
 let facetsCache: CatalogueFacets | null = null;
+/** Vehicle-first cascade results, keyed by selection — invalidated whenever
+ *  the catalogue handle changes (swap/reset) or filters change the selection. */
+let browseCache: Map<string, BrowseOption[]> | null = null;
 
 const PART_ALIASES: Record<keyof SchemaMap['col'], string[]> = {
   id: ['id', 'part_id', 'product_id', 'sku_id'],
@@ -160,16 +171,29 @@ export async function introspectCatalogueSchema(db: CatalogueDbLike): Promise<Sc
   const vehiclesCols = await tableCols('vehicles');
   const compatCols = await tableCols('compat');
   let hasFts = false;
+  let ftsIdColumn: string | null = null;
   try {
     const ftsRow = await db.getFirstAsync<{ sql?: string }>(
       "SELECT sql FROM sqlite_master WHERE type='table' AND name='parts_fts'",
     );
-    hasFts = !!ftsRow && /fts5/i.test(String(ftsRow.sql || ''));
+    const ftsSql = String(ftsRow?.sql || '');
+    hasFts = !!ftsRow && /fts5/i.test(ftsSql);
+    // Join-key safety (Bug 17): an external-content FTS indexes parts.rowid,
+    // so the join must be parts.rowid = parts_fts.rowid — joining on a TEXT
+    // parts.id can pair one part's title with another part's row/fitment.
+    // A standalone FTS that declares an id column joins on that column.
+    if (hasFts && !/content\s*=/i.test(ftsSql)) {
+      const inside = (ftsSql.match(/fts5\s*\(([\s\S]*)\)\s*;?\s*$/i) || [])[1] || '';
+      const declared = inside.split(',').map((x) => x.trim().split(/\s+/)[0].replace(/^["`[]|["`\]]$/g, '')).filter((x) => x && !x.includes('='));
+      const wanted = new Set([col.id, ...PART_ALIASES.id].filter(Boolean).map((x) => String(x).toLowerCase()));
+      ftsIdColumn = declared.find((x) => wanted.has(x.toLowerCase())) || null;
+    }
   } catch { hasFts = false; }
   return {
     partsCols,
     col,
     hasFts,
+    ftsIdColumn,
     vehicles: {
       exists: vehiclesCols.length > 0,
       id: pickCol(vehiclesCols, ['id', 'vehicle_id']),
@@ -215,7 +239,7 @@ function mapPartRow(r: RawPartRow): CataloguePart {
     barcode: asStr(r.barcode),
     price: toMoney(r.price),
     mrp: toMoney(r.mrp),
-    imageUrl: asStr(r.image),
+    imageUrl: isPlaceholderImageUrl(asStr(r.image)) ? '' : asStr(r.image), // Bug 16: placeholder graphics render as the category icon
     source: asStr(r.source),
     yearFrom: (r.sel_year_from === undefined || r.sel_year_from === null || r.sel_year_from === '' || +r.sel_year_from === 0) ? null : +(r.sel_year_from as string | number),
     yearTo: (r.sel_year_to === undefined || r.sel_year_to === null || r.sel_year_to === '' || +r.sel_year_to === 0) ? null : +r.sel_year_to,
@@ -233,8 +257,8 @@ function mapPartRow(r: RawPartRow): CataloguePart {
 
 function partSelectList(s: SchemaMap): string {
   const f = (col: string | null, aliasName: string, dflt = "''") =>
-    col ? `${qi(col)} AS ${qi(aliasName)}` : `${dflt} AS ${qi(aliasName)}`;
-  const idExpr = s.col.id ? qi(s.col.id) : 'rowid';
+    col ? `parts.${qi(col)} AS ${qi(aliasName)}` : `${dflt} AS ${qi(aliasName)}`;
+  const idExpr = s.col.id ? `parts.${qi(s.col.id)}` : 'parts.rowid';
   return [
     `${idExpr} AS id`,
     f(s.col.name, 'name'),
@@ -330,6 +354,7 @@ export async function reextractCatalogue(): Promise<CatalogueStatus> {
   dbHandle = null;
   schema = null;
   countCache = null;
+  browseCache = null;
   await setSetting(MARKER_KEY, '').catch(() => undefined);
   setStatus({ stage: 'idle', progress: 0, error: '' });
   return ensureCatalogue();
@@ -520,6 +545,11 @@ async function ensureCatalogueIndexes(sch: SchemaMap, marker: string): Promise<v
     if (sch.compat.exists && sch.compat.part) {
       stmts.push(`CREATE INDEX IF NOT EXISTS idx_cat_compat_part ON compat (${qi(sch.compat.part)});`);
     }
+    // v1.2.1+ vehicle-first browse joins vehicles -> compat on the vehicle
+    // column; without this index every cascade step scans compat.
+    if (sch.compat.exists && sch.compat.vehicle) {
+      stmts.push(`CREATE INDEX IF NOT EXISTS idx_cat_compat_vehicle ON compat (${qi(sch.compat.vehicle)});`);
+    }
     for (const q of stmts) await idxDb.execAsync(q).catch(() => undefined);
   } finally {
     await idxDb.closeAsync().catch(() => undefined);
@@ -544,12 +574,18 @@ export function __setCatalogueDbForTests(db: CatalogueDbLike | null): void {
   schema = null;
   countCache = null;
   facetsCache = null;
+  browseCache = null;
+  chipCache = null;
+  catRawCache = null;
 }
 export function __resetCatalogueForTests(): void {
   dbHandle = null;
   schema = null;
   countCache = null;
   facetsCache = null;
+  browseCache = null;
+  chipCache = null;
+  catRawCache = null;
   ensurePromise = null;
   setStatus({ stage: 'idle', progress: 0, count: 0, error: '', marker: '' });
 }
@@ -715,6 +751,16 @@ export interface CatalogueSearchOptions {
   /** Shop price override map: normalised code → inventory selling price/qty.
    *  When a catalogue part matches local stock, its inventory price wins. */
   inventoryByCode?: Map<string, { sellingPrice: number; qty: number; itemId: string }>;
+  /** Paginated browse of the whole (filtered) catalogue, used when there is
+   *  no search text: real SQL COUNT + LIMIT/OFFSET instead of ranking a capped
+   *  candidate set, so totals stay exact on a 100k-row catalogue and the UI
+   *  renders one page at a time. Text search keeps the ranked path. */
+  browseAll?: boolean;
+  /** Feature 6 hook: reorder the Search v2 ranking with embedding similarity.
+   *  The callback must preserve Search v2 buckets (exact code / part-type
+   *  tier / model) — see rerankWithEmbeddings in vectorSidecar.ts. Any throw
+   *  keeps the Search v2 order. */
+  rerank?: (ranked: ScoredPart[]) => ScoredPart[];
 }
 export interface CatalogueSearchResult {
   total: number;
@@ -737,6 +783,65 @@ function yearOptionTo(v: number | string | undefined): number | undefined {
   if (typeof v === 'number') return v;
   const r = parseYearRange(v);
   return r ? r.yearTo : undefined;
+}
+
+/**
+ * One page of the whole (filtered) catalogue — no ranking, real COUNT(*),
+ * SQL LIMIT/OFFSET. Rows are ordered by the catalogue id so pages are stable
+ * and disjoint while the filter set is unchanged; unknown-fitment rows are
+ * included (they are never orphaned by a vehicle filter they simply do not
+ * match, and they always appear when no vehicle filter is set).
+ */
+async function browseAllPage(
+  db: CatalogueDbLike,
+  sch: SchemaMap,
+  where: string[],
+  params: unknown[],
+  limit: number,
+  offset: number,
+  opts: CatalogueSearchOptions,
+  parsed: ParsedQuery,
+  filters: CatalogueFilterState,
+  chips: AppliedCatalogueFilter[],
+  rerank?: (ranked: ScoredPart[]) => ScoredPart[],
+): Promise<CatalogueSearchResult | null> {
+  const idExpr = sch.col.id ? `parts.${qi(sch.col.id)}` : 'parts.rowid';
+  const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  try {
+    const countRow = await db.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM parts${whereSql}`, params);
+    const total = Math.max(0, Number(countRow && countRow.n) || 0);
+    const rows = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts${whereSql} ORDER BY ${idExpr} ASC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    const parts = (rows || []).map(mapPartRow);
+    await enrichFitment(db, sch, parts);
+    let items: ScoredPart[] = parts
+      .filter((part) => (hasCatalogueFilters(filters) ? partMatchesFilters(part, filters) : true))
+      .map((part) => ({
+        part,
+        score: 1,
+        reasons: ['Catalogue'],
+        inStockLabel: opts.inStockKeys && [part.oem, part.partNumber, part.barcode]
+          .map(normalizePartCode).some((k) => k && opts.inStockKeys!.has(k)) ? 'In stock' : null,
+      }));
+    if (rerank) {
+      try { items = rerank(items); } catch { /* keep catalogue order */ }
+    }
+    if (opts.inventoryByCode && opts.inventoryByCode.size) {
+      for (const r of items) {
+        const codes = [r.part.oem, r.part.partNumber, r.part.barcode].map(normalizePartCode).filter(Boolean);
+        for (const c of codes) {
+          const hit = opts.inventoryByCode.get(c);
+          if (hit) { r.inventoryPrice = hit.sellingPrice; r.inventoryQty = hit.qty; r.inventoryItemId = hit.itemId; break; }
+        }
+        if (r.inventoryItemId && !r.inStockLabel) r.inStockLabel = 'In stock';
+      }
+    }
+    return { total, items, parsed, appliedFilters: filters, chips };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -869,19 +974,61 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       }
       if (explicit.model && sch.col.fitmentText) { vParts.push(`${qi(sch.col.fitmentText)} LIKE ?`); vParams.push(`%${explicit.model}%`); }
       if (explicit.vehicleBrand && sch.col.fitmentText) { vParts.push(`${qi(sch.col.fitmentText)} LIKE ?`); vParams.push(`%${explicit.vehicleBrand}%`); }
+      // Unknown fitment is not a mismatch: during TEXT search a vehicle
+      // selection must never hide rows that carry no fitment data at all
+      // (the UI labels them "Fitment not recorded"). Browse stays strict.
+      // Only a genuine vehicle selection may widen to unknown-fitment rows: a
+      // value that is not a known make/model in this catalogue (e.g. someone
+      // filtering "vehicle brand" by a part brand) must still match nothing.
+      let knownMake = false;
+      if (explicit.vehicleBrand && sch.vehicles.exists && sch.vehicles.make) {
+        try {
+          const hit = await db.getFirstAsync<{ x: number }>(
+            `SELECT 1 AS x FROM vehicles WHERE ${qi(sch.vehicles.make)} = ? COLLATE NOCASE LIMIT 1`,
+            [explicit.vehicleBrand],
+          );
+          knownMake = !!hit;
+        } catch { knownMake = false; }
+      }
+      const textSearch = (!opts.browseAll || !!(query || '').trim()) && (!!explicit.model || knownMake);
+      if (textSearch && sch.col.fitmentText && sch.col.id) {
+        const hasFitmentText = `(${qi(sch.col.fitmentText)} IS NOT NULL AND TRIM(${qi(sch.col.fitmentText)}) <> '')`;
+        const hasCompat = sch.compat.exists && sch.compat.part
+          ? `EXISTS (SELECT 1 FROM compat c WHERE c.${qi(sch.compat.part)} = parts.${qi(sch.col.id)})`
+          : '0';
+        vParts.push(`(NOT ${hasFitmentText} AND NOT ${hasCompat})`);
+      }
       if (vParts.length) { baseWhere.push(`(${vParts.join(' OR ')})`); baseParams.push(...vParams); }
     }
 
     if (filters.type) {
       const cols = Array.from(new Set([sch.col.category, sch.col.type, sch.col.subcategory].filter(Boolean) as string[]));
       if (cols.length) {
-        baseWhere.push(`(${cols.map((c) => `${qi(c)} = ? COLLATE NOCASE`).join(' OR ')})`);
-        cols.forEach(() => baseParams.push(filters.type));
+        const wanted = [filters.type];
+        // A canonical category ("Suspension & Steering") must match every raw
+        // spelling that folds into it ("Suspension", "SUSP.", …).
+        if ((CANONICAL_CATEGORIES as readonly string[]).includes(filters.type)) {
+          const byCanonical = await rawCategoriesByCanonical(db, sch);
+          for (const raw of byCanonical.get(filters.type) || []) if (!wanted.includes(raw)) wanted.push(raw);
+        }
+        baseWhere.push(`(${cols.map((c) => `${qi(c)} IN (${wanted.map(() => '?').join(',')}) COLLATE NOCASE`).join(' OR ')})`);
+        for (let i = 0; i < cols.length; i++) baseParams.push(...wanted);
       }
     }
     if (filters.partBrand && sch.col.brand) {
-      baseWhere.push(`${qi(sch.col.brand)} = ? COLLATE NOCASE`);
-      baseParams.push(filters.partBrand);
+      // Brand spellings vary by source ('MSGP', 'MARUTI-SUZUKI', 'Bosch Ltd').
+      // The SQL prefilter matches any documented spelling of the canonical
+      // brand; partMatchesFilters (JS) stays the authority.
+      const col = qi(sch.col.brand);
+      const flat = `REPLACE(REPLACE(REPLACE(REPLACE(LOWER(${col}),'-',''),' ',''),'_',''),'.','')`;
+      const variants = brandSqlVariants(filters.partBrand);
+      if (variants.length) {
+        baseWhere.push(`(${flat} IN (${variants.map(() => '?').join(',')}))`);
+        baseParams.push(...variants);
+      } else {
+        baseWhere.push(`${col} = ? COLLATE NOCASE`);
+        baseParams.push(filters.partBrand);
+      }
     }
     if (filters.fuel && sch.col.fuel) {
       // SQL prefilter = strict superset of the JS authority (partMatchesFilters
@@ -903,10 +1050,19 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     const yearCond = buildYearSqlCondition(sch, filters);
     if (yearCond) { where.push(yearCond.sql); params.push(...yearCond.params); }
 
+    // No search text + browseAll: paginate the filtered catalogue in SQL.
+    if (opts.browseAll && !(query || '').trim()) {
+      const page = await browseAllPage(db, sch, where, params, limit, offset, opts, parsed, filters, merged.chips, opts.rerank);
+      if (page) return page;
+    }
+
     let rows: RawPartRow[] = [];
     const ftsQuery = sch.hasFts ? buildFtsQuery(parsed) : '';
     if (sch.hasFts && ftsQuery) {
-      const sql = `SELECT ${partSelectList(sch)} FROM parts_fts JOIN parts ON parts.${qi(sch.col.id || 'rowid')} = parts_fts.rowid` +
+      const ftsJoin = sch.ftsIdColumn
+        ? `parts.${qi(sch.col.id || 'rowid')} = parts_fts.${qi(sch.ftsIdColumn)}`
+        : 'parts.rowid = parts_fts.rowid';
+      const sql = `SELECT ${partSelectList(sch)} FROM parts_fts JOIN parts ON ${ftsJoin}` +
         ` WHERE parts_fts MATCH ?${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY rank LIMIT ${CANDIDATE_CAP}`;
       try {
         rows = await db.getAllAsync<RawPartRow>(sql, [ftsQuery, ...params]);
@@ -990,11 +1146,21 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       } catch { /* best-effort */ }
     }
 
-    const parts = rows.map(mapPartRow);
+    let parts = rows.map(mapPartRow);
+    // Compact code typed without separators ("bp1001" for "BP-1001"): the LIKE
+    // pass cannot match across the hyphen, so fall back to the same normalised
+    // exact lookup the scanner uses. Only when nothing else was found.
+    if (isCodeQuery(query) && !parts.length) {
+      const hits = await exactLookupWith(db, sch, query).catch(() => []);
+      if (hits.length) parts = hits.map((h) => h.part);
+    }
     await enrichFitment(db, sch, parts);
 
-    const exactCode = rawParsed.isCodeLike ? normalizePartCode((query || '').trim()) : '';
-    let ranked = rankCatalogueParts(parsed, parts, { exactCode, inStockKeys: opts.inStockKeys });
+    // Exact-code pinning (Feature: search shortcuts). A hyphenated OEM such as
+    // "55810-63J00" tokenizes into two tokens, so isCodeLike alone missed it and
+    // the text ranker dropped the row. isCodeQuery() covers separated codes.
+    const exactCode = (rawParsed.isCodeLike || isCodeQuery(query)) ? normalizePartCode((query || '').trim()) : '';
+    let ranked = rankCatalogueParts(parsed, parts, { exactCode, inStockKeys: opts.inStockKeys, vehicleModel: filters.model || parsed.vehicleModel, vehicleMake: filters.vehicleBrand || parsed.vehicleMake });
     // Browse mode (filters only, no text): ranking has nothing to score —
     // return the filtered rows as-is instead of an empty result.
     if (!parsed.partTokens.length && !exactCode && !ranked.length && parts.length) {
@@ -1004,6 +1170,12 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
         reasons: ['Catalogue'],
         inStockLabel: opts.inStockKeys && [part.oem, part.partNumber, part.barcode].map(normalizePartCode).some((k) => k && opts.inStockKeys!.has(k)) ? 'In stock' : null,
       }));
+    }
+
+    // Feature 6 rerank hook (best-effort): embeddings reorder only within
+    // Search v2 buckets; any failure keeps the Search v2 order.
+    if (opts.rerank) {
+      try { ranked = opts.rerank(ranked); } catch { /* keep Search v2 order */ }
     }
 
     // SHOP PRICE OVERRIDE: annotate ranked parts that are also in local
@@ -1028,12 +1200,336 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     // Authoritative shared filter check (explicit + text-parsed, AND across
     // Year / Type / Model / Part brand / Vehicle brand).
     if (hasCatalogueFilters(filters)) {
-      ranked = ranked.filter((r) => partMatchesFilters(r.part, filters));
+      // Text search: a vehicle selection narrows/boosts but never hides rows
+      // whose fitment was never recorded (allowUnknownFitment). Browse paths
+      // stay strict so vehicle category lists are not polluted.
+      ranked = ranked.filter((r) => partMatchesFilters(r.part, filters, { allowUnknownFitment: true }));
     }
 
     return { total: ranked.length, items: ranked.slice(offset, offset + limit), parsed, appliedFilters: filters, chips: merged.chips };
   } catch {
     return empty;
+  }
+}
+
+let catRawCache: Map<string, string[]> | null = null;
+
+/** Raw category spellings per canonical bucket (cached; cleared on swap). */
+async function rawCategoriesByCanonical(db: CatalogueDbLike, sch: SchemaMap): Promise<Map<string, string[]>> {
+  if (catRawCache) return catRawCache;
+  const out = new Map<string, string[]>();
+  if (!sch.col.category) { catRawCache = out; return out; }
+  try {
+    const col = qi(sch.col.category);
+    const rows = await db.getAllAsync<{ v: string | null }>(
+      `SELECT DISTINCT ${col} AS v FROM parts WHERE ${col} IS NOT NULL AND ${col} <> ''`,
+    );
+    for (const r of rows || []) {
+      const raw = asStr(r.v);
+      if (!raw) continue;
+      const key = canonicalCategory(raw);
+      const list = out.get(key) || [];
+      list.push(raw);
+      out.set(key, list);
+    }
+  } catch { /* best effort */ }
+  catRawCache = out;
+  return out;
+}
+
+// ── Data quality + chip derivation (v1.2.1+) ────────────────────────────────
+export interface CategoryQuality {
+  total: number;
+  otherVerify: number;
+  otherVerifyPct: number;
+  line: string;
+  byCanonical: Record<string, number>;
+}
+
+/**
+ * How much of the catalogue could not be confidently categorised. The owner
+ * uses this to verify rows later — those parts are never deleted and stay
+ * findable by exact code/name search.
+ */
+export async function getCategoryQuality(): Promise<CategoryQuality> {
+  const opened = await openCatalogueDb();
+  const empty: CategoryQuality = { total: 0, otherVerify: 0, otherVerifyPct: 0, line: 'Catalogue not ready.', byCanonical: {} };
+  if (!opened) return empty;
+  const db = opened.db;
+  const sch = opened.schema;
+  if (!sch.col.category) return empty;
+  const col = qi(sch.col.category);
+  try {
+    const rows = await db.getAllAsync<{ v: string | null; n: number }>(
+      `SELECT ${col} AS v, COUNT(*) AS n FROM parts GROUP BY ${col}`,
+    );
+    const byCanonical: Record<string, number> = {};
+    let total = 0;
+    for (const r of rows || []) {
+      const n = Number(r.n) || 0;
+      const key = canonicalCategory(asStr(r.v));
+      byCanonical[key] = (byCanonical[key] || 0) + n;
+      total += n;
+    }
+    const otherVerify = byCanonical[OTHER_VERIFY] || 0;
+    const pct = total ? Math.round((otherVerify / total) * 1000) / 10 : 0;
+    return {
+      total,
+      otherVerify,
+      otherVerifyPct: pct,
+      line: `${OTHER_VERIFY}: ${otherVerify.toLocaleString()} of ${total.toLocaleString()} parts (${pct}%) — hidden from browsing, still searchable by code/name`,
+      byCanonical,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** Canonical category → row count, Other-Verify excluded (browse/filter chips). */
+export async function getCanonicalCategoryCounts(): Promise<BrowseOption[]> {
+  const q = await getCategoryQuality();
+  return categoryQuality(q.byCanonical, q.total)
+    .filter((r) => r.canonical !== OTHER_VERIFY)
+    .map((r) => ({ value: r.canonical, count: r.count }));
+}
+
+let chipCache: { models: BrowseOption[]; types: BrowseOption[] } | null = null;
+
+/**
+ * One-tap chips derived from REAL catalogue frequencies (never hardcoded):
+ *   * models = distinct parts per vehicle model through the compat join;
+ *   * part types = parts whose name/hindi alias contains a synonym-dictionary
+ *     term (the same terms the chips feed back into Search v2).
+ * Cached; a catalogue swap clears it.
+ */
+export async function getTopChips(limit = 8): Promise<{ models: BrowseOption[]; types: BrowseOption[] }> {
+  if (chipCache) return chipCache;
+  const opened = await openCatalogueDb();
+  if (!opened) return { models: [], types: [] };
+  const db = opened.db;
+  const sch = opened.schema;
+  const models: BrowseOption[] = [];
+  if (sch.vehicles.exists && sch.vehicles.model && sch.compat.exists && sch.compat.part && sch.compat.vehicle) {
+    try {
+      const modelCol = qi(sch.vehicles.model as string);
+      const rows = await db.getAllAsync<{ v: string | null; n: number }>(
+        `SELECT v.${modelCol} AS v, COUNT(DISTINCT c.${qi(sch.compat.part as string)}) AS n `
+        + `FROM vehicles v JOIN compat c ON c.${qi(sch.compat.vehicle as string)} = v.${qi(sch.vehicles.id || 'id')} `
+        + `WHERE v.${modelCol} IS NOT NULL AND TRIM(v.${modelCol}) <> '' GROUP BY v.${modelCol}`,
+      );
+      const counts: Record<string, number> = {};
+      for (const r of rows || []) counts[asStr(r.v)] = Number(r.n) || 0;
+      topModelChips(counts, limit).forEach((c) => models.push({ value: c.label, count: c.count }));
+    } catch { /* chips are best-effort */ }
+  }
+  const types: BrowseOption[] = [];
+  if (sch.col.name) {
+    const counts: Record<string, number> = {};
+    for (const term of availableQuickPartTypes()) {
+      try {
+        const like = `%${term}%`;
+        const aliasCol = sch.col.hindiAlias ? ` OR ${qi(sch.col.hindiAlias)} LIKE ?` : '';
+        const params: unknown[] = aliasCol ? [like, like] : [like];
+        const row = await db.getFirstAsync<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM parts WHERE (${qi(sch.col.name)} LIKE ? COLLATE NOCASE${aliasCol})`, params,
+        );
+        counts[term] = Math.max(0, Number(row && row.n) || 0);
+      } catch { counts[term] = 0; }
+    }
+    topTypeChips(counts, limit).forEach((c) => types.push({ value: c.label, count: c.count }));
+  }
+  chipCache = { models, types };
+  return chipCache;
+}
+
+// ── Catalogue stamp (Feature 6 sidecar invalidation key) ─────────────────────
+/**
+ * Content stamp over the parts table (id ASC order — the same order the
+ * vector sidecar rows are stored in). The sidecar manifest carries the stamp
+ * it was generated for; a mismatch means the catalogue changed and the
+ * sidecar is refused. Returns an empty stamp when the catalogue is not ready.
+ */
+export async function getCatalogueStamp(): Promise<{ stamp: string; ids: string[] }> {
+  const opened = await openCatalogueDb();
+  if (!opened) return { stamp: '', ids: [] };
+  const { db, schema: sch } = opened;
+  const f = (col: string | null, aliasName: string) =>
+    col ? `parts.${qi(col)} AS ${qi(aliasName)}` : `'' AS ${qi(aliasName)}`;
+  const idExpr = sch.col.id ? `parts.${qi(sch.col.id)}` : 'parts.rowid';
+  try {
+    const rows = await db.getAllAsync<RawPartRow>(
+      `SELECT ${idExpr} AS id, ${f(sch.col.name, 'name')}, ${f(sch.col.brand, 'brand')}, ${f(sch.col.category, 'category')}, ${f(sch.col.type, 'sel_type')}, ${f(sch.col.oem, 'oem')}, ${f(sch.col.partNumber, 'part_number')} FROM parts ORDER BY ${idExpr} ASC`,
+    );
+    const docs: CatalogueDocFields[] = (rows || []).map((r) => ({
+      id: asStr(r.id),
+      name: asStr(r.name),
+      brand: asStr(r.brand),
+      category: asStr(r.category),
+      type: asStr(r.sel_type),
+      oem: asStr(r.oem),
+      partNumber: asStr(r.part_number),
+    }));
+    return { stamp: catalogueStamp(docs), ids: docs.map((d) => d.id) };
+  } catch {
+    return { stamp: '', ids: [] };
+  }
+}
+
+// ── Vehicle-first browse: Make → Model → Year → Category (v1.2.1+) ───────────
+// Every option and count comes from live queries over the injected catalogue —
+// no hardcoded totals anywhere. Options with zero parts are pruned, so the
+// cascade can only offer choices that actually exist. Results are cached per
+// selection and the cache is dropped whenever the catalogue handle changes.
+
+export interface BrowseSelection {
+  make?: string;
+  model?: string;
+  year?: number;
+}
+
+function browseCached(key: string): BrowseOption[] | undefined {
+  return browseCache?.get(key);
+}
+function browseStore(key: string, options: BrowseOption[]): BrowseOption[] {
+  if (!browseCache) browseCache = new Map();
+  browseCache.set(key, options);
+  return options;
+}
+/** Test/owner hook: force the next cascade step to re-query. */
+export function clearBrowseCache(): void {
+  browseCache = null;
+}
+
+async function cascadeReady(): Promise<{ db: CatalogueDbLike; sch: SchemaMap } | null> {
+  const opened = await openCatalogueDb();
+  if (!opened) return null;
+  const sch = opened.schema;
+  if (!sch.vehicles.exists || !sch.vehicles.make || !sch.compat.exists || !sch.compat.part || !sch.compat.vehicle) return null;
+  return { db: opened.db, sch };
+}
+
+/** Makes that actually have parts (count = distinct catalogue parts). */
+export async function getBrowseMakes(): Promise<BrowseOption[]> {
+  const key = 'makes';
+  const hit = browseCached(key);
+  if (hit) return hit;
+  const opened = await cascadeReady();
+  if (!opened) return [];
+  const { db, sch } = opened;
+  const makeCol = qi(sch.vehicles.make as string);
+  const partCol = qi(sch.compat.part as string);
+  const vehCol = qi(sch.compat.vehicle as string);
+  try {
+    const rows = await db.getAllAsync<{ value: string | null; n: number }>(
+      `SELECT v.${makeCol} AS value, COUNT(DISTINCT c.${partCol}) AS n `
+      + `FROM vehicles v JOIN compat c ON c.${vehCol} = v.${qi(sch.vehicles.id || 'id')} `
+      + `WHERE v.${makeCol} IS NOT NULL AND TRIM(v.${makeCol}) <> '' GROUP BY v.${makeCol}`,
+    );
+    return browseStore(key, sortOptions(pruneEmpty((rows || []).map((r) => ({ value: asStr(r.value), count: Number(r.n) || 0 })))));
+  } catch {
+    return [];
+  }
+}
+
+/** Models for a make (year optionally narrows). */
+export async function getBrowseModels(make: string, year?: number): Promise<BrowseOption[]> {
+  const m = (make || '').trim();
+  if (!m) return [];
+  const yr = year && Number.isFinite(year) ? Math.floor(year) : null;
+  const key = `models:${m.toLowerCase()}:${yr ?? ''}`;
+  const hit = browseCached(key);
+  if (hit) return hit;
+  const opened = await cascadeReady();
+  if (!opened) return [];
+  const { db, sch } = opened;
+  const makeCol = qi(sch.vehicles.make as string);
+  const modelCol = qi(sch.vehicles.model as string);
+  const partCol = qi(sch.compat.part as string);
+  const vehCol = qi(sch.compat.vehicle as string);
+  const datePred = sch.vehicles.yearFrom && sch.vehicles.yearTo
+    ? ` AND (? IS NULL OR ((v.${qi(sch.vehicles.yearFrom)} IS NULL OR v.${qi(sch.vehicles.yearFrom)} = 0 OR v.${qi(sch.vehicles.yearFrom)} <= ?) `
+      + `AND (v.${qi(sch.vehicles.yearTo)} IS NULL OR v.${qi(sch.vehicles.yearTo)} = 0 OR v.${qi(sch.vehicles.yearTo)} >= ?)))`
+    : '';
+  try {
+    const sql = `SELECT v.${modelCol} AS value, COUNT(DISTINCT c.${partCol}) AS n `
+      + `FROM vehicles v JOIN compat c ON c.${vehCol} = v.${qi(sch.vehicles.id || 'id')} `
+      + `WHERE v.${makeCol} = ? AND v.${modelCol} IS NOT NULL AND TRIM(v.${modelCol}) <> ''${datePred} `
+      + `GROUP BY v.${modelCol}`;
+    const params: Array<string | number | null> = datePred ? [m, yr, yr, yr] : [m];
+    const rows = await db.getAllAsync<{ value: string | null; n: number }>(sql, params);
+    return browseStore(key, sortOptions(pruneEmpty((rows || []).map((r) => ({ value: asStr(r.value), count: Number(r.n) || 0 })))));
+  } catch {
+    return [];
+  }
+}
+
+/** Years for a make (+ model). Counts are not computed per year (not cheap on
+ *  a 100k-row catalogue) — the UI shows the year chips without a number. */
+export async function getBrowseYears(make: string, model?: string): Promise<BrowseOption[]> {
+  const m = (make || '').trim();
+  if (!m) return [];
+  const md = (model || '').trim();
+  const key = `years:${m.toLowerCase()}:${md.toLowerCase()}`;
+  const hit = browseCached(key);
+  if (hit) return hit;
+  const opened = await cascadeReady();
+  if (!opened) return [];
+  const { db, sch } = opened;
+  if (!sch.vehicles.yearFrom || !sch.vehicles.yearTo) return [];
+  const makeCol = qi(sch.vehicles.make as string);
+  const modelCol = qi(sch.vehicles.model as string);
+  const yf = qi(sch.vehicles.yearFrom);
+  const yt = qi(sch.vehicles.yearTo);
+  const partCol = qi(sch.compat.part as string);
+  const vehCol = qi(sch.compat.vehicle as string);
+  try {
+    const sql = `SELECT v.${yf} AS f, v.${yt} AS t FROM vehicles v `
+      + `WHERE v.${makeCol} = ?${md ? ` AND v.${modelCol} = ?` : ''} `
+      + `AND EXISTS (SELECT 1 FROM compat c WHERE c.${vehCol} = v.${qi(sch.vehicles.id || 'id')}) `
+      + `AND v.${yf} IS NOT NULL AND v.${yt} IS NOT NULL AND v.${yf} > 0 AND v.${yt} >= v.${yf} `;
+    const rows = await db.getAllAsync<{ f: number; t: number }>(sql, md ? [m, md] : [m]);
+    const years = expandYearRanges((rows || []).map((r) => ({ from: Number(r.f), to: Number(r.t) })));
+    return browseStore(key, years.map((y) => ({ value: String(y), count: 0 })));
+  } catch {
+    return [];
+  }
+}
+
+/** Categories that exist for the current vehicle selection (with part counts). */
+export async function getBrowseCategories(sel: BrowseSelection = {}): Promise<BrowseOption[]> {
+  const opened = await cascadeReady();
+  if (!opened) return [];
+  const { db, sch } = opened;
+  const catCol = sch.col.category;
+  if (!catCol) return [];
+  const make = (sel.make || '').trim();
+  const model = (sel.model || '').trim();
+  const yr = sel.year && Number.isFinite(sel.year) ? Math.floor(sel.year) : null;
+  const key = `cats:${make.toLowerCase()}:${model.toLowerCase()}:${yr ?? ''}`;
+  const hit = browseCached(key);
+  if (hit) return hit;
+  const partIdCol = qi(sch.col.id || 'id');
+  const partCol = qi(sch.compat.part as string);
+  const vehCol = qi(sch.compat.vehicle as string);
+  const datePred = yr && sch.vehicles.yearFrom && sch.vehicles.yearTo
+    ? ` AND ((v.${qi(sch.vehicles.yearFrom)} IS NULL OR v.${qi(sch.vehicles.yearFrom)} = 0 OR v.${qi(sch.vehicles.yearFrom)} <= ?) `
+      + `AND (v.${qi(sch.vehicles.yearTo)} IS NULL OR v.${qi(sch.vehicles.yearTo)} = 0 OR v.${qi(sch.vehicles.yearTo)} >= ?))`
+    : '';
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (datePred) { params.push(yr as number, yr as number); }
+  if (make) { where.push(`v.${qi(sch.vehicles.make as string)} = ?`); params.push(make); }
+  if (model) { where.push(`v.${qi(sch.vehicles.model as string)} = ?`); params.push(model); }
+  const sql = `SELECT p.${qi(catCol)} AS value, COUNT(DISTINCT p.${partIdCol}) AS n `
+    + `FROM parts p JOIN compat c ON c.${partCol} = p.${partIdCol} `
+    + `JOIN vehicles v ON v.${qi(sch.vehicles.id || 'id')} = c.${vehCol} `
+    + `WHERE p.${qi(catCol)} IS NOT NULL AND TRIM(p.${qi(catCol)}) <> ''${datePred ? datePred.replace(/ AND /, ' AND ') : ''}${where.length ? ` AND ${where.join(' AND ')}` : ''} `
+    + `GROUP BY p.${qi(catCol)}`;
+  try {
+    const rows = await db.getAllAsync<{ value: string | null; n: number }>(sql, params);
+    return browseStore(key, sortOptions(pruneEmpty((rows || []).map((r) => ({ value: asStr(r.value), count: Number(r.n) || 0 })))));
+  } catch {
+    return [];
   }
 }
 
@@ -1086,15 +1582,25 @@ export async function getCatalogueFacets(): Promise<CatalogueFacets> {
       return (rows || []).map((r) => String(r.v || '')).filter(Boolean);
     } catch { return []; }
   };
-  const categories = await distinct('parts', sch.col.category);
-  const brands = await distinct('parts', sch.col.brand);
+  // v1.2.1+: every raw category (MSGP + Long Long + Sunny spellings) folds into
+  // the 18 canonical buckets. Other-Verify is HIDDEN from filter lists, but its
+  // parts stay searchable by code/name and are counted in the quality line.
+  const rawCategories = await distinct('parts', sch.col.category);
+  const categories = visibleCategories(rawCategories);
+  const brands = Array.from(new Set((await distinct('parts', sch.col.brand)).map(canonicalBrand))).filter(Boolean);
   const makes = await distinct('vehicles', sch.vehicles.make);
   const models = await distinct('vehicles', sch.vehicles.model);
   const typeSet = new Set<string>();
   categories.forEach((v) => typeSet.add(v));
+  // The TYPE filter still offers the raw (non-hidden) type words a shop
+  // recognises — "Wipers", "Ignition" — because those are real part types,
+  // while the CATEGORY chips use the 18 canonical buckets.
+  rawCategories.filter((v) => !isOtherVerify(v)).forEach((v) => typeSet.add(v));
   (await distinct('parts', sch.col.type)).forEach((v) => typeSet.add(v));
   (await distinct('parts', sch.col.subcategory)).forEach((v) => typeSet.add(v));
-  const types = Array.from(typeSet).sort((a, b) => a.localeCompare(b));
+  // Raw values that only ever map to the hidden bucket are dropped from the
+  // TYPE filter too (a shop must never see "Upgrades" as a chip).
+  const types = Array.from(typeSet).filter((v) => !isOtherVerify(v)).sort((a, b) => a.localeCompare(b));
 
   // Years: expand every distinct vehicle/compat year value, plus a bounded
   // sample of fitment text (89k-row scan avoided).
@@ -1267,7 +1773,11 @@ export async function searchCatalogueOnlineVector(query: string): Promise<Catalo
     if (!sessionData?.session) return [];
     const { data, error } = await client.rpc('match_catalogue', { query_text: query, match_count: 10 });
     if (error || !Array.isArray(data)) return [];
-    return data.map((r: Record<string, unknown>) => mapPartRow(r));
+    const parts = data.map((r: Record<string, unknown>) => mapPartRow(r));
+    // Bug 14: embedding/semantic hits never outrank explicit part-type +
+    // model tokens — re-rank (and drop zero-relevance hits) locally.
+    if (!query.trim()) return parts;
+    return rankCatalogueParts(parseCatalogueQuery(query), parts, {}).map((r) => r.part);
   } catch {
     return [];
   }

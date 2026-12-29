@@ -14,7 +14,7 @@ export interface Item {
   carFitment: string; // CSV, e.g. "Swift,Baleno,Wagon R"
   purchasePrice: number;
   sellingPrice: number;
-  gstRate: number; // percent, e.g. 18
+  gstRate: number; // percent recorded on the item; 0 = no rate recorded (billing never applies GST)
   hsn: string;
   warrantyMonths: number;
   subCategory: string;
@@ -131,7 +131,7 @@ export interface InvoiceLine {
   name: string;
   sku: string;
   qty: number;
-  price: number; // selling price snapshot (ex-GST)
+  price: number; // plain selling price snapshot
   purchasePrice: number; // cost snapshot (owner-only)
   gstRate: number;
   discountShare: number;
@@ -139,7 +139,7 @@ export interface InvoiceLine {
   cgst: number;
   sgst: number;
   igst: number;
-  amount: number; // taxable + gst for this line
+  amount: number; // plain line amount (price × qty − discount share)
   shopId: string;
   createdAt: number;
 }

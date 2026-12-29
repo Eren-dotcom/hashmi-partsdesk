@@ -1,8 +1,8 @@
 // ── HASHMI vector art library ────────────────────────────────────────────────
 // All artwork is drawn in-repo with react-native-svg (bundled, no hotlinks,
-// no third-party logos). Neo-brutalism: thick black strokes, flat lime /
-// purple / white / red fills on transparent. Used by category tiles, brand
-// tiles, photo placeholders, empty states, onboarding and the dashboard hero.
+// no third-party logos). Minimal Premium: thin ink strokes, flat lime /
+// black / white / grey fills on soft surfaces. Used by category tiles,
+// brand tiles, photo placeholders, empty states and onboarding.
 
 import { useMemo } from 'react';
 import { View } from 'react-native';
@@ -15,7 +15,7 @@ const P = COLORS.purple;
 const W = COLORS.white;
 const R = COLORS.red;
 
-const SW = 2.7; // base stroke width in the 48x48 category viewBox
+const SW = 2.2; // base stroke width in the 48x48 category viewBox
 
 function gearPoints(cx: number, cy: number, rO: number, rI: number, teeth: number): string {
   const pts: string[] = [];
@@ -252,24 +252,25 @@ export function CategoryArt({ category, size = 40 }: { category: string; size?: 
 }
 
 const CATEGORY_BG: Record<string, string> = {
-  engine: L, brake: W, suspension: P, steering: W, electrical: L, filters: W,
-  cooling: L, transmission: W, clutch: P, exhaust: W, body: L, lighting: W,
-  tyres: P, battery: L, ac: W, interior: L, accessories: P, oils: W,
+  engine: COLORS.limeSoft, brake: COLORS.surface, suspension: COLORS.surface, steering: W,
+  electrical: COLORS.limeSoft, filters: COLORS.surface, cooling: COLORS.limeSoft,
+  transmission: COLORS.surface, clutch: W, exhaust: COLORS.surface, body: COLORS.limeSoft,
+  lighting: W, tyres: COLORS.surface, battery: COLORS.limeSoft, ac: COLORS.surface,
+  interior: COLORS.limeSoft, accessories: COLORS.surface, oils: W,
 };
 
 function categoryAccent(category: string): string {
   const c = (category || '').toLowerCase();
   for (const k of Object.keys(CATEGORY_BG)) if (c.includes(k)) return CATEGORY_BG[k];
-  return W;
+  return COLORS.surface;
 }
 
 /** Bordered sticker tile holding a category illustration. */
 export function CategoryBadge({ category, size = 56 }: { category: string; size?: number }) {
   return (
     <View style={{
-      width: size, height: size, borderRadius: Math.max(10, size * 0.24), borderWidth: 3, borderColor: B,
-      backgroundColor: categoryAccent(category), alignItems: 'center', justifyContent: 'center',
-      shadowColor: B, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
+      width: size, height: size, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft,
+      backgroundColor: categoryAccent(category), alignItems: 'center', justifyContent: 'center', flexShrink: 0,
     }}>
       <CategoryArt category={category} size={size * 0.74} />
     </View>
@@ -305,7 +306,7 @@ export function Halftone({
 }
 
 // ── Brand mark: initials sticker (NOT a real logo) ────────────────────────────
-const BRAND_PALETTE = [P, B, R, '#1B4F9C', L];
+const BRAND_PALETTE = [B, COLORS.muted, R, '#1B4F9C', L];
 
 export function BrandMark({ name, size = 46 }: { name: string; size?: number }) {
   const initials = useMemo(() => {
@@ -323,17 +324,13 @@ export function BrandMark({ name, size = 46 }: { name: string; size?: number }) 
   const fg = bg === L ? B : W;
   return (
     <View style={{
-      width: size, height: size, borderRadius: Math.max(9, size * 0.24), borderWidth: 3, borderColor: B,
-      backgroundColor: bg, alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-      shadowColor: B, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
+      width: size, height: size, borderRadius: 16, borderWidth: 1, borderColor: COLORS.borderSoft,
+      backgroundColor: bg, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0,
     }}>
-      <View style={{ position: 'absolute', top: -2, right: -2 }}>
-        <Halftone width={size * 0.55} height={size * 0.55} spacing={7} maxR={2} color={fg} opacity={0.45} />
-      </View>
       <Svg width={size} height={size} viewBox="0 0 48 48" style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}>
         <SvgText
           x="24" y="31" textAnchor="middle" fontSize="19" fontWeight="900" fill={fg}
-          fontFamily="Poppins_900Black"
+          fontFamily="Inter_800ExtraBold"
         >
           {initials}
         </SvgText>
@@ -347,7 +344,7 @@ export type ArtKind = 'inventory' | 'search' | 'invoice' | 'khata' | 'lowstock' 
 
 export function EmptyArt({ kind, size = 150 }: { kind: ArtKind; size?: number }) {
   const h = size * 0.72;
-  const st = { stroke: B, strokeWidth: 3.4, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
+  const st = { stroke: B, strokeWidth: 2.6, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
   let body: React.ReactNode = null;
 
   if (kind === 'inventory') {
@@ -379,7 +376,7 @@ export function EmptyArt({ kind, size = 150 }: { kind: ArtKind; size?: number })
         <Line x1={48} y1={32} x2={72} y2={32} strokeWidth={3} />
         <Line x1={48} y1={42} x2={66} y2={42} strokeWidth={3} />
         <Circle cx={86} cy={66} r={14} fill={L} />
-        <SvgText x={86} y={72} textAnchor="middle" fontSize={15} fontWeight="900" fill={B} fontFamily="Poppins_900Black">₹</SvgText>
+        <SvgText x={86} y={72} textAnchor="middle" fontSize={15} fontWeight="900" fill={B} fontFamily="Inter_800ExtraBold">₹</SvgText>
       </G>
     );
   } else if (kind === 'khata') {
@@ -391,7 +388,7 @@ export function EmptyArt({ kind, size = 150 }: { kind: ArtKind; size?: number })
         <Line x1={44} y1={42} x2={66} y2={42} strokeWidth={3} />
         <Line x1={44} y1={52} x2={58} y2={52} strokeWidth={3} />
         <Circle cx={88} cy={66} r={14} fill={L} />
-        <SvgText x={88} y={72} textAnchor="middle" fontSize={15} fontWeight="900" fill={B} fontFamily="Poppins_900Black">₹</SvgText>
+        <SvgText x={88} y={72} textAnchor="middle" fontSize={15} fontWeight="900" fill={B} fontFamily="Inter_800ExtraBold">₹</SvgText>
       </G>
     );
   } else if (kind === 'lowstock') {
@@ -423,7 +420,7 @@ export function EmptyArt({ kind, size = 150 }: { kind: ArtKind; size?: number })
         <Circle cx={38} cy={70} r={5.5} fill={B} />
         <Circle cx={82} cy={70} r={5.5} fill={B} />
         <Circle cx={96} cy={30} r={13} fill={L} />
-        <SvgText x={96} y={36} textAnchor="middle" fontSize={14} fontWeight="900" fill={B} fontFamily="Poppins_900Black">₹</SvgText>
+        <SvgText x={96} y={36} textAnchor="middle" fontSize={14} fontWeight="900" fill={B} fontFamily="Inter_800ExtraBold">₹</SvgText>
       </G>
     );
   } else {
@@ -449,7 +446,7 @@ export function EmptyArt({ kind, size = 150 }: { kind: ArtKind; size?: number })
 // ── Onboarding scenes ─────────────────────────────────────────────────────────
 export function OnboardingArt({ index, size = 230 }: { index: number; size?: number }) {
   const h = size * 0.78;
-  const st = { stroke: B, strokeWidth: 4, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
+  const st = { stroke: B, strokeWidth: 3, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
   let body: React.ReactNode = null;
 
   if (index === 0) {
@@ -474,14 +471,14 @@ export function OnboardingArt({ index, size = 230 }: { index: number; size?: num
       <G {...st}>
         <Polygon points="52,8 148,8 148,158 136,146 124,158 112,146 100,158 88,146 76,158 64,146 52,158" fill={W} />
         <Rect x={52} y={8} width={96} height={26} fill={P} strokeWidth={3.4} />
-        <SvgText x={100} y={27} textAnchor="middle" fontSize={14} fontWeight="900" fill={W} fontFamily="Poppins_900Black">HSH-0001</SvgText>
+        <SvgText x={100} y={27} textAnchor="middle" fontSize={14} fontWeight="900" fill={W} fontFamily="Inter_800ExtraBold">HSH-0001</SvgText>
         <Line x1={68} y1={52} x2={132} y2={52} />
         <Line x1={68} y1={68} x2={116} y2={68} strokeWidth={3.2} />
         <Line x1={68} y1={84} x2={124} y2={84} strokeWidth={3.2} />
         <Line x1={68} y1={100} x2={104} y2={100} strokeWidth={3.2} />
         <Rect x={68} y={114} width={64} height={16} rx={4} fill={L} strokeWidth={3.2} />
         <Circle cx={150} cy={140} r={24} fill={L} />
-        <SvgText x={150} y={149} textAnchor="middle" fontSize={24} fontWeight="900" fill={B} fontFamily="Poppins_900Black">₹</SvgText>
+        <SvgText x={150} y={149} textAnchor="middle" fontSize={24} fontWeight="900" fill={B} fontFamily="Inter_800ExtraBold">₹</SvgText>
         <Path d="M24 118 l7 7 13-14" fill="none" stroke={P} strokeWidth={6} />
       </G>
     );

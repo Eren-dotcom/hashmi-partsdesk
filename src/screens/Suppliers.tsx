@@ -124,7 +124,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
         valid.map((l) => ({
           itemId: l.itemId || undefined, name: l.name.trim(), sku: l.sku.trim(),
           qty: parseQty(l.qty), purchasePrice: parseMoney(l.purchase),
-          sellingPrice: parseMoney(l.selling), gstRate: 18,
+          sellingPrice: parseMoney(l.selling), gstRate: 0,
         })),
         '', store.user?.name || 'Owner',
       );
@@ -291,7 +291,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
   const openCount = pos.filter((p) => p.status === 'Open' || p.status === 'Partially Received').length;
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Suppliers & PO"
         subtitle={`${suppliers.length} supplier(s) · ${openCount} open PO(s)`}
@@ -299,10 +299,9 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
         badge={<Sticker text={`${openCount} OPEN`} variant="purple" />}
         right={
           <Pressable onPress={scanPo} style={{
-            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
             backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>⌗ PO</Text>
           </Pressable>
         }
@@ -312,9 +311,8 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
         {/* Supplier invoice OCR entry */}
         <Pressable onPress={() => store.navigate('SupplierOcr', {})}>
           <View style={{
-            backgroundColor: COLORS.purple, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 14,
-            shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-          }}>
+            backgroundColor: COLORS.purple, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, padding: 14,
+            }}>
             <Text style={{ fontFamily: F.black, fontSize: 17, color: COLORS.white }}>📄 Supplier invoice → OCR → stock in</Text>
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.white }}>
               Photograph the supplier bill (or pick a gallery photo) — lines are read, reviewed and stocked in with one tap. Manual entry works offline.
@@ -395,14 +393,14 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
             />
             {itemResults.map((it: any) => (
               <Pressable key={it.id} onPress={() => { void addLineFromItem(it); setItemSearch(''); setItemResults([]); }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 11, backgroundColor: COLORS.white, padding: 9 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 11, backgroundColor: COLORS.white, padding: 9 }}>
                   <Text style={{ flex: 1, fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{it.name} · {it.sku}</Text>
                   <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.purple }}>＋ ADD</Text>
                 </View>
               </Pressable>
             ))}
             {draftLines.map((l) => (
-              <View key={l.key} style={{ borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white, padding: 10, gap: 8 }}>
+              <View key={l.key} style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.white, padding: 10, gap: 8 }}>
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   <View style={{ flex: 2 }}><NBInput label="Part name" value={l.name} onChangeText={(v) => setDraftLines((p) => p.map((x) => x.key === l.key ? { ...x, name: v } : x))} /></View>
                   <View style={{ flex: 1 }}><NBInput label="SKU" value={l.sku} onChangeText={(v) => setDraftLines((p) => p.map((x) => x.key === l.key ? { ...x, sku: v } : x))} /></View>
@@ -412,7 +410,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
                   <View style={{ flex: 1 }}><NBInput label="Purchase ₹" value={l.purchase} onChangeText={(v) => setDraftLines((p) => p.map((x) => x.key === l.key ? { ...x, purchase: v } : x))} keyboardType="decimal-pad" /></View>
                   <View style={{ flex: 1 }}><NBInput label="Selling ₹" value={l.selling} onChangeText={(v) => setDraftLines((p) => p.map((x) => x.key === l.key ? { ...x, selling: v } : x))} keyboardType="decimal-pad" /></View>
                   <Pressable onPress={() => setDraftLines((p) => p.filter((x) => x.key !== l.key))} style={{
-                    width: 44, height: 44, borderRadius: 11, borderWidth: 2.5, borderColor: COLORS.black,
+                    width: 44, height: 44, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
                     backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-end',
                   }}>
                     <Text style={{ fontFamily: F.black, color: COLORS.white }}>✕</Text>
@@ -466,7 +464,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
                     ) : lines.map((l) => {
                       const remaining = l.qtyOrdered - l.qtyReceived;
                       return (
-                        <View key={l.id} style={{ borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white, padding: 10, gap: 8 }}>
+                        <View key={l.id} style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.white, padding: 10, gap: 8 }}>
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
                             <Text style={{ flex: 1, fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black }} numberOfLines={1}>{l.name}</Text>
                             <Sticker text={`${l.qtyReceived}/${l.qtyOrdered} IN`} variant={remaining === 0 ? 'lime' : 'purple'} />

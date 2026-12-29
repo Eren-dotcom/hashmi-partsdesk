@@ -115,6 +115,19 @@ pulls remote changes, and re-derives quantities **from `stock_ledger` rows
 only** — `items.qty` is never overwritten from the server, so two phones can
 merge stock safely. Other records are last-write-wins by `updated_at`.
 
+**Conflicts are detected and resolved, never silently dropped** (`src/conflicts.ts`):
+
+| Row class | Rule | Loser |
+|---|---|---|
+| Ledgers (`stock_ledger`, `khata_entries`, `invoice_lines`, `returns`, `daily_closings`, `audit_log`…) | identical rows are no-ops; different content with the same id is **keep-both** | archived |
+| `items` | `qty` stays ledger-derived; newer descriptive fields are merged field-by-field | archived |
+| Money documents (`invoices`, `supplier_invoices`, `quotations`) | strictly newer wins; **identical timestamps keep both** so two phones always agree | archived |
+| Everything else | newer `updated_at` wins | archived |
+
+The losing version is written to `sync_conflicts` and shown in **More → Business → Audit**
+(“Sync conflicts”, with *Mark reviewed* which is audited). The sync toast reports
+the count of conflicts resolved in that run.
+
 Setup (tables, RLS per shop, storage buckets, auth users) is one SQL paste —
 see **[BACKEND-SETUP.md](BACKEND-SETUP.md)** and `supabase/schema.sql`. Without
 keys the app runs local-only and Settings says so plainly (“Backend not
@@ -136,15 +149,104 @@ src/
   components.tsx      Neo-brutalist design system (stickers, tiles, steppers…)
   format.ts           ₹ grouping, dates, GST split, amount-in-words EN/HI, CSV
   i18n.ts             English/हिंदी strings
+  fitment.ts          Fitment evidence/provenance (confirmed/text/title/none) + Maruti coverage
+  enrichment.ts       Idempotent data cleanup (category/brand/unit/position, model+year from titles)
+  business.ts         Pure money + state machines (quotation, warranty, drawer, vehicle links)
+  suggest.ts          Sunny suggestions (additive, explainable, local history only)
+  conflicts.ts        Offline/online conflict detection + deterministic resolution rules
+  audit.ts            Hash-chained audit entries + verification
+  roles.ts            Owner/manager/staff permission matrix (mirrored in SQL)
+  dbBusiness.ts       Quotations, warranty, vehicles, expenses, day-end drawer persistence
+  dbAudit.ts          Audit trail, sync conflicts, catalogue normalisation pass
   screens/            Dashboard, Inventory, ItemDetail, AddPart, Billing,
                       InvoiceView, Invoices, LowStock, Khata, Suppliers,
                       SupplierOcr, Returns, Locations, Transfer, BulkScan,
                       Labels, Movements, Earnings, Staff, Settings, More,
-                      ScannerScreen, PinGate
+                      ScannerScreen, PinGate, Business (quotes/warranty/vehicles/audit)
 supabase/schema.sql   Postgres tables + RLS + storage bucket setup
+supabase/business-audit-roles-migration.sql  Business tables + role matrix + audit/conflict RLS
+tools/enrich-maruti-fitment.cjs  Offline coverage roll-up (writes data/maruti-fitment-coverage.json)
 assets/               icon / adaptive icon / splash (H logo)
 .github/workflows/    APK build on GitHub Actions (typecheck + prebuild + gradle)
 ```
+
+## Business flows (quotations · warranty · vehicles · closing)
+
+One screen: **More → Business** (tabs: Quotes · Warranty · Vehicles · Audit).
+
+- **Quotations** — build from inventory search, validity 3/7/15/30 days, PDF
+  share, **Convert to bill** (refused when expired/already converted, never
+  silently). Money maths is a single pure function (`computeTotals` in
+  `src/business.ts`) so a quotation converts to a bill with **no paisa drift**
+  (tested). `Q-0001`, `Q-0002`… numbering; stock is never reserved by a quote.
+- **Warranty** — created per bill line (`months` 0 = *no warranty*, never
+  “lifetime”), expiry = issue date + N months clamped to month-end, claims move
+  `pending → approved|rejected`, `approved → completed` (replacement) only;
+  every transition is written to `warranty_events`. Claims are refused when the
+  warranty is expired/void/replaced.
+- **Vehicles** — garage vehicles stay on the phone until you tap **Link garage
+  vehicles to records**; linked rows carry the customer and expose
+  bills/quotations/warranties in one history sheet.
+- **Audit** — hash-chained log (each entry carries the previous hash) of price
+  changes, stock adjustments, deletions, role changes, invoice void, closing
+  lock/reopen, quotation conversion, warranty claims and conflict resolutions.
+  `verifyAudit()` reports the first broken entry, so an edited or deleted row is
+  detectable. It is tamper-**evident** (FNV-1a chain), not cryptographically
+  signed — stated plainly in the UI.
+- **Data cleanup** — *Run cleanup now* canonicalises category/brand/position/
+  unit and parses make/model/year from titles where structured fitment is
+  missing. Original text is preserved in `raw_name`/`raw_category`/
+  `raw_position`; a second run changes nothing (idempotent, tested); prices,
+  stock and photos are never touched; unreadable part types stay **Other-Verify**.
+
+### Roles
+
+`src/roles.ts` defines owner / manager / staff and every capability; the same
+matrix is `public.role_can()` in SQL and **pg-verify asserts the two agree for
+every action × role**. Unknown roles fail closed to `staff`.
+
+| | owner | manager | staff |
+|---|---|---|---|
+| bill.create | ✓ | ✓ | ✓ |
+| bill.discount | ✓ | ✓ | — |
+| bill.void / item.delete | ✓ | — | — |
+| stock.adjust / supplier.manage | ✓ | ✓ | — |
+| quote.manage | ✓ | ✓ | ✓ |
+| closing.lock | ✓ | ✓ | — |
+| closing.reopen / staff.manage / role.change / settings.change | ✓ | — | — |
+| audit.view / warranty.manage | ✓ | ✓ | — |
+
+## Daily closing operation (day-end routine)
+
+1. **More → Daily Closing** (owner). All figures come from real invoices for
+   the local calendar day — nothing is estimated.
+2. Enter the **opening float** and the **cash counted** in the drawer.
+3. Add **cash expenses** as they happen (category chips: Tea/Snacks, Transport,
+   Salary, Rent, Electricity, Packing, Tools, Other).
+4. The drawer line shows `expected = float + cash received − cash refunds −
+   expenses` and the **difference**. A difference is displayed, never hidden or
+   auto-adjusted.
+5. **Save today's closing** locks the day. Locking is refused when the drawer
+   differs and no note explains it; with a note it locks and the difference is
+   stored.
+6. A locked day cannot be closed twice. **Reopen** (owner only, reason required)
+   clears the lock and increments `reopened_count`; max 3 reopens per day.
+7. Share the closing as PDF (per-mode totals, returns, expenses, udhaar).
+
+## Supabase: what to run for v1.2.1
+
+1. `supabase/schema.sql` (existing installs: re-running is safe).
+2. `supabase/business-audit-roles-migration.sql` — quotations, warranty,
+   vehicles, expenses, `audit_log`, `sync_conflicts`, the `daily_closings`
+   drawer columns, `role_can()`/`can_do()`/`shop_role()`, and RLS for all of it.
+   `audit_log` gets SELECT+INSERT grants and policies only — no UPDATE/DELETE,
+   so history cannot be rewritten from a client.
+3. Owner profile row (`role = 'owner'`) is created by the app at first sign-in.
+   To add a manager: `insert into profiles(id, shop_id, role) values
+   ('<staff-auth-uid>', '<owner-uid>', 'manager');`
+4. `uq_closing_day` (one closing per shop per day) is attempted; if a live
+   project already has duplicates the migration prints a notice instead of
+   deleting business rows — clean those up and re-run.
 
 ## Notes
 

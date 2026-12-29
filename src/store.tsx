@@ -32,7 +32,7 @@ export type RouteName =
   | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup'
   | 'LinkImport' | 'Catalog' | 'BulkImport'
   | 'Catalogue' | 'CatalogueDetail'
-  | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock';
+  | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock' | 'Business';
 
 export interface Route {
   name: RouteName;
@@ -65,6 +65,7 @@ export interface SyncUiStatus {
   lastSyncAt: number;
   message: string;
   /** Honest backend-card fields (from getSyncSnapshot). */
+  configured?: boolean;
   signedInEmail?: string | null;
   stuck?: number;
   lastError?: string;
@@ -181,15 +182,30 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
   const refreshSyncStatus = useCallback(async () => {
     try {
       const snap = await getSyncSnapshot();
-      setSyncStatus((prev) => ({
-        state: prev.state === 'syncing' ? 'syncing' : snap.configured ? (snap.pending > 0 ? 'pending' : prev.state === 'synced' ? 'synced' : 'pending') : 'not-configured',
-        pending: snap.pending,
-        lastSyncAt: snap.lastSyncAt,
-        message: prev.message,
-        signedInEmail: snap.signedInEmail,
-        stuck: snap.stuck,
-        lastError: snap.lastError,
-      }));
+      setSyncStatus((prev) => {
+        // Bug 1: never clobber a real sync error. The snapshot carries the
+        // actual per-row error (snap.lastError, from the outbox). When
+        // changes are queued AND that error exists, state stays 'error'
+        // with the real message visible — across refreshes and restarts —
+        // until a retry succeeds and drains the queue. Queue rows are only
+        // deleted after a confirmed push and pushes upsert by id, so the
+        // retry (runSync with force) is idempotent: nothing lost/duplicated.
+        const snapErr = snap.configured && snap.pending > 0 && !!snap.lastError;
+        const isErr = snapErr || (prev.state === 'error' && snap.configured && snap.pending > 0);
+        return {
+          state: prev.state === 'syncing' ? 'syncing'
+            : isErr ? 'error'
+            : snap.configured ? (snap.pending > 0 ? 'pending' : prev.state === 'synced' ? 'synced' : 'pending')
+            : 'not-configured',
+          pending: snap.pending,
+          lastSyncAt: snap.lastSyncAt,
+          message: prev.message || snap.lastError || '',
+          configured: snap.configured,
+          signedInEmail: snap.signedInEmail,
+          stuck: snap.stuck,
+          lastError: snap.lastError,
+        };
+      });
     } catch { /* keep previous */ }
   }, []);
 
@@ -215,12 +231,14 @@ export function HashmiProvider({ children }: { children: React.ReactNode }) {
     setSyncStatus((p) => ({ ...p, state: 'syncing' }));
     try {
       const report = await syncNow({ fullBackup, force: force ?? fullBackup });
-      setSyncStatus({
+      setSyncStatus((p) => ({
+        ...p,
         state: report.state,
         pending: report.pending,
         lastSyncAt: report.lastSyncAt,
         message: report.message,
-      });
+        lastError: report.state === 'synced' ? '' : (report.message || p.lastError || ''),
+      }));
       if (report.state === 'synced' && (report.pushed > 0 || report.pulled > 0)) {
         setVersion((v) => v + 1);
       }

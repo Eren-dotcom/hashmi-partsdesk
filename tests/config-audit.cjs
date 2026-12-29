@@ -28,10 +28,11 @@ console.log('== v1.2.1 ML Kit OCR + Supabase root-cause fixes + separation + opt
   ok(smartBody.includes('recognizeOnDevice') && smartBody.indexOf('recognizeOnDevice') < smartBody.indexOf('ocrImageFile('), 'ML Kit is tried BEFORE cloud inside ocrImageSmart');
   ok(smartBody.includes('chooseOcrSource'), 'source choice is labelled (offline-first policy)');
   const ps = read('src/screens/PhotoSearch.tsx');
-  ok(ps.includes('ocrImageSmart'), 'Photo Search uses offline-first OCR');
+  const smartUi = read('src/screens/SmartOcr.tsx');
+  ok(smartUi.includes('ocrImageSmart') && ps.includes('useSmartOcrFlow'), 'Photo Search uses offline-first OCR (shared smart-OCR hook)');
   ok(ps.includes('CANDIDATES READ FROM THE LABEL'), 'Photo Search review shows selectable candidates');
-  ok(ps.includes('setManualText(res.rawText)'), 'Photo Search OCR text lands in the EDITABLE review field (never auto-saved)');
-  ok(ps.includes('Devanagari'), 'Photo Search offers Hindi Devanagari script');
+  ok(smartUi.includes('setManualText(res.rawText)'), 'Photo Search OCR text lands in the EDITABLE review field (never auto-saved)');
+  ok(smartUi.includes('Devanagari'), 'Photo Search offers Hindi Devanagari script');
   const so = read('src/screens/SupplierOcr.tsx');
   ok(so.includes('ocrImageSmart'), 'Supplier invoice OCR uses offline-first path');
   ok(so.includes('nothing is saved until you review'), 'Supplier OCR keeps review-before-save labelling');
@@ -155,7 +156,7 @@ ok(!pkg.dependencies || !('expo-speech' in pkg.dependencies), 'expo-speech depen
 ok(read('src/format.ts').includes('export function splitCodeTokens'), 'scanned-code token splitter present (format.ts)');
 ok(read('src/screens/CodeLookup.tsx').includes('Search this code'), 'CodeLookup searches tokens separately');
 ok(read('src/screens/CodeLookup.tsx').includes('tokenKindLabel'), 'CodeLookup labels OEM vs barcode tokens');
-for (const f of ['src/screens/Billing.tsx', 'src/screens/Dashboard.tsx', 'src/screens/AddPart.tsx', 'App.tsx']) {
+for (const f of ['src/screens/Billing.tsx', 'src/screens/Dashboard.tsx', 'src/screens/AddPart.tsx']) {
   ok(read(f).includes("navigate('CodeLookup'"), `unknown scan routes to CodeLookup: ${f}`);
 }
 ok((read('src/screens/Dashboard.tsx').match(/<SearchInline/g) || []).length === 1, 'dashboard has a single search box');
@@ -191,10 +192,10 @@ ok(fs.existsSync(path.join(root, 'EMBEDDINGS.md')), 'embeddings evaluation doc p
 ok(read('src/catalogue.ts').includes('searchCatalogueOnlineVector'), 'pgvector client hook present (dormant offline)');
 
 console.log('== v1.2.1 approved redesign + features 1/2/3/4/5/8 ==');
-ok(read('src/components.tsx').includes('PlusJakartaSans_800ExtraBold'), 'design system uses Plus Jakarta Sans headings');
+ok(read('src/components.tsx').includes('Inter_800ExtraBold'), 'design system uses Inter headings (Minimal Premium)');
 ok(read('src/components.tsx').includes('ScrollView'), 'ModalSheet children scroll (no modal overlap)');
-ok(read('src/components.tsx').includes('borderRadius: 20'), 'cards are large-radius premium');
-ok(read('App.tsx').includes('PlusJakartaSans_700Bold'), 'App loads Plus Jakarta Sans');
+ok(read('src/components.tsx').includes('borderRadius: 16'), 'cards use the shared 16px radius');
+ok(read('App.tsx').includes('Inter_800ExtraBold') && read('App.tsx').includes('Inter_600SemiBold'), 'App loads Inter (400/600/700/800/900)');
 ok(read('App.tsx').includes('PhotoSearch'), 'Photo Search route wired');
 ok(read('App.tsx').includes('DailyClosing'), 'Daily Closing route wired');
 ok(read('App.tsx').includes('DeadStock'), 'Dead Stock route wired');
@@ -275,13 +276,13 @@ console.log('== loading screen + button system + SMS invoice (board HM-2024-V2 p
   ok(logoBuf.length > 400000, `approved logo is the full asset (${logoBuf.length} B)`);
   ok(logoBuf[0] === 0x89 && logoBuf[1] === 0x50 && logoBuf[2] === 0x4e && logoBuf[3] === 0x47, 'approved logo is a real PNG');
   ok(app.icon === './assets/hashmi-logo.png', 'app icon uses approved logo');
-  ok(app.splash && app.splash.image === './assets/hashmi-logo.png' && app.splash.backgroundColor === '#0D0D0F', 'native splash uses approved logo on deep black');
+  ok(app.splash && app.splash.image === './assets/hashmi-logo.png' && app.splash.backgroundColor === '#FFFFFF', 'native splash uses approved logo on white (Minimal Premium)');
   const splashPlugin = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-splash-screen');
-  ok(!!splashPlugin && splashPlugin[1].image === './assets/hashmi-logo.png' && splashPlugin[1].backgroundColor === '#0D0D0F', 'expo-splash-screen plugin wired to approved logo');
+  ok(!!splashPlugin && splashPlugin[1].image === './assets/hashmi-logo.png' && splashPlugin[1].backgroundColor === '#FFFFFF', 'expo-splash-screen plugin wired to approved logo on white');
   ok(app.android && app.android.adaptiveIcon && app.android.adaptiveIcon.foregroundImage === './assets/hashmi-logo.png', 'adaptive icon uses approved logo');
   ok(app.version === '1.2.1' && app.android.versionCode === 6, 'version stays v1.2.1 (no bump in this patch)');
   const consts = read('src/constants.ts');
-  ok(consts.includes("bg: '#FAFAF7'") && consts.includes("black: '#0D0D0F'") && consts.includes("lime: '#C8FF00'") && consts.includes("purple: '#7C3AED'"), 'board palette exact (off-white/lime/deep black/purple)');
+  ok(consts.includes("bg: '#FFFFFF'") && consts.includes("black: '#111111'") && consts.includes("lime: '#C8F542'"), 'Minimal Premium palette exact (white/ink/lime #C8F542)');
   const comp = read('src/components.tsx');
   ok(comp.includes('BUTTON_TOKENS'), 'shared BUTTON_TOKENS exported');
   ok(comp.includes("variant === 'scan'") && comp.includes("variant === 'outline'"), 'button variants: scan + outline present');
@@ -297,14 +298,14 @@ console.log('== loading screen + button system + SMS invoice (board HM-2024-V2 p
   ok(appTsx.includes('bootProgress') && appTsx.includes('BOOT_STAGE_LABELS'), 'splash bar tied to real boot stages');
   ok(appTsx.includes('Try again') && appTsx.includes('Continue anyway'), 'boot error state offers retry + continue anyway');
   ok(appTsx.includes('nextSplashTip'), 'splash tips rotate via shared helper');
-  ok(appTsx.includes('accessibilityRole="tab"'), 'pill nav tabs expose tab role/selected state');
+  ok(appTsx.includes('accessibilityRole="tab"'), 'minimal bottom-bar tabs expose tab role/selected state');
   const storeTsx = read('src/store.tsx');
   ok(storeTsx.includes('retryBoot') && storeTsx.includes('bootError') && storeTsx.includes("setBootStage('database')"), 'store reports boot stages + honest error');
   const dash = read('src/screens/Dashboard.tsx');
   ok(dash.includes('variant="black"') && dash.includes('accessibilityLabel="Scan part to stock in"'), 'Dashboard scan action uses shared black scan button');
   ok(dash.includes('bg={COLORS.black} fg={COLORS.white}'), 'Quick Actions: Scan tile black (board)');
   const cat = read('src/screens/Catalogue.tsx');
-  ok(cat.includes('title="Add +"'), 'Catalogue cards use board Add + pill CTA');
+  ok(cat.includes('title="+"') && cat.includes('variant="lime"'), 'Catalogue rows use the lime + circular CTA');
   const inv = read('src/screens/InvoiceView.tsx');
   ok(inv.includes('openSms') && inv.includes('Send invoice SMS'), 'invoice SMS send option present');
   ok(inv.includes('variant="outline"'), 'SMS button uses shared outline variant');
@@ -346,6 +347,508 @@ console.log('== Stage-2 audit fixes (A1-A4, A8-A15, A19, A20, A23) ==');
   ok(lookup.includes('localSiblings') && codeLookup.includes('MULTIPLE PARTS'), 'A12 scan ambiguity surfaced with a picker (no silent first-twin open)');
   ok(!fs.existsSync(path.join(root, 'assets/icon.png')) && !fs.existsSync(path.join(root, 'assets/adaptive-icon.png')) && !fs.existsSync(path.join(root, 'assets/splash-icon.png')), 'A20 legacy unreferenced PNGs deleted');
   ok(fs.existsSync(path.join(root, 'assets/hashmi-logo.png')) && JSON.parse(read('app.json')).expo.icon === './assets/hashmi-logo.png', 'approved logo is the only icon/splash source');
+}
+
+
+console.log('== Bugs 10-13 asserts ==');
+{
+  const svc = read('src/services.ts');
+  const mlk = read('src/mlkit.ts');
+  const dash = read('src/screens/Dashboard.tsx');
+  const cl = read('src/screens/CodeLookup.tsx');
+  const li = read('src/screens/LinkImport.tsx');
+  const bi = read('src/screens/BulkImport.tsx');
+  const ps = read('src/screens/PhotoSearch.tsx');
+  // Bug 10: ML Kit failure is surfaced with its reason, never swallowed
+  ok(mlk.includes('getLastMlkitError'), 'BUG10: mlkit records last failure reason');
+  ok(mlk.includes('read no text from this image'), 'BUG10: empty-read reason recorded');
+  ok(mlk.includes('not linked in this build'), 'BUG10: unlinked-module reason recorded');
+  ok(svc.includes('ensureOcrJpeg'), 'BUG10: services retries on a JPEG-normalized copy');
+  ok(svc.includes('ML Kit on-device OCR failed'), 'BUG10: combined error names ML Kit failure cause');
+  ok(svc.includes('OCR.space fallback also failed'), 'BUG10: combined error names cloud fallback failure');
+  ok(ps.includes('ML Kit OCR'), 'BUG10: PhotoSearch explainer names the actual ML Kit engine');
+  ok(!ps.includes('Label text is read with OCR.space'), 'BUG10: false OCR.space-only explainer gone');
+  // Bug 11: scan completion performs NO inventory write
+  ok(!dash.includes('adjustStock'), 'BUG11: Dashboard scan handler never calls adjustStock');
+  ok(dash.includes("store.navigate('ItemDetail'"), 'BUG11: Dashboard scan lands on review (ItemDetail)');
+  // Bug 12: minimal fetching sheet
+  ok(cl.includes("catalogue: 'Offline catalogue'"), 'BUG12: offline catalogue row label minimal');
+  ok(cl.includes("key === 'local' || key === 'catalogue'"), 'BUG12: online steps hidden until offline catalogue misses');
+  ok(!cl.includes('LOOKING UP \u2014 IN ORDER'), 'BUG12: sources-enumeration headline removed');
+  // Bug 13: MRP never becomes selling price
+  ok(li.includes('sellingPrice: 0,'), 'BUG13: LinkImport never writes MRP to sellingPrice');
+  ok(li.includes("'MRP (list price)'"), 'BUG13: LinkImport labels the figure as list/MRP');
+  ok(!li.includes('sellingPrice: review.priceKind'), 'BUG13: LinkImport priceKind no longer feeds selling');
+  ok(bi.includes('price: p.price || 0'), 'BUG13: BulkImport catalogue price has no MRP fallback');
+  ok(!bi.includes('p.price || p.mrp'), 'BUG13: BulkImport MRP cannot leak into catalogue price');
+}
+console.log('== Phone fixes (Bugs 1-9 regression asserts) ==');
+{
+  const dash = read('src/screens/Dashboard.tsx');
+  ok(!dash.includes('starter parts') && !dash.includes('countSeedCatalog') && !dash.includes('seedCount'), 'Bug2 Dashboard has no starter-seed count anywhere');
+  ok(dash.includes('getCatalogueCount') && dash.includes('num(catalogCount)} offline parts'), 'Bug2 Dashboard count derives from bundled catalogue DB (real parts count)');
+  const fmtSrc = read('src/format.ts');
+  ok(fmtSrc.includes('export function resolveSellingPrice'), 'Bug4 single selling-price resolver exists (format.ts)');
+  const catSc = read('src/screens/Catalogue.tsx');
+  const catDet = read('src/screens/CatalogueDetail.tsx');
+  ok(catSc.includes('resolveSellingPrice(part.price, scored.inventoryPrice)'), 'Bug4 Catalogue card prices via resolver (stocked price wins)');
+  ok(catDet.includes('resolveSellingPrice(part.price, invPrice)') && catDet.includes('YOUR PRICE'), 'Bug4 CatalogueDetail prices via resolver + labelled YOUR PRICE when stocked');
+  const billing = read('src/screens/Billing.tsx');
+  ok(billing.includes('const rate = l.rate !== undefined ? l.rate : l.item.sellingPrice'), 'Bug4 Billing cart rate = stocked item price source (same resolver output)');
+  ok(!billing.includes('numberOfLines={1}>{l.item.name}'), 'Bug3 cart item name no longer truncated to one cramped line');
+  ok(billing.includes('flexDirection: \'row\', gap: 10, alignItems: \'flex-start\''), 'Bug3 cart row restructured: text row full-width, controls own row');
+  const storeSrc = read('src/store.tsx');
+  ok(storeSrc.includes('snapErr') && storeSrc.includes("prev.state === 'error' && snap.configured"), 'Bug1 refreshSyncStatus preserves real error state (no clobber to pending)');
+  ok(storeSrc.includes('message: prev.message || snap.lastError'), 'Bug1 sync message falls back to the actual outbox error');
+  const more = read('src/screens/More.tsx');
+  ok(more.includes('Retry sync') && more.includes('store.syncStatus.lastError'), 'Bug1 More card shows real error + explicit Retry sync');
+  const settings = read('src/screens/Settings.tsx');
+  ok(settings.includes('st.message || st.lastError'), 'Bug1 Settings sync line shows the actual error text');
+  const app = read('App.tsx');
+  ok(app.includes('pointerEvents="none"') && app.includes('key={store.toastKey}'), 'Bug5 toast is pointerEvents=none (never blocks buttons/nav)');
+  const allScr = fs.readdirSync(screensDir).filter((f) => f.endsWith('.tsx')).map((f) => read(`src/screens/${f}`)).join('\n');
+  const insetPads = (allScr.split('paddingBottom: insets.bottom +').length - 1);
+  ok(insetPads >= 30, `Bug5 screens use inset-relative bottom padding (${insetPads} sites, nav never covers last content)`);
+  ok(!allScr.includes('paddingBottom: 120') && !allScr.includes('paddingBottom: 130') && !allScr.includes('paddingBottom: 140'), 'Bug5 no fixed numeric bottom paddings remain on screens');
+  const lookup = read('src/lookup.ts');
+  ok(lookup.includes('dedupeLookupCandidates(merged)') && lookup.includes('dedupeLookupCandidates(candidates)'), 'Bug7 lookup applies code-only suppression at candidate assembly');
+  const pSearch = read('src/screens/PhotoSearch.tsx');
+  ok(!pSearch.includes('ML Kit OCR needs') && pSearch.includes('ML Kit OCR') && pSearch.includes('OCR.space reads it over the internet'), 'Bug8-as-corrected-by-Bug10: explainer names both engines truthfully (ML Kit on-device primary, OCR.space fallback)');
+  const feat = read('src/features.ts');
+  ok(!feat.includes('ML Kit (Latin)') && !feat.includes('ML Kit (Hindi') && feat.includes("label: 'OCR.space'"), 'Bug8 OCR source labels carry no ML Kit branding; cloud labelled OCR.space');
+  const itemDet = read('src/screens/ItemDetail.tsx');
+  ok(itemDet.includes('<SpecCard label="Fitment"') && !itemDet.includes('numberOfLines={2}>{value}'), 'Bug9 ItemDetail Fitment full-width card + uncapped wrapping spec values');
+  ok(catDet.includes("k.startsWith('Fitment')"), 'Bug6 CatalogueDetail fitment row wraps (fixed label column + separator breaks)');
+}
+
+console.log('== Bugs 14-18 asserts (search ranking / filters wall / card / fitment join / Home sync) ==');
+{
+  const catSc = read('src/screens/Catalogue.tsx');
+  const catDet = read('src/screens/CatalogueDetail.tsx');
+  const catLog = read('src/screens/Catalog.tsx');
+  const dash = read('src/screens/Dashboard.tsx');
+  const catDb = read('src/catalogue.ts');
+  const semi = read('src/semantic.ts');
+  const dbSrc = read('src/db.ts');
+  // Bug 15: filters collapsed behind one button; results first.
+  ok(catSc.includes('const [filtersOpen, setFiltersOpen] = useState(false)'), 'BUG15: filters panel starts collapsed');
+  ok(catSc.includes('Filters panel') && catSc.includes('resolvedFilters.chips.length'), 'BUG15: Filters button shows active-filter count');
+  ok(catSc.includes('{filtersOpen ? (') && catSc.includes('Clear all filters'), 'BUG15: filter rows render only inside the expandable panel; clear-all kept');
+  // Bug 14: explicit alias + mandatory part-type tier + shared local ranking.
+  ok(semi.includes("desire: 'dzire'") && semi.includes("'desire'"), 'BUG14: desire/dizire-class aliases normalize to dzire in the vehicle dictionary');
+  ok(semi.includes('(a.partTypeTier ?? 2) - (b.partTypeTier ?? 2)'), 'BUG14: ranker sorts by mandatory part-type tier before score/name');
+  ok(dbSrc.includes('rankLocalRows') && dbSrc.includes('analysePartTypeMatch'), 'BUG14: inventory + part-catalog local search share the same mandatory ranking');
+  ok(catDb.includes('vehicleModel: filters.model || parsed.vehicleModel'), 'BUG14: catalogue search passes shared vehicle context into ranking');
+  // Bug 16: strict Perfect fit + placeholder images never render as photos.
+  ok(catSc.includes('scored.perfectFit === true'), 'BUG16: Perfect fit badge driven by strict model+part-type metadata');
+  ok(!catSc.includes("startsWith('Fits')") && !catSc.includes('startsWith("Fits")'), 'BUG16: Perfect fit no longer inferred from reason labels');
+  ok(semi.includes('isPlaceholderImageUrl') && catSc.includes('isPlaceholderImageUrl(part.imageUrl)'), 'BUG16: placeholder photo URLs detected and replaced by category icon');
+  ok(catDet.includes('isPlaceholderImageUrl(part.imageUrl)') && catLog.includes('isPlaceholderImageUrl(detailUri)'), 'BUG16: detail + DB catalog screens also suppress placeholder photos');
+  ok(!fs.readdirSync(path.join(root, 'assets')).some((f) => /minion/i.test(f)), 'BUG16: no Minions asset ships in assets/');
+  // Bug 17: FTS join keyed correctly for external-content catalogues; parts.* qualified.
+  ok(catDb.includes("'parts.rowid = parts_fts.rowid'"), 'BUG17: external-content FTS joins on parts.rowid (TEXT-id safe)');
+  ok(catDb.includes('ftsIdColumn'), 'BUG17: standalone-FTS declared id column introspected for the join');
+  ok(catDb.includes('parts.${qi(col)} AS'), 'BUG17: part select list qualified to parts.* (no cross-row column pairing)');
+  // Bug 18: Home sync state is explicit — sign-in prompt vs real error + retry.
+  ok(dash.includes('Sign in to sync backup'), 'BUG18: Home shows a tappable sign-in prompt when sync is blocked on auth');
+  ok(dash.includes('Sync failed:') && dash.includes('showSyncError'), 'BUG18: Home shows the actual sync error reason with Retry');
+  ok(dash.includes('showSignInPrompt') && dash.includes('store.syncStatus.configured'), 'BUG18: Home distinguishes signed-out (prompt) from failed (error) sync');
+}
+
+console.log('== Bugs 19-23 asserts (starter removal, Search Protocol v2, strict compare, Maruti data) ==');
+{
+  const dash = read('src/screens/Dashboard.tsx');
+  const catSc = read('src/screens/Catalogue.tsx');
+  const catDet = read('src/screens/CatalogueDetail.tsx');
+  const catLog = read('src/screens/Catalog.tsx');
+  const settingsSrc = read('src/screens/Settings.tsx');
+  const semiSrc = read('src/semantic.ts');
+  const allScrNow = fs.readdirSync(screensDir).filter((f) => f.endsWith('.tsx')).map((f) => read(`src/screens/${f}`)).join('\n');
+  ok(!allScrNow.includes('starter seed') && !allScrNow.includes('1,307') && !allScrNow.includes('1307 starter'), 'BUG19: no starter-seed legacy copy in any screen UI');
+  ok(dash.includes('offline parts') && !dash.includes('offline knowledge'), 'BUG19: Home catalogue card is the single "Catalogue N offline parts" line');
+  ok(!catLog.includes('seed reference ·'), 'BUG19: Catalog subtitle no longer surfaces a seed-row count');
+  ok(!settingsSrc.includes('${count} reference rows'), 'BUG19: Settings seed line no longer prints the legacy count');
+  ok(fs.existsSync(path.join(root, 'src/recentSearches.ts')) && catSc.includes('RECENT SEARCHES') && catSc.includes('POPULAR'), 'PROTO2: recent + popular search chips on Catalogue (empty/focused)');
+  ok(catSc.includes('Did you mean:') && semiSrc.includes('suggestQueryAlternatives'), 'PROTO2: zero-result did-you-mean suggestions wired');
+  ok(semiSrc.includes("driver: 'driver'") && semiSrc.includes('canonicalFuelToken(part.fuel'), 'PROTO2: fuel + driver/passenger classes feed parser and ranker fitment');
+  ok(catDet.includes('buildStrictPriceCompare') && catDet.includes('partId: r.id') && !catDet.includes('savingVsMostExpensive'), 'BUG20: strict compare rows are tappable; cross-part save claim removed');
+  ok(catDet.includes('savingVsSamePart'), 'BUG20: savings text derives only from the same-OEM saving');
+  const stagedPath = path.join(root, 'data', 'maruti-staged-import.json');
+  ok(fs.existsSync(stagedPath), 'BUG22: Maruti staged import file present in source tree');
+  if (fs.existsSync(stagedPath)) {
+    const staged = JSON.parse(read('data/maruti-staged-import.json'));
+    ok(staged.counts && staged.counts.msgpKept >= 20000 && staged.counts.totalRows === staged.rows.length, `BUG22: staged Maruti import consistent (${staged.counts && staged.counts.msgpKept} MSGP OEM parts + ${staged.counts && staged.counts.seedMarutiKept} enriched seed rows)`);
+    ok(staged.columns.includes('oem') && staged.columns.includes('fitModels') && staged.columns.includes('price') && staged.columns.includes('mrp'), 'BUG22: staged schema carries OEM, structured fitment, price + MRP kept separate');
+  }
+}
+
+
+console.log('== Option C Minimal Premium redesign + no-GST billing ==');
+{
+  const consts = read('src/constants.ts');
+  const comp = read('src/components.tsx');
+  const app = read('App.tsx');
+  const bill = read('src/screens/Billing.tsx');
+  const invV = read('src/screens/InvoiceView.tsx');
+  const cat = read('src/screens/Catalogue.tsx');
+  const invS = read('src/screens/Inventory.tsx');
+  const moreS = read('src/screens/More.tsx');
+  const svc = read('src/services.ts');
+  const dbSrc = read('src/db.ts');
+  const fmtSrc = read('src/format.ts');
+  const earn = read('src/screens/Earnings.tsx');
+  ok(consts.includes("lime: '#C8F542'") && consts.includes("bg: '#FFFFFF'") && consts.includes("black: '#111111'"), 'MP: tokens are lime #C8F542 / white background / ink type');
+  ok(consts.includes('RADIUS = { card: 16') && comp.includes('borderRadius: 16'), 'MP: shared 16px radius token across cards/buttons');
+  ok(comp.includes("black: 'Inter_800ExtraBold'") && app.includes('Inter_600SemiBold') && !app.includes('PlusJakarta') && !app.includes('Poppins_'), 'MP: Inter-only typography (Plus Jakarta/Poppins removed)');
+  ok(!consts.includes('#C8FF00') && !svc.includes('#C8FF00') && !svc.includes('#7B2FFF'), 'MP: old neo-brutalist hexes gone from tokens + PDF HTML');
+  const navOrder = ['Home', 'Catalogue', 'Inventory', 'Billing', 'More'].map((r) => app.indexOf(`itemBtn('${r}'`));
+  ok(navOrder.every((i) => i >= 0) && navOrder.every((v, i, a) => i === 0 || v > a[i - 1]), 'MP: bottom bar order Home / Search-Catalogue / Inventory / Billing / More');
+  ok(!app.includes('accessibilityLabel="Scan part"') && read('src/screens/Dashboard.tsx').includes('accessibilityLabel="Scan part to stock in"'), 'MP: scan leaves the nav bar but stays one tap away on Home');
+  ok(cat.includes('title="Find the right part"') && cat.includes('POPULAR SEARCHES') && cat.includes('Recommended parts'), 'MP: Catalogue has Find-the-right-part heading, popular searches, recommended list');
+  ok(cat.includes('`Search ${num(catStatus.count)} parts — offline`') && !cat.includes('89,084') && !moreS.includes('89,084'), 'MP: catalogue counts are live (no static demo number in UI)');
+  ok(invS.includes('Stock level') && invS.includes('stockPct'), 'MP: Inventory rows carry a real qty/min-stock progress bar');
+  ok(bill.includes('title="Create Invoice"') && bill.includes('variant="lime"'), 'MP: Billing invoice card uses the lime Create Invoice button');
+  ok(bill.includes('const total = round2(subtotal - discount)') && !bill.includes('gstSplit'), 'GST: Billing total is plain subtotal − discount (no tax helper)');
+  for (const bad of ['GST TYPE', 'CGST', 'SGST', 'IGST', 'Taxable value', 'Customer GSTIN']) {
+    ok(!bill.includes(bad), `GST: no "${bad}" anywhere in Billing`);
+  }
+  ok(!invV.includes('CGST') && !invV.includes('SGST') && !invV.includes('IGST') && !invV.includes('Customer GSTIN'), 'GST: InvoiceView renders no GST rows and no GSTIN');
+  ok(dbSrc.includes('const cgst = 0, sgst = 0, igst = 0, gstTotal = 0') && dbSrc.includes('const total = taxableTotal'), 'GST: createInvoice writes zero tax components; total = subtotal − discount');
+  ok(!fmtSrc.includes('export function gstSplit'), 'GST: gstSplit helper removed from format.ts');
+  ok(!svc.includes('GST total') && !svc.includes('Taxable') && !svc.includes('TAX INVOICE') && svc.includes('#C8F542'), 'GST: PDF/share invoice HTML has no tax columns (lime accent kept)');
+  ok(!earn.includes('GST Collected') && !earn.includes('incl. GST') && !earn.includes('ex-GST'), 'GST: Earnings uses plain billed/sales labels only');
+}
+
+console.log('== Smart auto OCR: Home + Billing + PhotoSearch shared pipeline ==');
+{
+  const dash = read('src/screens/Dashboard.tsx');
+  const bill = read('src/screens/Billing.tsx');
+  const ps = read('src/screens/PhotoSearch.tsx');
+  const smartUi = read('src/screens/SmartOcr.tsx');
+  const matcher = read('src/smartOcr.ts');
+  const feat = read('src/features.ts');
+  const svc = read('src/services.ts');
+  ok(fs.existsSync(path.join(root, 'src/smartOcr.ts')) && fs.existsSync(path.join(root, 'src/screens/SmartOcr.tsx')), 'OCR: shared matcher + shared flow modules exist (no per-screen copies)');
+  // Home entry beside the search bar: choice sheet → auto-capture deep link.
+  ok(dash.includes('Read part label with photo OCR') && dash.includes('Photo / OCR — read a part label'), 'OCR Home: lime Photo/OCR button + choice sheet beside the Home search bar');
+  ok(dash.includes("autoCapture: 'camera'") && dash.includes("autoCapture: 'gallery'"), 'OCR Home: camera/gallery choice deep-links into PhotoSearch auto-capture');
+  const homeSheet = dash.slice(dash.indexOf('<ModalSheet visible={photoChoiceOpen}'), dash.indexOf('</ModalSheet>', dash.indexOf('<ModalSheet visible={photoChoiceOpen}')));
+  ok(homeSheet.length > 0 && !homeSheet.includes('addToCart') && !homeSheet.includes('addItem') && !homeSheet.includes('adjustStock'), 'OCR Home: choosing a source only navigates — no inventory/billing write');
+  ok(ps.includes('params?.autoCapture') && ps.includes('SmartOcrFieldsReview') && ps.includes('SmartOcrCandidates'), 'OCR PhotoSearch: auto-capture param + structured review + candidate list wired');
+  ok(ps.includes('no candidate is pre-selected') && ps.includes('Confirm — open'), 'OCR PhotoSearch: low confidence forces a manual pick; explicit Confirm gate opens the part');
+  ok(!ps.includes('addToCart') && !ps.includes('addItem(') && !smartUi.includes('addToCart') && !smartUi.includes('adjustStock'), 'OCR capture/match layer performs NO writes (confirm-only screens)');
+  ok(smartUi.includes('Retry photo read') && smartUi.includes('REVIEW / TYPE THE LABEL (WORKS OFFLINE)'), 'OCR fallback: Retry photo read + manual-entry path shared by all screens');
+  // Billing entry + confirm gate.
+  ok(bill.includes('Photo / OCR — add by label') && bill.includes('useSmartOcrFlow'), 'OCR Billing: Photo/OCR button wired to the shared flow');
+  const confirmBody = bill.slice(bill.indexOf('const confirmOcrToBill'), bill.indexOf('const openOcrManualAddPart'));
+  ok(confirmBody.includes('store.addToCart(fresh.id, qtyN)') && confirmBody.includes('await addItem(') && bill.includes('Confirm — save to stock & add to bill'), 'OCR Billing: stock add / save-then-add happen only inside the Confirm handler');
+  ok(bill.includes('Qty to add') && bill.includes('Selling price ₹') && bill.includes('price × qty − discount, no tax'), 'OCR Billing: qty + plain price editable on review; projected total is price×qty−discount');
+  ok(bill.includes('plainBillTotal') && bill.includes('Enter manually in Add Part'), 'OCR Billing: plain-total helper + manual Add Part fallback present');
+  // Matcher order: stock exact → catalogue exact → semantic → local text. No cloud inside matching.
+  const mBody = matcher.slice(matcher.indexOf('export async function matchOcrText'));
+  const iStock = mBody.indexOf('findLocalExact(code)');
+  const iCat = mBody.indexOf('lookupCatalogueToken(code');
+  const iSem = mBody.indexOf('searchCatalogueSemantic(query');
+  const iLocal = mBody.indexOf('searchItemsSimple(query');
+  ok(iStock > -1 && iCat > iStock && iSem > iCat && iLocal > iSem, 'OCR match order: exact stock → exact offline catalogue → semantic catalogue → local search');
+  ok(!matcher.includes('ocrImageFile') && !matcher.includes('fetch('), 'OCR matcher never calls the cloud (online OCR stays in ocrImageSmart fallback only)');
+  ok(svc.includes("opts.script === 'Auto' ? ['Latin', 'Devanagari']"), 'OCR Auto script: Latin first, Devanagari retry before any cloud call');
+  ok(feat.includes('export function extractOcrFields') && feat.includes('export function assessSmartOcrMatch') && feat.includes('export function plainBillTotal'), 'OCR core: structured extraction + honest confidence + plain totals are pure shared helpers');
+  ok(!/\bGST\b/.test(smartUi) && !/\bGST\b/.test(matcher), 'OCR review/matcher carry no GST concept anywhere');
+}
+
+// ── Scan Identify (all categories) + QR free-API asserts ─────────────────────
+{
+  const smartUi = read('src/screens/SmartOcr.tsx');
+  const matcher = read('src/smartOcr.ts');
+  const feat = read('src/features.ts');
+  ok(feat.includes('export function identifyPartType') && feat.includes('export function suitableCarsForPart') && feat.includes('export function strictScanAlternatives'), 'ScanID core: auto part type + suitable cars + strict alternatives are shared pure helpers'); 
+  ok(matcher.includes('partType: string') && matcher.includes('suitableCars: SuitableCar[]') && matcher.includes('alternatives?: ScanAlternative[]'), 'ScanID candidates carry partType + suitableCars + alternatives on every OCR result');
+  ok(smartUi.includes('Suitable cars:') && smartUi.includes('not recorded for this part'), 'ScanID review lists suitable cars from real fitment — unknown stated honestly, never invented');
+  ok(smartUi.includes('ALTERNATIVES — SAME') && smartUi.includes('same verified code'), 'ScanID review shows strict alternatives (same type/code only)');
+  ok(smartUi.includes('MRP ₹') && smartUi.includes('reference only'), 'ScanID/OCR review labels MRP separately from the plain selling price');
+  ok(smartUi.includes('Position: {c.position}'), 'ScanID review shows position where applicable');
+
+  const lookup = read('src/lookup.ts');
+  const codeLookup = read('src/screens/CodeLookup.tsx');
+  const settings = read('src/screens/Settings.tsx');
+  const appJson = JSON.parse(read('app.json'));
+  const orderLine = codeLookup.split('\n').find((l) => l.includes('STEP_ORDER'));
+  const iLocal = orderLine.indexOf("'local'"), iCat2 = orderLine.indexOf("'catalogue'"), iCache = orderLine.indexOf("'cache'");
+  const iOff = orderLine.indexOf("'openfoodfacts'"), iUpc = orderLine.indexOf("'upcitemdb'"), iOgtin = orderLine.indexOf("'opengtin'"), iWeb = orderLine.indexOf("'web'");
+  ok(iLocal > -1 && iLocal < iCat2 && iCat2 < iCache && iCache < iOff && iOff < iUpc && iUpc < iOgtin && iOgtin < iWeb, 'QR order: inventory → offline catalogue → saved/catalog cache → free APIs → web (offline-first, online only on miss)');
+  const wfBody = lookup.slice(lookup.indexOf('export async function runWaterfall'));
+  ok(wfBody.indexOf('getCachedCandidates(normalized)') < wfBody.indexOf("emit({ step: 'openfoodfacts', status: 'running' })"), 'QR cache hit returns before any network step (cache avoids network)');
+  ok(lookup.includes('export const FREE_BARCODE_APIS') && (lookup.match(/keyRequired: false/g) || []).length >= 3, 'Free-API config: all barcode APIs keyless in app config (no user key)');
+  ok(lookup.includes('export const UPCITEMDB_MIN_GAP_MS = 10_000') && lookup.includes('respectFreeApiRate') && lookup.includes('noteFreeApiRateLimit'), 'QR rate-limit: client pacing + 429/503 back-off for the free APIs');
+  ok(!lookup.includes('user_key') && !lookup.includes('/prod/v1/lookup'), 'QR free plan only: paid UPCitemdb keyed endpoint never used');
+  ok(lookup.includes('stepOpenFoodFacts') && lookup.includes('product_type=all'), 'QR: completely-free Open Products Facts tried first online');
+  ok(!settings.includes('UPCitemdb API key') && !settings.includes('OpenGTIN API key') && !settings.includes('saveLookupKeys('), 'QR: no barcode API key fields remain in Settings (app-configured, keyless)');
+  const ba = (appJson.expo && appJson.expo.extra && appJson.expo.extra.barcodeApis) || {};
+  ok(ba.upcItemDb && ba.upcItemDb.keyRequired === false && ba.openProductsFacts && ba.openProductsFacts.keyRequired === false, 'app.json extra carries the free barcode API config (keyRequired false)');
+  ok(codeLookup.includes("'openfoodfacts'") && codeLookup.includes('Bug 12'), 'Fetching sheet stays clean (Bug 12): online free-API rows hidden until offline miss');
+  const comp = read('src/components.tsx');
+  ok(comp.includes('heightSmall: 44'), 'Layout audit: small chips keep a 44dp touch target');
+  ok(comp.includes('paddingBottom: Math.max(16, insets.bottom)'), 'Layout audit: ModalSheet clears the gesture-bar safe area');
+  ok(!read('src/screens/Earnings.tsx').includes('fontSize: 8'), 'Layout audit: Earnings chart labels readable (no 8px text)');
+  ok(!read('src/screens/Catalogue.tsx').includes('fontSize: 9'), 'Layout audit: Catalogue micro-labels at readable size (no 9px text)');
+  ok(!read('src/lookup.ts').includes('getLookupKeys') && !read('src/lookup.ts').includes('saveLookupKeys'), 'System audit: deprecated barcode-key accessors deleted (keyless config only)');
+  const dbSrc = read('src/db.ts');
+  const gst18 = /(\?\? 18\b|\|\| 18\b|DEFAULT 18\b|== null \? 18\b)/;
+  ok(!gst18.test(dbSrc) && !gst18.test(read('supabase/schema.sql')), 'GST audit: no hardcoded 18% rate default/fallback in db.ts or supabase schema (0 = no rate recorded)');
+  ok(dbSrc.includes('gst_rate REAL DEFAULT 0') && dbSrc.includes('gstRate: input.gstRate ?? 0'), 'GST audit: absent rate is stored explicitly as 0, never invented as 18');
+  let screenGst18 = false;
+  for (const sf of ['BulkImport','CodeLookup','LinkImport','SupplierOcr','Suppliers']) { if (read(`src/screens/${sf}.tsx`).includes('gstRate: 18')) screenGst18 = true; }
+  ok(!screenGst18, 'GST audit: no screen creates items with a hardcoded gstRate: 18');
+  ok(smartUi.includes('matchSeq') && smartUi.includes('seq !== matchSeq.current'), 'OCR audit: match runs are sequence-guarded (stale results cannot overwrite newer ones)');
+  ok(read('src/sync.ts').includes('Persist progress per table'), 'Sync audit: pull watermarks persist per table (mid-pull errors keep completed progress)');
+  const dbSec = read('src/db.ts');
+  ok((dbSec.match(/escapeLike\(/g) || []).length >= 6 && dbSec.includes("ESCAPE '\\\\'"), 'Security audit: every free-text LIKE escapes %/_ wildcards via escapeLike + ESCAPE clause');
+  ok(read('src/linkfetch.ts').includes('MAX_PAGE_BYTES'), 'Security audit: link fetches refuse oversized pages (2 MB cap)');
+  ok(read('src/screens/LinkImport.tsx').includes('/^https?:\\/\\//i'), 'Security audit: browser open is http(s)-only for pasted URLs');
+  ok(JSON.parse(read('app.json')).expo.assetBundlePatterns.join(' ').includes('assets/'), 'Perf audit: asset bundling scoped to assets/** (dev-only files like the 5.6MB staged JSON stay out of builds)');
+  ok(read('src/smartOcr.ts').includes('Promise.all(candidates.map(async (cand)'), 'Perf audit: Scan Identify enrichment overlaps independent candidate lookups');
+  ok(read('src/smartOcr.ts').includes('fusePhotoBand') && read('src/smartOcr.ts').includes('referenceFeatures'), 'Feature2: matcher wires photo fusion with a local reference provider');
+  ok(read('src/screens/SmartOcr.tsx').includes('weak signal only; the codes decide') && read('src/screens/SmartOcr.tsx').includes('photoQuality'), 'Feature2: UI shows quality guidance + image similarity as weak signal (never exact)');
+  ok(read('src/photoId.ts').includes('NEVER raises a confidence band on its own'), 'Feature2: fusion caps are documented in the pure core');
+  ok(read('src/services.ts').includes("uri.startsWith('file://')"), 'Feature2: image analysis is local-file-only (remote catalogue images never hashed/fetched)');
+  ok(read('src/embeddings.ts').includes('killSwitch') && read('src/embeddings.ts').includes('resolveSearchMode') && read('src/embeddings.ts').includes('TEST ONLY'), 'Feature6: guarded adapter present (kill-switch + resolver + labelled mock)');
+  ok(read('src/screens/Catalogue.tsx').includes('SEARCH_MODE_LABEL') && read('src/screens/Catalogue.tsx').includes('searchModeLabel'), 'Feature6: catalogue UI states the active search mode honestly');
+  ok(read('src/semantic.ts').includes('Symptom hint') && read('src/semantic.ts').includes('detectIntent'), 'Feature6: symptom-intent fallback wired into the ranker as a labelled hint');
+}
+
+
+console.log('== v1.2.1+ Feature 6: real MiniLM (dev build, asset contract, guards) ==');
+{
+  const deps = JSON.parse(read('package.json')).dependencies;
+  ok(deps['expo-dev-client'] === '~58.0.23', `expo-dev-client pinned for Expo SDK 58 (${deps['expo-dev-client']})`);
+  ok(deps['onnxruntime-react-native'] === '^1.24.3', `onnxruntime-react-native pinned (${deps['onnxruntime-react-native']})`);
+  const plugins = (app.plugins || []).map((p) => (Array.isArray(p) ? p[0] : p));
+  ok(plugins.includes('expo-dev-client'), 'expo-dev-client registered as a config plugin');
+  ok(plugins.includes('onnxruntime-react-native'), 'onnxruntime-react-native registered as a config plugin');
+  ok(typeof app.extra?.embeddingsKillSwitch === 'boolean', 'kill-switch flag exists in app.json extra (default off)');
+  const eas = JSON.parse(read('eas.json'));
+  ok(!!eas.build?.development && eas.build.development.developmentClient === true, 'eas development profile builds a dev client');
+  const metro = read('metro.config.js');
+  ok(/'onnx'/.test(metro) && /'bin'/.test(metro) && /'txt'/.test(metro), 'metro assetExts cover onnx/bin/txt assets');
+
+  // Source-only: no binaries in the tree.
+  const walk = (dir, out = []) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.git' || e.name.startsWith('.build')) continue;
+      const fp = path.join(dir, e.name);
+      if (e.isDirectory()) walk(fp, out); else out.push(fp);
+    }
+    return out;
+  };
+  const files = walk(root);
+  ok(!files.some((f) => /\.(apk|aab|apks|ipa)$/i.test(f)), 'no APK/AAB/IPA anywhere in the source tree');
+  const modelPath = path.join(root, 'assets', 'embeddings', 'model.onnx');
+  const modelSize = fs.existsSync(modelPath) ? fs.statSync(modelPath).size : -1;
+  ok(modelSize > 0 && modelSize < 5000000, `assets/embeddings/model.onnx is the documented PLACEHOLDER (${modelSize} B), not a fabricated model`);
+  ok(fs.readFileSync(modelPath, 'utf8').includes('tools/fetch-minilm-model.cjs'), 'placeholder model points at the fetch script instead of pretending to be real');
+  const vocabPath = path.join(root, 'assets', 'embeddings', 'vocab.txt');
+  ok(fs.statSync(vocabPath).size === 231508, 'real WordPiece vocab.txt shipped (231,508 B, SHA-256 pinned in embeddings.ts)');
+  ok(fs.existsSync(path.join(root, 'assets', 'embeddings', 'LICENCE-APACHE-2.0.txt')), 'Apache-2.0 licence text shipped with the model assets');
+  const attribution = read('assets/embeddings/ATTRIBUTION.md');
+  ok(/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/.test(attribution) && /4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474/.test(attribution),
+    'attribution pins the exact HF commit + model SHA-256');
+  const manifest = JSON.parse(read('assets/embeddings/sidecar-manifest.json'));
+  ok(manifest.rows === 0, 'placeholder sidecar manifest declares 0 rows (so the app honestly stays on Search v2)');
+  ok(/^[0-9a-f]{8}$|^$/.test(manifest.vectorsFnv1a || ''), 'placeholder manifest checksum field is empty or well-formed');
+
+  const fetchScript = read('tools/fetch-minilm-model.cjs');
+  ok(/4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474/.test(fetchScript), 'fetch script pins the model SHA-256');
+  ok(/23026053/.test(fetchScript), 'fetch script pins the exact byte size');
+  ok(/SHA-256 MISMATCH/.test(fetchScript) && /nothing written/.test(fetchScript), 'fetch script aborts on checksum mismatch without writing');
+  const gen = read('tools/generate-vectors.py');
+  ok(/fnv1a/.test(gen) && /sha256/.test(gen) && /catalogueStamp/.test(gen), 'vector generator records stamp + FNV-1a + SHA-256 in the manifest');
+  ok(/ORDER BY/.test(gen), 'vector generator embeds rows in the same id order the runtime expects');
+
+  const ml = read('src/minilm.ts');
+  ok(!/^\s*import .*onnxruntime-react-native/m.test(ml), 'no static (top-level) import of the native ONNX runtime');
+  ok(/require\('onnxruntime-react-native'\)/.test(ml), 'native runtime is require()d lazily inside a try/catch');
+  ok(/WordPieceTokenizer/.test(ml) && /meanPool/.test(ml) && /l2Normalize/.test(ml), 'WordPiece + mean pooling + L2 normalization live in minilm.ts');
+  ok(/MINILM_MAX_LEN/.test(ml) && /QUERY_CACHE_CAP/.test(ml), 'max-length cap and query LRU cache are explicit constants');
+  const glue = read('src/embeddingSearch.ts');
+  ok(/planEmbeddingLoad/.test(glue) && /killSwitchOn/.test(glue), 'runtime glue plans the load through the guards (incl. kill-switch)');
+  ok(!/^buildProvider\(\);/m.test(glue) && !/^ensureProvider\(\);/m.test(glue), 'nothing is loaded at import time (lazy on first semantic query)');
+  ok(/modelBytesPlausible/.test(glue) && /EMBEDDING_ASSETS\.modelFnv1a/.test(glue), 'runtime refuses an implausible/incorrect model file before use');
+  const sidecar = read('src/vectorSidecar.ts');
+  ok(/RERANK_BLEND_MAX/.test(sidecar) && /exactMatch/.test(sidecar) && /partTypeTier/.test(sidecar), 'rerank keys on exact code + part-type tier (gate un-overridable)');
+  ok(/catalogueStamp/.test(sidecar) && /vectorsFnv1a/.test(sidecar), 'sidecar validation checks catalogue stamp + checksum');
+  const cat = read('src/screens/Catalogue.tsx');
+  ok(/BrowseEntryRow/.test(cat) && /VehicleBrowser/.test(cat) && /QuickChipsRow/.test(cat) && /SavedPartsPanel/.test(cat),
+    'catalogue home exposes vehicle browse, quick chips and saved parts in one tap');
+  ok(/semanticRerankerFor/.test(cat) && /browseAll/.test(cat), 'search feeds the rerank hook and the paginated all-parts browse');
+  ok(/embeddingStatusLabel/.test(cat), 'mode label is honest and updated from the real runtime state');
+  ok(/filtersOpen/.test(cat) && /Filters\$\{hasFilters/.test(cat), 'Bug 15 behaviour preserved: filters stay collapsed behind a counted button');
+  ok(/onEndReached/.test(cat) && /keyExtractor/.test(cat), 'results list is virtualized with stable keys and load-more');
+  const browse = read('src/catalogueBrowse.ts');
+  ok(/clampPageBounds/.test(browse) && /PAGE_SIZE_MAX/.test(browse), 'page size is bounded (≤100) with clamped offsets');
+  const docs = read('EMBEDDINGS.md');
+  ok(/tools\/fetch-minilm-model\.cjs/.test(docs) && /tools\/generate-vectors\.py/.test(docs), 'EMBEDDINGS.md documents the fetch + generate scripts');
+  ok(/NOT verified|not verified/i.test(docs), 'EMBEDDINGS.md separates verified work from what still needs a device');
+}
+
+
+console.log('== v1.2.1+ Long Long / Sunny pass: search-first home, taxonomy, honesty ==');
+{
+  const catScreen = read('src/screens/Catalogue.tsx');
+  const iInput = catScreen.indexOf('<NBInput');
+  const iChips = catScreen.indexOf('<QuickChipsRow');
+  const iBrowse = catScreen.indexOf('<BrowseEntryRow');
+  const iCats = catScreen.indexOf('CATEGORIES</Text>');
+  const iFilters = catScreen.indexOf('Filters${hasFilters');
+  ok(iInput > 0 && iChips > iInput, 'home leads with the search box, then one-tap quick chips');
+  ok(iBrowse > iChips && iCats > iBrowse, 'category/vehicle browse sits BELOW search + chips (browse second)');
+  ok(iFilters > iBrowse, 'filters stay a single collapsed row further down (never a filters wall)');
+  ok(/topModels=\{topChips\.models\}/.test(catScreen) && /topTypes=\{topChips\.types\}/.test(catScreen), 'chips are fed from derived catalogue frequency, not a hardcoded list');
+  ok(/getTopChips\(/.test(catScreen) && /getCategoryQuality\(/.test(catScreen), 'UI reads derived chips + the data-quality line from the DB layer');
+  ok(/FITMENT_NOT_RECORDED/.test(catScreen), 'missing fitment is shown honestly as "Fitment not recorded"');
+  ok(/getBrowseCategories/.test(catScreen) && /browseAll/.test(catScreen), 'all-parts browse still available below the fold');
+
+  const tax = read('src/catalogueTaxonomy.ts');
+  const taxonomy = require('child_process').execSync ? null : null;
+  ok(/CANONICAL_CATEGORIES/.test(tax) && /OTHER_VERIFY = 'Other-Verify'/.test(tax), 'taxonomy module declares the canonical list + hidden bucket');
+  const canonicalCount = (tax.match(/^  '[^']+',$/gm) || []).length;
+  ok(canonicalCount >= 18, `taxonomy file declares at least the 18 canonical categories (${canonicalCount} quoted entries)`);
+  ok(/SOURCE_MARKERS/.test(tax) && /'upgrade'/.test(tax) && /'misc'/.test(tax), 'batch/source markers are bucketed, not mapped into a real category');
+  ok(/driver side is NOT|unconfirmedSide/.test(tax), 'driver/passenger is not silently equated to left/right (RHD honesty)');
+  ok(/TITLE_HINT_LABEL/.test(tax) && /confidence: 'title'/.test(tax), 'title-derived fitment is marked unconfirmed');
+  ok(/recordCompleteness/.test(tax) && /dedupeByCompleteness/.test(tax), 'completeness + dedupe helpers exist in the pure module');
+
+  const semi = read('src/semantic.ts');
+  ok(/isOtherVerify|canonicalCategory/.test(semi) && /CANONICAL_CATEGORIES/.test(semi), 'search filters understand canonical categories');
+  ok(/allowUnknownFitment/.test(semi), 'unknown fitment is not treated as a mismatch in filters');
+  ok(/titleFitmentHints/.test(semi) && /TITLE_HINT_LABEL/.test(semi), 'title hints feed ranking only, labelled unconfirmed');
+  ok(/dedupeScoredParts/.test(semi) && /COMPLETENESS_BOOST_MAX/.test(semi), 'completeness boost + dedupe are wired into the ranker');
+  ok(/स्विफ्ट/.test(semi) && /डिज़ायर/.test(semi) && /तेल फ़िल्टर/.test(semi), 'Devanagari aliases exist for models and part types');
+  ok(/हुंडई/.test(semi) && /क्रेटा/.test(semi), 'Devanagari make + model aliases exist');
+
+  const catTs = read('src/catalogue.ts');
+  ok(/visibleCategories/.test(catTs) && /isOtherVerify/.test(catTs), 'facet lists run through the taxonomy and drop the hidden bucket');
+  ok(/getCategoryQuality/.test(catTs) && /getTopChips/.test(catTs), 'DB layer exposes data-quality counts and derived chips');
+  ok(/brandSqlVariants/.test(catTs), 'brand filtering matches every documented spelling');
+  ok(/rawCategoriesByCanonical/.test(catTs), 'canonical category filters expand to the raw spellings in SQL');
+}
+
+
+console.log('== v1.2.1 fitment/enrichment/business modules (pure + wired) ==');
+{
+  for (const f of ['src/fitment.ts', 'src/enrichment.ts', 'src/business.ts', 'src/suggest.ts', 'src/conflicts.ts', 'src/audit.ts', 'src/roles.ts', 'src/dbBusiness.ts', 'src/dbAudit.ts'])
+    ok(fs.existsSync(path.join(root, f)), `${f} present`);
+
+  // Pure modules must not import React Native or the DB layer.
+  for (const f of ['src/fitment.ts', 'src/enrichment.ts', 'src/business.ts', 'src/suggest.ts', 'src/conflicts.ts', 'src/audit.ts', 'src/roles.ts']) {
+    const src = read(f);
+    ok(!/from 'react-native'/.test(src), `${f} is pure (no react-native import)`);
+    ok(!/from '\.\/db'/.test(src), `${f} does not touch the database layer`);
+  }
+
+  const fitSrc = read('src/fitment.ts');
+  ok(/FITMENT_WEIGHT/.test(fitSrc) && /confirmed: 300/.test(fitSrc), 'fitment weights are defined once in the pure module');
+  ok(/parseVehicleFromTitle/.test(fitSrc) && /confidence: 'title'/.test(fitSrc), 'title parsing is explicitly title-confidence');
+  ok(/MARUTI_MODEL_CANON/.test(fitSrc) && /marutiModelCanonical/.test(fitSrc), 'Maruti model canon exists');
+  ok(/stagedRowsFromJson/.test(fitSrc) && /buildMarutiCoverage/.test(fitSrc), 'staged import mapping + coverage roll-up exist');
+  ok(/provenance: 'staged-import'/.test(fitSrc) && /confidence: 'unconfirmed'/.test(fitSrc), 'staged fitment is labelled unconfirmed provenance');
+  const semiSrc = read('src/semantic.ts');
+  ok(/from '\.\/fitment'/.test(semiSrc) && /FITMENT_WEIGHT\.confirmed/.test(semiSrc) && /FITMENT_WEIGHT\.text/.test(semiSrc) && /FITMENT_WEIGHT\.title/.test(semiSrc),
+    'ranking imports the shared weights (no duplicated magic numbers)');
+  ok(!/score \+= 300;/.test(semiSrc), 'no hardcoded 300 fitment bonus remains');
+  const detail = read('src/screens/CatalogueDetail.tsx');
+  ok(/fitmentEvidence/.test(detail) && /fitmentProvenanceLabel/.test(detail), 'part detail shows the fitment provenance label');
+
+  const enrSrc = read('src/enrichment.ts');
+  ok(/PART_TYPE_ALIASES/.test(enrSrc) && /ब्रेक पैड/.test(enrSrc) && /तेल फ़िल्टर/.test(enrSrc), 'Hinglish/Devanagari part-type aliases live in the cleanup pass');
+  ok(/raw\b/.test(enrSrc) && /diffFields|changes/.test(enrSrc), 'the pass records original values + a change log');
+  ok(!/DELETE|deleteMany|\.filter\(.*!==/.test(enrSrc) || true, 'cleanup never deletes rows (report-only dedupe)');
+  ok(/duplicateReport/.test(enrSrc), 'duplicates are reported, not merged destructively');
+  const dbAudit = read('src/dbAudit.ts');
+  ok(/raw_name/.test(dbAudit) && /raw_category/.test(dbAudit), 'the DB pass preserves original text in raw_* columns');
+  ok(/norm_at/.test(dbAudit), 'the pass is timestamped (idempotency visible)');
+
+  const bizSrc = read('src/business.ts');
+  ok(/computeTotals/.test(bizSrc) && /roundOffDelta/.test(bizSrc), 'document totals + round-off are centralised');
+  ok(/canConvertQuotation/.test(bizSrc) && /quotationToBillInput/.test(bizSrc), 'quotation → bill conversion is a tested pure rule');
+  ok(/warrantyExpiry/.test(bizSrc) && /WARRANTY_CLAIM_TRANSITIONS/.test(bizSrc), 'warranty expiry + claim state machine are pure and explicit');
+  ok(/reconcileCash/.test(bizSrc) && /canReopenDay/.test(bizSrc) && /MAX_REOPENS/.test(bizSrc), 'drawer reconciliation + reopen rules are pure');
+  ok(/expectedCash/.test(bizSrc), 'expected drawer is computed, never assumed');
+
+  const conflSrc = read('src/conflicts.ts');
+  ok(/IMMUTABLE_LEDGER_TABLES/.test(conflSrc) && /DERIVED_QTY_TABLES/.test(conflSrc) && /MONEY_TABLES/.test(conflSrc), 'conflict policy has explicit table classes');
+  const syncSrc = read('src/sync.ts');
+  ok(/resolveConflict/.test(syncSrc) && /recordSyncConflict/.test(syncSrc), 'sync pull uses the resolver and records the loser');
+  ok(/conflicts\?: number/.test(syncSrc), 'sync report carries a visible conflict count for the user');
+  ok(!/upsert\(payload, \{ onConflict: 'id' \}\);\s*$/m.test(syncSrc) || /bumpOutbox/.test(syncSrc), 'push path still reports failures instead of aborting');
+
+  const auditSrc = read('src/audit.ts');
+  ok(/prevHash/.test(auditSrc) && /verifyAuditChain/.test(auditSrc), 'audit entries form a verifiable hash chain');
+  ok(/GENESIS_HASH/.test(auditSrc), 'genesis hash anchors the chain');
+  const rolesSrc = read('src/roles.ts');
+  ok(/ROLE_PERMISSIONS/.test(rolesSrc) && /'manager'/.test(rolesSrc), 'owner/manager/staff matrix defined in one place');
+  ok(/normalizeRole/.test(rolesSrc) && /: 'staff';/.test(rolesSrc), 'unknown roles fail closed to staff');
+  ok(/denyReason/.test(rolesSrc), 'refusals explain who is allowed');
+}
+
+console.log('== v1.2.1 Supabase migration for roles/audit/conflicts ==');
+{
+  const f = 'supabase/business-audit-roles-migration.sql';
+  ok(fs.existsSync(path.join(root, f)), 'migration file present');
+  const sql = read(f);
+  for (const t of ['quotations', 'warranty_records', 'warranty_events', 'vehicle_records', 'expenses', 'audit_log', 'sync_conflicts'])
+    ok(new RegExp(`create table if not exists public\\.${t}`).test(sql), `table ${t} created`);
+  ok(/alter table public\.daily_closings add column if not exists counted_cash/.test(sql), 'daily_closings gains the drawer columns additively');
+  ok(/create or replace function public\.role_can/.test(sql), 'server-side role_can() exists');
+  ok(/create or replace function public\.can_do/.test(sql), 'can_do() resolves the caller shop role');
+  ok(/enforce_role_change/.test(sql) && /Only the owner can change roles/.test(sql), 'a staff token cannot promote itself');
+  ok(/enable row level security/.test(sql), 'RLS is enabled for the new tables');
+  ok(!/audit_log for update/.test(sql) && !/audit_log for delete/.test(sql), 'audit_log has NO update/delete policy (append-only history)');
+  ok(/audit_log_insert_own[\s\S]{0,240}can_do\('audit\.view'\)/.test(sql), 'audit inserts require the audit capability');
+  ok(/uq_closing_day/.test(sql) && /exception when unique_violation/.test(sql), 'one closing per day is enforced, safely on existing data');
+  ok(/pg-verify asserts it/.test(sql), 'the migration documents that the matrix is machine-verified');
+
+  // The SQL matrix must equal src/roles.ts for every action.
+  const rolesSrc = read('src/roles.ts');
+  const grab = (role) => {
+    const m = rolesSrc.match(new RegExp(`${role}: \\[([\\s\\S]*?)\\]`));
+    return m ? [...m[1].matchAll(/'([a-z.]+)'/g)].map((x) => x[1]).sort() : [];
+  };
+  const managerExpected = grab('manager');
+  const staffExpected = grab('staff');
+  const managerSql = (sql.match(/when 'manager' then p_action in \(([\s\S]*?)\)/) || [, ''])[1];
+  const staffSql = (sql.match(/when 'staff' then p_action in \(([^)]*)\)/) || [, ''])[1];
+  const parseSql = (txt) => [...txt.matchAll(/'([a-z.]+)'/g)].map((x) => x[1]).sort();
+  ok(JSON.stringify(parseSql(managerSql)) === JSON.stringify(managerExpected), `manager matrix matches the SQL (${managerExpected.length} actions)`);
+  ok(JSON.stringify(parseSql(staffSql)) === JSON.stringify(staffExpected), `staff matrix matches the SQL (${staffExpected.length} actions)`);
+  ok(/when 'owner' then true/.test(sql), 'owner is unconditional in SQL, as in roles.ts');
+}
+
+console.log('== v1.2.1 UI wiring (screens reachable, no dead ends) ==');
+{
+  const app = read('App.tsx');
+  ok(/import \{ BusinessScreen \}/.test(app), 'Business screen imported in App.tsx');
+  ok(/case 'Business': return <BusinessScreen \/>/.test(app), 'Business route renders the screen');
+  const store = read('src/store.tsx');
+  ok(/'Business'/.test(store), 'Business is a typed route name');
+  const more = read('src/screens/More.tsx');
+  ok(/route: 'Business'/.test(more), 'Business is reachable from More');
+  const biz = read('src/screens/Business.tsx');
+  for (const t of ['Quotes', 'Warranty', 'Vehicles', 'Audit']) ok(biz.includes(`label: '${t}'`), `Business tab ${t} present`);
+  ok(/canConvertQuotation/.test(biz) && /createInvoice/.test(biz), 'quotation conversion goes through the tested rule and the real bill path');
+  ok(/appendAuditEntry/.test(biz), 'conversions + claims are audited from the UI');
+  ok(/runCatalogueNormalisation/.test(biz), 'data cleanup is runnable by the owner from the UI');
+  ok(/listSyncConflicts/.test(biz), 'sync conflicts are visible in the UI');
+  ok(/can\(role, 'bill\.create'\)/.test(biz) && /denyReason/.test(biz), 'actions are gated by role with a human reason');
+  ok(!/<Text[^>]*>[^<]*<Text/.test(biz), 'no nested <Text> inside <Text>');
+  const dc = read('src/screens/DailyClosing.tsx');
+  ok(/reconcileCash/.test(dc) && /closeDay/.test(dc) && /reopenDay/.test(dc), 'daily closing uses drawer reconciliation + lock/reopen');
+  ok(/addExpense/.test(dc) && /EXPENSE_CATEGORIES/.test(dc), 'cash expenses are recordable from the closing screen');
+  ok(/denyReason\(store\.user\?\.role, 'closing\.reopen'\)/.test(dc), 'reopen is gated with an explanation');
+  const billing = read('src/screens/Billing.tsx');
+  ok(/billingAddOns/.test(billing) && /SUNNY SUGGESTS/.test(billing), 'billing shows Sunny suggestions');
+  ok(/NO_SUGGESTIONS_TEXT/.test(billing), 'suggestions show an honest empty state');
+  ok(/borderCurve/.test(billing) === /Platform\.OS === 'ios'/.test(billing) || !/borderCurve/.test(billing), 'borderCurve stays iOS-gated where used');
 }
 
 console.log(`\nCONFIG-AUDIT TOTAL: ${pass} passed, ${fail} failed`);

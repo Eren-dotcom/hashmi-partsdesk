@@ -94,7 +94,7 @@ export function BulkScanScreen({ params }: { params: Record<string, any> }) {
   }, [mode, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Bulk Scan" subtitle="Scan a stack of boxes in seconds" onBack={store.goBack} badge={<Sticker text="QUEUE" variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted }}>

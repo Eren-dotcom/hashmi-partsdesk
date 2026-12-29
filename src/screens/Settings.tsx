@@ -1,4 +1,4 @@
-// Settings — shop/GSTIN/UPI, language, Supabase backend, backup JSON/CSV,
+// Settings — shop/UPI, language, Supabase backend, backup JSON/CSV,
 // cloud restore, security, danger zone. Every control does real work.
 
 import { useCallback, useEffect, useState } from 'react';
@@ -13,7 +13,7 @@ import {
   countSeedCatalog, clearSeedCatalog, installSeedCatalog,
 } from '../db';
 import { dateTimeFmt, num, rowsToCsv, todayKey } from '../format';
-import { clearLookupCache, getLookupKeys, saveLookupKeys, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
+import { clearLookupCache, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
@@ -255,31 +255,12 @@ export function SettingsScreen() {
   }, [csvTable, store]);
 
 
-  const [upcKey, setUpcKeyState] = useState('');
-  const [ogtKey, setOgtKeyState] = useState('');
 
   const [queueRetryBusy, setQueueRetryBusy] = useState(false);
   const [queueTick, setQueueTick] = useState(0);
 
-  useEffect(() => {
-    void (async () => {
-      const keys = await getLookupKeys().catch(() => ({ upcKey: '', gtinKey: '' }));
-      setUpcKeyState(keys.upcKey || '');
-      setOgtKeyState(keys.gtinKey || '');
-    })();
-  }, []);
-
-  const doSaveLookupKeys = useCallback(async () => {
-    await saveLookupKeys(upcKey.trim(), ogtKey.trim());
-    store.toast('Barcode API keys saved');
-  }, [upcKey, ogtKey, store]);
-
-  const clearLookupKeys = useCallback(async () => {
-    await saveLookupKeys('', '');
-    setUpcKeyState('');
-    setOgtKeyState('');
-    store.toast('Barcode API keys cleared — free/trial limits apply');
-  }, [store]);
+  // Barcode lookups are keyless now: the free APIs are configured in the app
+  // (lookup.ts FREE_BARCODE_APIS + app.json) — no user key field remains.
 
   // (Catalogue sync toggle removed in v1.2.1: the catalogue is device-local
   // reference data and never syncs — see the PART CATALOG section below.)
@@ -340,15 +321,15 @@ export function SettingsScreen() {
     if (st.state === 'synced') return `✓ Connected — signed in as ${shopName.trim() || 'your shop'} · backup is on`;
     if (st.state === 'syncing') return 'Syncing now — please wait…';
     if (st.state === 'offline') return `Offline — ${st.pending} change(s) are safe on this phone and will upload when internet returns`;
-    if (st.state === 'error') return `Sync error — ${st.message || 'check the Supabase URL / key in this card, then tap Sync Now'}`;
+    if (st.state === 'error') return `Sync error — ${st.message || st.lastError || 'check the Supabase URL / key in this card, then tap Sync Now'}`;
     if (st.state === 'auth-required') return 'Backend is set up — sign in below to turn on backup';
     if (st.state === 'not-configured') return 'Not connected — Hashmi is running fully on this phone (local mode). Add your Supabase URL + key below to turn on cloud backup.';
     return st.pending > 0 ? `${st.pending} change(s) waiting to upload — safe on this phone meanwhile` : 'No changes waiting to upload';
   })();
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
-      <ScreenHeader title="Settings" subtitle="Shop · GST · Backend · Backup" onBack={store.goBack} badge={<Sticker text={`v${APP_VERSION}`} variant="lime" />} />
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
+      <ScreenHeader title="Settings" subtitle="Shop · UPI · Backend · Backup" onBack={store.goBack} badge={<Sticker text={`v${APP_VERSION}`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 14 }}>
 
         {/* Shop profile */}
@@ -361,13 +342,7 @@ export function SettingsScreen() {
             <View style={{ flex: 1 }}><NBInput label="City" value={city} onChangeText={setCity} placeholder="Pune" /></View>
             <View style={{ flex: 1 }}><NBInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" /></View>
           </View>
-          <NBInput label="GSTIN" value={gstin} onChangeText={setGstin} placeholder="22AAAAA0000A1Z5" autoCapitalize="characters" hint="Printed on invoices. GST splits CGST+SGST intra-state, IGST inter-state." />
           <NBInput label="UPI ID (for QR payments)" value={upiId} onChangeText={setUpiId} placeholder="yourshop@okaxis" autoCapitalize="none" hint="Shows a pay-amount QR on every unpaid invoice + PDF." />
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>GST TYPE DEFAULT:</Text>
-            <Chip label="Intra · CGST+SGST" selected={intra} onPress={() => setIntra(true)} small />
-            <Chip label="Inter · IGST" selected={!intra} onPress={() => setIntra(false)} small />
-          </View>
           <NBInput label="Default warehouse / site" value={defaultWarehouse} onChangeText={setDefaultWarehouse} placeholder="Main Shop" hint="Pre-filled on new parts. Locations screen manages the full tree." />
           <NBButton title="Save shop settings ✓" loading={busy === 'shop'} onPress={() => void saveShop()} />
         </Section>
@@ -387,7 +362,7 @@ export function SettingsScreen() {
         {/* Backend */}
         <Section title="BACKEND — CLOUD BACKUP (SUPABASE)">
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 11,
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 11,
             backgroundColor: store.syncStatus.state === 'not-configured' ? COLORS.white : COLORS.lime,
           }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>{syncStateLabel}</Text>
@@ -442,7 +417,7 @@ export function SettingsScreen() {
         {/* Offline catalogue (bundled reference DB) */}
         <Section title="OFFLINE CATALOGUE">
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, padding: 11,
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 11,
             backgroundColor: store.catalogueStatus.stage === 'ready' ? COLORS.lime : COLORS.white,
           }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
@@ -509,34 +484,11 @@ export function SettingsScreen() {
           </View>
         </Section>
 
-        {/* Barcode lookups — API keys, cache, offline queue */}
+        {/* Barcode lookups — free keyless APIs (app-configured), cache, queue */}
         <Section title="BARCODE LOOKUP APIs">
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            Both keys optional. Without them Hashmi uses the free trial limits (UPCitemdb trial, OpenGTIN free) and label OCR via OCR.space.
-            Keys are stored on this device only.
+            No key needed: Hashmi looks codes up with completely free, keyless APIs built into the app — Open Products Facts first, then the UPCitemdb free plan, then OpenGTIN's public test id (DuckDuckGo summaries last). Your inventory and the offline catalogue are always checked first, online only runs on a miss, and results are paced + cached on this device. If a free limit is reached you get an honest message and can retry or type details manually.
           </Text>
-          <NBInput
-            label="UPCitemdb API key (paid plans, optional)"
-            value={upcKey}
-            onChangeText={setUpcKeyState}
-            placeholder="Paste user_key — uses /prod/v1"
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          <NBInput
-            label="OpenGTIN API key (optional)"
-            value={ogtKey}
-            onChangeText={setOgtKeyState}
-            placeholder="Paste API key, or leave blank for free"
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <NBButton title="Save keys" variant="lime" onPress={() => void doSaveLookupKeys()} style={{ flex: 1 }} />
-            <NBButton title="Clear keys" variant="white" onPress={() => void clearLookupKeys()} style={{ flex: 1 }} />
-          </View>
           <LookupCacheStatus tick={queueTick} />
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <NBButton title="↻ Retry queued lookups" variant="white" loading={queueRetryBusy} onPress={() => void doLookupQueueRetry()} style={{ flex: 1 }} />
@@ -575,7 +527,7 @@ export function SettingsScreen() {
           <NBInput label="Type CLEAR to enable" value={clearText} onChangeText={setClearText} placeholder="CLEAR" autoCapitalize="characters" />
           <NBButton title="🗑 Clear all business data" variant="black" disabled={clearText.trim().toUpperCase() !== 'CLEAR'} onPress={doClear} textStyle={{ color: COLORS.white }} />
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            Shop profile quick-check: {shopName || '—'} · GSTIN {gstin || 'not set'} · UPI {upiId || 'not set'} · Default GST {intra ? 'Intra (CGST+SGST)' : 'Inter (IGST)'} · Last sync {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'} · Pending {store.syncStatus.pending}
+            Shop profile quick-check: {shopName || '—'} · UPI {upiId || 'not set'} · Last sync {store.syncStatus.lastSyncAt ? dateTimeFmt(store.syncStatus.lastSyncAt) : 'never'} · Pending {store.syncStatus.pending}
           </Text>
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
             Hashmi v{APP_VERSION} · {store.lang === 'hi' ? 'स्टॉक स्कैन बिक्री तय' : 'Stock • Scan • Sell • Sorted'} · example amounts seen in design boards are samples only — this install starts empty.
@@ -648,7 +600,7 @@ function SeedCatalogControls({ tick }: { tick: number }) {
   return (
     <View style={{ gap: 8 }}>
       <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-        {count === null ? 'Seed reference catalog: loading…' : `Seed reference catalog: ${count} reference rows (SEED — generic names, no OEMs/prices; verify fitment before ordering)`}
+        {count === null ? 'Seed reference catalog: loading…' : 'Seed reference catalog: generic reference rows (no OEMs/prices; verify fitment before ordering)'}
       </Text>
       {err ? <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.red }}>Seed install error: {err} — tap Re-seed to retry.</Text> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>

@@ -37,12 +37,13 @@ import {
   stockLevel,
 } from './types';
 import { DEFAULT_BRANDS, DEFAULT_CATEGORIES, LOCAL_SHOP_ID } from './constants';
-import { dayStart, discountShares, gstSplit, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
+import { dayStart, discountShares, hashPin, rangeFor, round2, todayKey, toKey, uid } from './format';
+import { analysePartTypeMatch, parseCatalogueQuery, textMatchesVehicleModel, tokenizeText } from './semantic';
 
 import { buildSeedCatalog, SEED_CATALOG_FLAG } from './seedcatalog';
 export { hashPin };
 
-type Row = Record<string, any>;
+export type Row = Record<string, any>;
 
 let db: SQLite.SQLiteDatabase | null = null;
 
@@ -51,20 +52,20 @@ async function open(): Promise<SQLite.SQLiteDatabase> {
   return db;
 }
 
-async function all<T = Row>(sql: string, params: any[] = []): Promise<T[]> {
+export async function all<T = Row>(sql: string, params: any[] = []): Promise<T[]> {
   const d = await open();
   return d.getAllAsync<T>(sql, params as any);
 }
-async function first<T = Row>(sql: string, params: any[] = []): Promise<T | null> {
+export async function first<T = Row>(sql: string, params: any[] = []): Promise<T | null> {
   const d = await open();
   return d.getFirstAsync<T>(sql, params as any);
 }
-async function run(sql: string, params: any[] = []): Promise<void> {
+export async function run(sql: string, params: any[] = []): Promise<void> {
   const d = await open();
   await d.runAsync(sql, params as any);
 }
 
-async function withTx<T>(fn: () => Promise<T>): Promise<T> {
+export async function withTx<T>(fn: () => Promise<T>): Promise<T> {
   const d = await open();
   await d.execAsync('BEGIN IMMEDIATE;');
   try {
@@ -82,7 +83,7 @@ const itemFrom = (r: Row): Item => ({
   id: r.id, name: r.name || '', sku: r.sku || '', oem: r.oem || '', barcode: r.barcode || '',
   brand: r.brand || '', category: r.category || '', carFitment: r.car_fitment || '',
   purchasePrice: +r.purchase_price || 0, sellingPrice: +r.selling_price || 0,
-  gstRate: r.gst_rate == null ? 18 : +r.gst_rate, hsn: r.hsn || '',
+  gstRate: r.gst_rate == null ? 0 : +r.gst_rate, hsn: r.hsn || '',
   warrantyMonths: +r.warranty_months || 0,
   subCategory: r.sub_category || '', unit: r.unit || 'pcs', mrp: +r.mrp || 0,
   make: r.make || '', model: r.model || '', year: r.year || '', variantEngine: r.variant_engine || '',
@@ -131,7 +132,7 @@ const poLineFrom = (r: Row): POLine => ({
   id: r.id, poId: r.po_id || '', itemId: r.item_id || '', name: r.name || '', sku: r.sku || '',
   qtyOrdered: +r.qty_ordered || 0, qtyReceived: +r.qty_received || 0,
   purchasePrice: +r.purchase_price || 0, sellingPrice: +r.selling_price || 0,
-  gstRate: +r.gst_rate == null ? 18 : +r.gst_rate, shopId: r.shop_id || LOCAL_SHOP_ID,
+  gstRate: +r.gst_rate == null ? 0 : +r.gst_rate, shopId: r.shop_id || LOCAL_SHOP_ID,
   createdAt: +r.created_at || 0, updatedAt: +r.updated_at || 0,
 });
 const ledgerFrom = (r: Row): LedgerEntry => ({
@@ -166,7 +167,7 @@ export async function initDB(): Promise<void> {
     CREATE TABLE IF NOT EXISTS items (
       id TEXT PRIMARY KEY, name TEXT, sku TEXT, oem TEXT, barcode TEXT, brand TEXT,
       category TEXT, car_fitment TEXT, purchase_price REAL DEFAULT 0, selling_price REAL DEFAULT 0,
-      gst_rate REAL DEFAULT 18, hsn TEXT, warranty_months INTEGER DEFAULT 0,
+      gst_rate REAL DEFAULT 0, hsn TEXT, warranty_months INTEGER DEFAULT 0,
       sub_category TEXT DEFAULT '', unit TEXT DEFAULT 'pcs', mrp REAL DEFAULT 0,
       make TEXT DEFAULT '', model TEXT DEFAULT '', year TEXT DEFAULT '', variant_engine TEXT DEFAULT '',
       warehouse TEXT, rack TEXT, shelf TEXT, bin TEXT, qty INTEGER DEFAULT 0,
@@ -275,6 +276,11 @@ export async function initDB(): Promise<void> {
   if (!locColNames.has('updated_at')) await run("ALTER TABLE locations ADD COLUMN updated_at INTEGER");
   if (!locColNames.has('deleted_at')) await run("ALTER TABLE locations ADD COLUMN deleted_at INTEGER DEFAULT 0");
   await run("UPDATE locations SET updated_at=created_at WHERE updated_at IS NULL");
+  // Business-flow tables (quotations, warranty, vehicles, expenses, audit,
+  // sync conflicts) live in dbBusiness.ts; a dynamic import keeps the module
+  // graph acyclic (dbBusiness depends on this file's helpers).
+  const { initBusinessSchema } = await import('./dbBusiness');
+  await initBusinessSchema();
   await ensureDefaults();
 }
 
@@ -427,7 +433,7 @@ export async function addCustomBrand(name: string): Promise<string[]> {
 }
 
 // ── Outbox (must be called inside a transaction) ───────────────────────────────
-async function enqueueInTx(tableName: string, recordId: string, op: string, payload: Row): Promise<void> {
+export async function enqueueInTx(tableName: string, recordId: string, op: string, payload: Row): Promise<void> {
   // HARD SEPARATION (v1.2.1): the catalogue (part_catalog seed/import/reference
   // rows) is offline reference data on this phone ONLY. It must never enter
   // the sync outbox — only inventory-originated copies (items/stock_ledger/
@@ -479,7 +485,7 @@ export async function addItem(input: ItemInput, openingQty: number, user: string
     barcode: (input.barcode || input.sku || '').trim(), brand: input.brand || '',
     category: input.category || '', carFitment: input.carFitment || '',
     purchasePrice: nzPrice(input.purchasePrice || 0), sellingPrice: nzPrice(input.sellingPrice || 0),
-    gstRate: input.gstRate ?? 18, hsn: input.hsn || '', warrantyMonths: input.warrantyMonths || 0,
+    gstRate: input.gstRate ?? 0, hsn: input.hsn || '', warrantyMonths: input.warrantyMonths || 0,
     subCategory: input.subCategory || '', unit: input.unit || 'pcs', mrp: nzPrice(input.mrp || 0),
     make: input.make || '', model: input.model || '', year: input.year || '', variantEngine: input.variantEngine || '',
     warehouse: input.warehouse || '', rack: input.rack || '', shelf: input.shelf || '',
@@ -705,16 +711,75 @@ function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => '\\' + c);
 }
 
+/** Bug 14: shared local-search relevance (inventory items + part catalog).
+ *  Explicit part-type phrases are mandatory for top ranking; vehicle model
+ *  beats make; exact codes beat everything; name is only a tie-break. */
+function localSearchTokens(parsed: ReturnType<typeof parseCatalogueQuery>): string[] {
+  return Array.from(new Set([
+    ...parsed.partTokens,
+    ...(parsed.position ? [parsed.position] : []),
+    ...tokenizeText(parsed.vehicleModel),
+    ...tokenizeText(parsed.vehicleMake),
+  ])).filter(Boolean);
+}
+
+function rankLocalRows<T>(
+  rows: T[],
+  query: string,
+  fields: (row: T) => { partText: string; vehicleText: string; codes: string[] },
+  tie: (a: T, b: T) => number,
+): T[] {
+  const parsed = parseCatalogueQuery(query);
+  const exactNorm = normalizeCatalogKey(query);
+  return rows
+    .map((row) => {
+      const f = fields(row);
+      const info = analysePartTypeMatch(parsed, f.partText);
+      const modelMatch = textMatchesVehicleModel(f.vehicleText, parsed.vehicleModel);
+      const makeMatch = parsed.vehicleMake ? textMatchesVehicleModel(f.vehicleText, parsed.vehicleMake) : false;
+      const exact = !!exactNorm && f.codes.some((c) => normalizeCatalogKey(c) === exactNorm);
+      const hay = `${f.partText} ${f.vehicleText}`.toLowerCase();
+      let score = (exact ? 1000 : 0) + (modelMatch ? 300 : 0) + (makeMatch && !modelMatch ? 120 : 0)
+        + (info.tier === 0 ? 250 : info.tier === 1 ? 75 : 0)
+        + parsed.partTokens.filter((t) => hay.includes(t)).length * 40;
+      if (query.trim() && hay.includes(query.trim().toLowerCase())) score += 400;
+      return { row, info, modelMatch, exact, score };
+    })
+    .sort((a, b) =>
+      Number(b.exact || false) - Number(a.exact || false)
+      || a.info.tier - b.info.tier
+      || Number(b.modelMatch || false) - Number(a.modelMatch || false)
+      || b.score - a.score
+      || b.info.coverage - a.info.coverage
+      || tie(a.row, b.row))
+    .map((x) => x.row);
+}
+
 export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
   const where: string[] = ['deleted_at=0'];
   const params: any[] = [];
   const needle = (q.query || '').trim();
-  if (needle) {
+  // Bug 14: natural multiword searches retrieve by token and rank by
+  // part-type/model relevance (never A-Z over everything). Literal
+  // wildcard-bearing text and explicit non-name sorts keep the old paths.
+  const relevanceQuery = needle && !/[\\%_]/.test(needle) && /\s/.test(needle) && (!q.sort || q.sort === 'name') ? needle : '';
+  const parsed = relevanceQuery ? parseCatalogueQuery(needle) : null;
+  const searchTokens = parsed ? localSearchTokens(parsed) : [];
+  const useTokenSearch = !!relevanceQuery && searchTokens.length > 1;
+  if (needle && !useTokenSearch) {
     const like = `%${escapeLike(needle)}%`;
     where.push(`(name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR oem LIKE ? ESCAPE '\\' OR barcode LIKE ? ESCAPE '\\' OR brand LIKE ? ESCAPE '\\' OR
       car_fitment LIKE ? ESCAPE '\\' OR rack LIKE ? ESCAPE '\\' OR shelf LIKE ? ESCAPE '\\' OR bin LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\'
       OR sub_category LIKE ? ESCAPE '\\' OR make LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' OR year LIKE ? ESCAPE '\\' OR variant_engine LIKE ? ESCAPE '\\' OR unit LIKE ? ESCAPE '\\')`);
     params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like);
+  } else if (useTokenSearch) {
+    const cols = ['name', 'sku', 'oem', 'barcode', 'brand', 'car_fitment', 'rack', 'shelf', 'bin', 'warehouse', 'category', 'sub_category', 'make', 'model', 'year', 'variant_engine', 'unit'];
+    const clauses = searchTokens.map((t) => {
+      const like = `%${escapeLike(t)}%`;
+      cols.forEach(() => params.push(like));
+      return `(${cols.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+    });
+    where.push(`(${clauses.join(' OR ')})`);
   }
   if (q.category && q.category !== 'All') { where.push('category=?'); params.push(q.category); }
   if (q.brand && q.brand !== 'All') { where.push('brand=?'); params.push(q.brand); }
@@ -733,7 +798,13 @@ export async function listItems(q: ItemQuery = {}): Promise<Item[]> {
     : q.sort === 'newest' ? 'created_at DESC'
     : 'name ASC';
   const rows = await all<Row>(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
-  return rows.map(itemFrom);
+  const items = rows.map(itemFrom);
+  if (!useTokenSearch) return items;
+  return rankLocalRows(items, needle, (item) => ({
+    partText: [item.name, item.category, item.subCategory, item.brand, item.notes].filter(Boolean).join(' '),
+    vehicleText: [item.make, item.model, item.carFitment, item.variantEngine, item.year].filter(Boolean).join(' '),
+    codes: [item.sku, item.oem, item.barcode],
+  }), (a, b) => a.name.localeCompare(b.name));
 }
 
 export async function searchItemsSimple(query: string, limit = 30): Promise<Item[]> {
@@ -794,12 +865,13 @@ export async function getItemLedger(itemId: string, limit = 100): Promise<Ledger
 }
 
 export async function listRecentLedger(limit = 50, query = ''): Promise<Array<LedgerEntry & { itemName: string; sku: string }>> {
+  const like = `%${escapeLike(query)}%`;
   const rows = await all<Row>(
     `SELECT l.*, i.name AS item_name, i.sku AS item_sku FROM stock_ledger l
      LEFT JOIN items i ON i.id=l.item_id
-     WHERE (?='' OR i.name LIKE ? OR i.sku LIKE ? OR l.reason LIKE ?)
+     WHERE (?='' OR i.name LIKE ? ESCAPE '\\' OR i.sku LIKE ? ESCAPE '\\' OR l.reason LIKE ? ESCAPE '\\')
      ORDER BY l.created_at DESC LIMIT ?`,
-    [query, `%${query}%`, `%${query}%`, `%${query}%`, limit],
+    [query, like, like, like, limit],
   );
   return rows.map((r) => ({ ...ledgerFrom(r), itemName: r.item_name || 'Part', sku: r.item_sku || '' }));
 }
@@ -951,9 +1023,9 @@ async function recalcCustomerDueInTx(customerId: string): Promise<number> {
 }
 
 export async function listCustomers(search = ''): Promise<Customer[]> {
-  const like = `%${search.trim()}%`;
+  const like = `%${escapeLike(search.trim())}%`;
   const rows = await all<Row>(
-    `SELECT * FROM customers WHERE deleted_at=0 AND (?='' OR name LIKE ? OR phone LIKE ?)
+    `SELECT * FROM customers WHERE deleted_at=0 AND (?='' OR name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\')
      ORDER BY due_balance DESC, name ASC`,
     [search.trim(), like, like],
   );
@@ -1118,11 +1190,13 @@ export interface CreateInvoiceInput {
   customerName: string;
   customerPhone: string;
   lines: Array<{ itemId: string; qty: number; price?: number }>;
+  // Legacy callers may still pass these; billing ignores them — no GST is
+  // added anywhere and no GSTIN is printed on invoices.
   customerGstin?: string;
   discount: number;
   paidAmount: number;
   paymentMode: string;
-  intraState: boolean;
+  intraState?: boolean;
   notes?: string;
   user: string;
 }
@@ -1148,23 +1222,23 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
       resolved.push({ item, qty, gross, price: unit });
     }
     const discount = Math.max(0, Math.min(round2(isFinite(input.discount) ? input.discount : 0), subtotal));
+    // Plain billing: total = Σ(price × qty) − discount. No GST component.
+    // Legacy tax columns are written as 0 and stay dormant/unused.
     const taxableTotal = round2(subtotal - discount);
 
-    let cgst = 0, sgst = 0, igst = 0, gstTotal = 0;
+    const cgst = 0, sgst = 0, igst = 0, gstTotal = 0;
     const lineRows: Array<Row & { rl: RL }> = [];
     const shares = discountShares(resolved.map((r) => r.gross), discount);
     for (let li = 0; li < resolved.length; li++) {
       const rl = resolved[li];
       const share = shares[li] || 0;
       const taxable = round2(rl.gross - share);
-      const g = gstSplit(taxable, rl.item.gstRate, input.intraState);
-      cgst = round2(cgst + g.cgst); sgst = round2(sgst + g.sgst); igst = round2(igst + g.igst); gstTotal = round2(gstTotal + g.gst);
       lineRows.push({
         rl, discountShare: round2(share), taxable,
-        cgst: g.cgst, sgst: g.sgst, igst: g.igst, gst: g.gst,
+        cgst: 0, sgst: 0, igst: 0, gst: 0,
       } as Row & { rl: RL });
     }
-    const total = round2(taxableTotal + gstTotal);
+    const total = taxableTotal;
     const paidAmount = Math.min(Math.max(0, round2(input.paidAmount || 0)), total);
     const status: InvoiceStatus = paidAmount >= total - 0.001 ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Pending';
 
@@ -1180,19 +1254,19 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
         photo_uri,notes,created_by,shop_id,created_at,updated_at)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [invId, invoiceNo, input.customerId || '', input.customerName || 'Walk-in Customer',
-        input.customerPhone || '', input.customerGstin || '', subtotal, discount, taxableTotal, cgst, sgst, igst, gstTotal,
-        total, paidAmount, paidAmount, input.paymentMode || 'Cash', status, input.intraState ? 1 : 0,
+        input.customerPhone || '', '', subtotal, discount, taxableTotal, cgst, sgst, igst, gstTotal,
+        total, paidAmount, paidAmount, input.paymentMode || 'Cash', status, 1,
         '', input.notes || '', input.user, LOCAL_SHOP_ID, now, now],
     );
     for (const lr of lineRows) {
       const lid = uid();
-      const amount = round2(lr.taxable + lr.gst);
+      const amount = lr.taxable;
       await run(
         `INSERT INTO invoice_lines(id,invoice_id,item_id,name,sku,qty,price,purchase_price,gst_rate,
           discount_share,taxable,cgst,sgst,igst,amount,shop_id,created_at)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [lid, invId, lr.rl.item.id, lr.rl.item.name, lr.rl.item.sku, lr.rl.qty,
-          lr.rl.price, lr.rl.item.purchasePrice, lr.rl.item.gstRate,
+          lr.rl.price, lr.rl.item.purchasePrice, 0,
           lr.discountShare, lr.taxable, lr.cgst, lr.sgst, lr.igst, amount,
           LOCAL_SHOP_ID, now],
       );
@@ -1230,9 +1304,9 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
 }
 
 export async function listInvoices(search = '', limit = 100): Promise<Invoice[]> {
-  const like = `%${search.trim()}%`;
+  const like = `%${escapeLike(search.trim())}%`;
   const rows = await all<Row>(
-    `SELECT * FROM invoices WHERE (?='' OR invoice_no LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ?)
+    `SELECT * FROM invoices WHERE (?='' OR invoice_no LIKE ? ESCAPE '\\' OR customer_name LIKE ? ESCAPE '\\' OR customer_phone LIKE ? ESCAPE '\\')
      ORDER BY created_at DESC LIMIT ?`,
     [search.trim(), like, like, like, limit],
   );
@@ -1295,9 +1369,9 @@ export async function applyInvoicePayment(
 
 // ── Suppliers & Purchase Orders ────────────────────────────────────────────────
 export async function listSuppliers(search = ''): Promise<Supplier[]> {
-  const like = `%${search.trim()}%`;
+  const like = `%${escapeLike(search.trim())}%`;
   const rows = await all<Row>(
-    `SELECT * FROM suppliers WHERE deleted_at=0 AND (?='' OR name LIKE ? OR phone LIKE ? OR gstin LIKE ?)
+    `SELECT * FROM suppliers WHERE deleted_at=0 AND (?='' OR name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR gstin LIKE ? ESCAPE '\\')
      ORDER BY name ASC`,
     [search.trim(), like, like, like],
   );
@@ -1373,7 +1447,7 @@ export async function createPO(
         `INSERT INTO po_lines(id,po_id,item_id,name,sku,qty_ordered,qty_received,purchase_price,
           selling_price,gst_rate,shop_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [lid, id, l.itemId || '', l.name.trim(), (l.sku || '').trim(), Math.floor(l.qty), 0,
-          round2(l.purchasePrice), round2(l.sellingPrice || 0), l.gstRate ?? 18, LOCAL_SHOP_ID, now, now],
+          round2(l.purchasePrice), round2(l.sellingPrice || 0), l.gstRate ?? 0, LOCAL_SHOP_ID, now, now],
       );
       const row = await first<Row>('SELECT * FROM po_lines WHERE id=?', [lid]);
       if (row) await enqueueInTx('po_lines', lid, 'upsert', row);
@@ -1433,7 +1507,7 @@ export async function receivePOLine(poLineId: string, qty: number, user: string)
             supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
           [itemId, line.name, line.sku || line.name, '', line.sku || '', '', '', '', line.purchasePrice,
-            line.sellingPrice || line.purchasePrice, line.gstRate, '', 0, '', '', '', '', 0, 5, '', '', '',
+            line.sellingPrice || line.purchasePrice, line.gstRate ?? 0, '', 0, '', '', '', '', 0, 5, '', '', '',
             LOCAL_SHOP_ID, now, now],
         );
         await run(
@@ -1509,7 +1583,7 @@ export async function createSupplierInvoiceWithStock(
             supplier_id,notes,shop_id,created_at,updated_at,deleted_at)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
           [itemId, l.name.trim(), (l.sku || l.name).trim(), '', (l.sku || '').trim(), '', '', '',
-            round2(l.purchasePrice), round2(l.sellingPrice || l.purchasePrice), l.gstRate ?? 18, '', 0,
+            round2(l.purchasePrice), round2(l.sellingPrice || l.purchasePrice), l.gstRate ?? 0, '', 0,
             '', '', '', '', 0, 5, '', supplierId || '', '', LOCAL_SHOP_ID, now, now],
         );
         await run(
@@ -1840,7 +1914,7 @@ export async function getEarnings(fromTs: number, toTs: number): Promise<Earning
   for (const r of invs) {
     salesGross = round2(salesGross + (+r.subtotal || 0));
     discount = round2(discount + (+r.discount || 0));
-    gstCollected = round2(gstCollected + (+r.gst_total || 0));
+    // No GST is collected: legacy gst_total is never summed into earnings.
     totalBilled = round2(totalBilled + (+r.total || 0));
     const dk = toKey(new Date(+r.created_at));
     const d = dayMap.get(dk) || { sales: 0, count: 0 };
@@ -2064,7 +2138,24 @@ export const BACKUP_TABLES: Record<string, string[]> = {
   returns: ['id', 'invoice_id', 'item_id', 'item_name', 'sku', 'customer_id', 'customer_name', 'qty', 'type', 'reason', 'refund_amount', 'purchase_price', 'restocked', 'replacement_item_id', 'warranty_expiry', 'created_by', 'shop_id', 'created_at'],
   locations: ['id', 'type', 'name', 'path', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
   stock_transfers: ['id', 'item_id', 'item_name', 'qty', 'from_path', 'to_path', 'note', 'shop_id', 'created_at'],
-  daily_closings: ['id', 'closing_date', 'sales_total', 'collected', 'invoices_count', 'returns_total', 'pending_udhaar', 'created_by', 'created_at'],
+  daily_closings: ['id', 'closing_date', 'sales_total', 'collected', 'invoices_count', 'returns_total', 'pending_udhaar', 'created_by', 'created_at',
+    'opening_float', 'counted_cash', 'cash_difference', 'expenses_total', 'refunds_total', 'by_mode_json',
+    'locked_at', 'locked_by', 'reopened_count', 'close_note'],
+  quotations: ['id', 'quote_no', 'customer_id', 'customer_name', 'customer_phone', 'vehicle_id', 'vehicle_label',
+    'lines_json', 'bill_discount', 'sub_total', 'tax_total', 'round_off', 'total', 'gst_enabled', 'intra_state',
+    'validity_days', 'valid_until', 'status', 'converted_invoice_id', 'note', 'created_by', 'shop_id',
+    'created_at', 'updated_at', 'deleted_at'],
+  warranty_records: ['id', 'invoice_id', 'invoice_line_id', 'item_id', 'item_name', 'sku', 'customer_id',
+    'customer_name', 'vehicle_id', 'months', 'terms', 'issued_at', 'expires_at', 'status', 'claim_status',
+    'replacement_item_id', 'claimed_count', 'note', 'created_by', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
+  warranty_events: ['id', 'warranty_id', 'status', 'from_status', 'reason', 'actor', 'shop_id', 'created_at'],
+  vehicle_records: ['id', 'reg_no', 'make', 'model', 'year', 'fuel', 'variant', 'customer_id',
+    'customer_name', 'source', 'notes', 'shop_id', 'created_at', 'updated_at', 'deleted_at'],
+  expenses: ['id', 'day', 'category', 'amount', 'mode', 'note', 'created_by', 'shop_id', 'created_at'],
+  audit_log: ['seq', 'id', 'action', 'entity', 'entity_id', 'actor', 'at', 'before_json', 'after_json',
+    'note', 'prev_hash', 'hash', 'shop_id', 'created_at'],
+  sync_conflicts: ['id', 'table_name', 'row_id', 'outcome', 'rule', 'loser_json', 'fields_from_remote',
+    'resolved', 'resolution', 'actor', 'shop_id', 'created_at', 'resolved_at'],
   part_catalog: ['id', 'code', 'oem', 'sku', 'norm_code', 'norm_oem', 'norm_sku', 'name', 'brand', 'category', 'fitment', 'image_url', 'image_local', 'price', 'currency', 'description', 'source', 'source_url', 'fetched_at', 'updated_at', 'shop_id', 'created_at', 'created_by', 'deleted_at'],
 };
 
@@ -2187,7 +2278,7 @@ export async function importCsvRows(table: 'items' | 'customers' | 'suppliers', 
           brand: r.brand || '', category: r.category || '', carFitment: r.car_fitment || '',
           purchasePrice: parseFloat(r.purchase_price || '') || 0,
           sellingPrice: parseFloat(r.selling_price || '') || 0,
-          gstRate: parseFloat(r.gst_rate || '') || 18, hsn: r.hsn || '',
+          gstRate: parseFloat(r.gst_rate || '') || 0, hsn: r.hsn || '',
           subCategory: r.sub_category || '', unit: r.unit || 'pcs', mrp: parseFloat(r.mrp || '') || 0,
           make: r.make || '', model: r.model || '', year: r.year || '', variantEngine: r.variant_engine || '',
           warrantyMonths: parseInt(r.warranty_months || '0', 10) || 0,
@@ -2375,13 +2466,36 @@ export async function findCatalogByAnyCode(keys: string[]): Promise<CatalogEntry
 export async function searchCatalog(query: string, limit = 30): Promise<CatalogEntry[]> {
   const q = (query || '').trim();
   if (!q) return listCatalog(limit, 0);
+  const parsed = parseCatalogueQuery(q);
+  const useTokenSearch = /\s/.test(q) && !/[\\%_]/.test(q);
+  const searchTokens = useTokenSearch ? localSearchTokens(parsed) : [];
+  if (useTokenSearch && searchTokens.length > 1) {
+    const nq = normalizeCatalogKey(q);
+    const cols = ['name', 'brand', 'oem', 'sku', 'code', 'category', 'fitment', 'description'];
+    const params: any[] = [nq, nq, nq];
+    const clauses = searchTokens.map((t) => {
+      const like = `%${escapeLike(t)}%`;
+      cols.forEach(() => params.push(like));
+      return `(${cols.map((c) => `lower(${c}) LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+    });
+    const rows = await all<Row>(
+      `SELECT * FROM part_catalog WHERE deleted_at=0 AND (norm_code=? OR norm_oem=? OR norm_sku=? OR ${clauses.join(' OR ')})`,
+      params,
+    );
+    const entries = rows.map(catalogParse);
+    return rankLocalRows(entries, q, (e) => ({
+      partText: [e.name, e.category, e.brand, e.description].filter(Boolean).join(' '),
+      vehicleText: e.fitment || '',
+      codes: [e.code, e.oem, e.sku],
+    }), (a, b) => (b.fetchedAt || b.updatedAt || 0) - (a.fetchedAt || a.updatedAt || 0) || a.name.localeCompare(b.name)).slice(0, limit);
+  }
   const nq = normalizeCatalogKey(q);
-  const like = `%${q.toLowerCase()}%`;
+  const like = `%${escapeLike(q.toLowerCase())}%`;
   const rows = await all<Row>(
     `SELECT * FROM part_catalog WHERE deleted_at=0 AND (
        norm_code=? OR norm_oem=? OR norm_sku=?
-       OR lower(name) LIKE ? OR lower(brand) LIKE ? OR lower(oem) LIKE ? OR lower(sku) LIKE ? OR lower(code) LIKE ?
-       OR lower(category) LIKE ? OR lower(fitment) LIKE ? OR lower(description) LIKE ?
+       OR lower(name) LIKE ? ESCAPE '\\' OR lower(brand) LIKE ? ESCAPE '\\' OR lower(oem) LIKE ? ESCAPE '\\' OR lower(sku) LIKE ? ESCAPE '\\' OR lower(code) LIKE ? ESCAPE '\\'
+       OR lower(category) LIKE ? ESCAPE '\\' OR lower(fitment) LIKE ? ESCAPE '\\' OR lower(description) LIKE ? ESCAPE '\\'
      ) ORDER BY updated_at DESC LIMIT ?`,
     [nq, nq, nq, like, like, like, like, like, like, like, like, limit],
   );
@@ -2662,6 +2776,13 @@ export async function getSupplierPricesForPart(sku: string, name: string): Promi
     supplierName: String(r.supplier_name || 'Supplier'), purchasePrice: +r.purchase_price || 0,
     sku: String(r.sku || ''), name: String(r.name || ''), at: +r.created_at || 0,
   }));
+}
+
+/** Read one raw row by id (used by the conflict resolver in sync.ts). */
+export async function getLocalRow(table: string, id: string): Promise<Record<string, any> | null> {
+  if (!BACKUP_TABLES[table] || !id) return null;
+  const row = await first<Row>(`SELECT * FROM ${table} WHERE id=?`, [id]);
+  return row || null;
 }
 
 // ── Remote-apply helpers for sync.ts ───────────────────────────────────────────

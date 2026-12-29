@@ -18,6 +18,15 @@ export interface OnDeviceOcrResult {
 
 let cachedModule: any = null;
 let probedModule = false;
+// Bug 10: the reason the last on-device attempt failed (unavailable module,
+// decode error, empty read). Callers surface this instead of silently
+// falling through, so "OCR did nothing" becomes an actionable message.
+let lastError = '';
+
+/** Why the last ML Kit attempt failed ('' when it succeeded/unused). */
+export function getLastMlkitError(): string {
+  return lastError;
+}
 
 function loadModule(): any | null {
   if (!probedModule) {
@@ -36,10 +45,16 @@ function loadModule(): any | null {
 /** True only when the native ML Kit module is actually linked in this build. */
 export function isMlkitAvailable(): boolean {
   try {
-    if (!NativeModules.TextRecognition) return false;
+    if (!NativeModules.TextRecognition) {
+      lastError = 'ML Kit native module is not linked in this build (needs a dev/production build — it is not inside Expo Go)';
+      return false;
+    }
     const m = loadModule();
-    return !!m && typeof (m.default?.recognize ?? m.recognize) === 'function';
-  } catch {
+    const ok = !!m && typeof (m.default?.recognize ?? m.recognize) === 'function';
+    if (!ok) lastError = 'ML Kit JS module loaded but exposes no recognize()';
+    return ok;
+  } catch (e: any) {
+    lastError = e?.message || 'ML Kit availability probe failed';
     return false;
   }
 }
@@ -59,9 +74,11 @@ export async function recognizeOnDevice(
     const recognize = m.default?.recognize ?? m.recognize;
     const res = await recognize(uri, script);
     const text = String(res?.text || '').trim();
-    if (!text) return null;
+    if (!text) { lastError = 'ML Kit read no text from this image'; return null; }
+    lastError = '';
     return { text, source: script === 'Devanagari' ? 'mlkit-devanagari' : 'mlkit-latin' };
-  } catch {
+  } catch (e: any) {
+    lastError = e?.message || 'ML Kit recognition failed';
     return null;
   }
 }

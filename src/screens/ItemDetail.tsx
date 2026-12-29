@@ -180,7 +180,7 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
     : 0;
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Part Detail"
         onBack={store.goBack}
@@ -188,10 +188,9 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
           <Pressable
             onPress={() => store.navigate('AddPart', { mode: 'edit', itemId: item.id })}
             style={{
-              minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+              minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
               backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center',
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}
+              }}
           >
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>Edit</Text>
           </Pressable>
@@ -201,10 +200,9 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         {/* Photo */}
         <View style={{
-          borderWidth: 3, borderColor: COLORS.black, borderRadius: 18, backgroundColor: COLORS.lime,
+          borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 18, backgroundColor: COLORS.lime,
           alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-          shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-        }}>
+          }}>
           {item.photoUri ? (
             <Image source={{ uri: item.photoUri }} style={{ width: '100%', height: 260 }} resizeMode="cover" />
           ) : (
@@ -237,13 +235,16 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
                 cost {inr(item.purchasePrice)}{offPct > 0 ? ` · margin ${offPct}%` : ''}
               </Text>
             ) : null}
-            <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>+ GST {item.gstRate}%{item.hsn ? ` · HSN ${item.hsn}` : ''}</Text>
+            {item.hsn ? <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>HSN {item.hsn}</Text> : null}
           </View>
         </View>
 
         {/* Spec grid */}
+        {/* Bugs 9+6: Fitment gets a FULL-WIDTH card — long fitment text was
+            clipped inside the cramped 3-across grid. Position/Warranty
+            share the row below. */}
+        <SpecCard label="Fitment" value={item.carFitment || '—'} sub={item.brand || 'No brand'} flex={1} />
         <View style={{ flexDirection: 'row', gap: 10 }}>
-          <SpecCard label="Fitment" value={item.carFitment || '—'} sub={item.brand || 'No brand'} flex={1.3} />
           <SpecCard label="Position" value={item.bin || item.shelf || item.rack || '—'} sub={path || 'Location not set'} flex={1.3} />
           <SpecCard label="Warranty" value={item.warrantyMonths > 0 ? `${item.warrantyMonths} mo` : '—'} sub={item.category || '—'} flex={1} />
         </View>
@@ -260,9 +261,9 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
               ...(item.year ? [['Year', item.year]] : []),
               ...(item.variantEngine ? [['Variant / Engine', item.variantEngine]] : []),
             ].map(([k, v]) => (
-              <View key={k} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
-                <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>{k}</Text>
-                <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>{v}</Text>
+              <View key={k} style={{ flexDirection: 'row', paddingVertical: 3 }}>
+                <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted, flexShrink: 0 }}>{k}</Text>
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black, flex: 1, flexShrink: 1, textAlign: 'right', marginLeft: 12 }}>{v}</Text>
               </View>
             ))}
           </NBCard>
@@ -420,12 +421,11 @@ export function ItemDetailScreen({ params }: { params: { itemId?: string } }) {
 function SpecCard({ label, value, sub, flex }: { label: string; value: string; sub?: string; flex: number }) {
   return (
     <View style={{
-      flex, borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 10,
-      shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-    }}>
+      flex, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white, padding: 10,
+      }}>
       <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.6 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}>{label.toUpperCase()}</Text>
-      <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black, marginTop: 3 }} numberOfLines={2}>{value}</Text>
-      {sub ? <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }} numberOfLines={1}>{sub}</Text> : null}
+      <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black, marginTop: 3 }}>{value}</Text>
+      {sub ? <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>{sub}</Text> : null}
     </View>
   );
 }

@@ -251,7 +251,7 @@ export function BulkImportScreen() {
             await upsertCatalogEntry({
               code: p.code || p.sku || p.oem, oem: p.oem, sku: p.sku, name: p.name,
               brand: p.brand, category: p.category, fitment: p.fitment,
-              imageUrl: p.imageUrl, price: p.price || p.mrp || 0,
+              imageUrl: p.imageUrl, price: p.price || 0, // Bug 13: catalogue selling verbatim — never MRP fallback
               source: 'bulk-import', sourceUrl: fileName, fetchedAt: Date.now(),
             }, user);
             catalogOk++;
@@ -265,7 +265,7 @@ export function BulkImportScreen() {
               oem: p.oem, barcode: p.code || p.sku,
               brand: p.brand, category: p.category, carFitment: p.fitment,
               purchasePrice: 0, sellingPrice: p.price || 0, mrp: p.mrp || 0,
-              gstRate: 18, hsn: '', warrantyMonths: 0,
+              gstRate: 0, hsn: '', warrantyMonths: 0,
               warehouse: 'Main Shop', rack: '', shelf: '', bin: '', minStockLevel: 5,
               photoUri: '', notes: `Bulk import · ${fileName}`,
             }, Math.max(0, p.qty), user);
@@ -298,7 +298,7 @@ export function BulkImportScreen() {
   };
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Bulk import"
         subtitle="Supplier CSV / Excel / PDF list → catalog (+ inventory)"
@@ -316,7 +316,7 @@ export function BulkImportScreen() {
             </Text>
             <NBButton title="📂 Pick CSV / Excel / PDF file" variant="lime" loading={busy} onPress={() => void pickAndParse()} style={{ minHeight: 54 }} />
             {pickError ? (
-              <View style={{ backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.red, borderRadius: 12, padding: 10 }}>
+              <View style={{ backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.red, borderRadius: 12, padding: 10 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red }}>{pickError}</Text>
               </View>
             ) : null}
@@ -374,10 +374,9 @@ export function BulkImportScreen() {
                     <Pressable
                       onPress={() => setPickField(f.key)}
                       style={{
-                        flex: 1, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white,
+                        flex: 1, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.white,
                         paddingHorizontal: 10, paddingVertical: 10, minHeight: 46, justifyContent: 'center',
-                        shadowColor: COLORS.black, shadowOffset: { width: 2, height: 2 }, shadowOpacity: 1, elevation: 2,
-                      }}
+                        }}
                       accessibilityLabel={`Map ${f.label}`}
                     >
                       <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: col !== undefined && col >= 0 ? COLORS.black : COLORS.muted }} numberOfLines={1}>
@@ -496,14 +495,14 @@ export function BulkImportScreen() {
 
       <ModalSheet visible={pickField !== null} onClose={() => setPickField(null)} title={pickField ? `Map: ${BULK_FIELDS.find((f) => f.key === pickField)?.label}` : ''}>
         <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 380 }}>
-          <Pressable onPress={() => { if (pickField) setFieldMapping(pickField, -1); setPickField(null); }} style={{ paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: COLORS.borderSoft }}>
+          <Pressable onPress={() => { if (pickField) setFieldMapping(pickField, -1); setPickField(null); }} style={{ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borderSoft }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.muted }}>— Ignore this field —</Text>
           </Pressable>
           {(table?.headers || []).map((h, i) => (
             <Pressable
               key={`${h}-${i}`}
               onPress={() => { if (pickField) setFieldMapping(pickField, i); setPickField(null); }}
-              style={{ paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: COLORS.borderSoft, flexDirection: 'row', justifyContent: 'space-between' }}
+              style={{ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borderSoft, flexDirection: 'row', justifyContent: 'space-between' }}
             >
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black, flex: 1 }} numberOfLines={1}>{h}</Text>
               {pickField && mapping[pickField] === i ? <Text style={{ fontFamily: F.black, color: COLORS.purple }}>✓</Text> : null}

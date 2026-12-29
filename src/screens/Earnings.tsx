@@ -1,4 +1,4 @@
-// Earnings (OWNER ONLY) — sales, net profit, collected, GST separate, charts,
+// Earnings (OWNER ONLY) — sales, net profit, collected, charts,
 // top categories/parts, PDF/CSV export, daily closing. Staff never reach here.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -75,10 +75,9 @@ export function EarningsScreen() {
     setBusy(true);
     try {
       const rows: string[][] = [
-        ['Total billed (incl. GST)', inr(data.totalBilled)],
-        ['Sales (ex-GST)', inr(data.salesGross)],
+        ['Total billed', inr(data.totalBilled)],
+        ['Sales before discount', inr(data.salesGross)],
         ['Discount given', inr(data.discount)],
-        ['GST collected (separate)', inr(data.gstCollected)],
         ['Net earning (profit)', inr(data.netEarning)],
         ['Collected in period', inr(data.collected)],
         ['Pending udhaar (now)', inr(data.pendingUdhaar)],
@@ -96,9 +95,9 @@ export function EarningsScreen() {
       const topRows = data.topParts.map((p) => [p.name, p.sku, String(p.qty), inr(p.revenue), inr(p.profit)]);
       const html = `<!doctype html><html><head><meta charset="utf-8"/><style>
         *{font-family:Arial,sans-serif;color:#0A0A0A} body{margin:24px}
-        .head{border:3px solid #0A0A0A;background:#C8FF00;padding:14px} h1{margin:0;font-size:24px}
+        .head{border:1px solid #E7E7E2;border-radius:16px;background:#C8F542;padding:14px} h1{margin:0;font-size:24px}
         table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}
-        th,td{border:2px solid #0A0A0A;padding:6px 8px;text-align:left} th{background:#7B2FFF;color:#fff}
+        th,td{border:1px solid #E7E7E2;padding:6px 8px;text-align:left} th{background:#111111;color:#fff}
         </style></head><body>
         <div class="head"><h1>HASHMI — EARNINGS REPORT</h1><div>${esc(rangeLabel)} · generated ${dateFmt(Date.now())}</div></div>
         <table><tr><th>Measure</th><th>Amount</th></tr>${body}</table>
@@ -122,10 +121,9 @@ export function EarningsScreen() {
         ['measure', 'value'],
         [
           ['period', rangeLabel],
-          ['total_billed_incl_gst', data.totalBilled],
-          ['sales_ex_gst', data.salesGross],
+          ['total_billed', data.totalBilled],
+          ['sales_before_discount', data.salesGross],
           ['discount', data.discount],
-          ['gst_collected', data.gstCollected],
           ['net_earning', data.netEarning],
           ['collected', data.collected],
           ['pending_udhaar_now', data.pendingUdhaar],
@@ -170,7 +168,7 @@ export function EarningsScreen() {
   const maxCat = Math.max(1, ...(data?.byCategory.map((c) => c.revenue) || [1]));
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Earnings" subtitle={rangeLabel} onBack={store.goBack} badge={<Sticker text="OWNER" variant="black" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <Segmented
@@ -206,11 +204,11 @@ export function EarningsScreen() {
               <StatTile label="Pending Udhaar" value={inr(data.pendingUdhaar)} sub="due right now (all time)" bg={COLORS.white} fg={COLORS.black} />
             </View>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <StatTile label="GST Collected" value={inr(data.gstCollected)} sub="shown separate — not profit" bg={COLORS.white} fg={COLORS.black} />
+              <StatTile label="Discount Given" value={inr(data.discount)} sub="already deducted from billed total" bg={COLORS.white} fg={COLORS.black} />
               <StatTile label="Average Bill" value={inr(data.avgBill)} sub={prevChange === null ? 'no previous period' : `${prevChange >= 0 ? '▲' : '▼'} ${Math.abs(prevChange).toFixed(1)}% vs previous`} bg={COLORS.lime} fg={COLORS.black} />
             </View>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <StatTile label="Sales (ex-GST)" value={inr(data.salesGross)} sub={`discount given ${inr(data.discount)}`} bg={COLORS.white} fg={COLORS.black} />
+              <StatTile label="Sales (before discount)" value={inr(data.salesGross)} sub="gross of all billed lines" bg={COLORS.white} fg={COLORS.black} />
               <StatTile label="Returns" value={inr(data.returnsTotal)} sub="refunds in period" bg={COLORS.white} fg={COLORS.red} />
             </View>
 
@@ -225,7 +223,7 @@ export function EarningsScreen() {
                       <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>{m === 'Credit' ? 'Credit (udhaar given)' : m}</Text>
                       <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>{inr(amt)} · {pct}%</Text>
                     </View>
-                    <View style={{ height: 12, borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 6, backgroundColor: COLORS.white, marginTop: 3, overflow: 'hidden' }}>
+                    <View style={{ height: 12, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 6, backgroundColor: COLORS.white, marginTop: 3, overflow: 'hidden' }}>
                       <View style={{ height: '100%', width: `${pct}%`, backgroundColor: m === 'Cash' ? COLORS.lime : m === 'UPI' ? COLORS.purple : m === 'Card' ? COLORS.black : COLORS.red }} />
                     </View>
                   </View>
@@ -256,13 +254,13 @@ export function EarningsScreen() {
                 <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 130, marginTop: 10 }}>
                   {data.daily.map((d) => (
                     <View key={d.dateKey} style={{ flex: 1, alignItems: 'center', gap: 4 }}>
-                      <Text style={{ fontFamily: F.bodyBlack, fontSize: 8, color: COLORS.muted }}>{d.sales > 0 ? `₹${Math.round(d.sales / 1000)}k` : ''}</Text>
+                      <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted }}>{d.sales > 0 ? `₹${Math.round(d.sales / 1000)}k` : ''}</Text>
                       <View style={{
                         width: '70%', height: Math.max(4, Math.round((d.sales / maxDaily) * 86)),
                         backgroundColor: d.sales > 0 ? COLORS.purple : COLORS.borderSoft,
-                        borderWidth: 2, borderColor: COLORS.black, borderRadius: 5,
+                        borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 5,
                       }} />
-                      <Text style={{ fontFamily: F.bodyBold, fontSize: 8, color: COLORS.muted }}>{d.label.split(' ')[0]}</Text>
+                      <Text style={{ fontFamily: F.bodyBold, fontSize: 10, color: COLORS.muted }}>{d.label.split(' ')[0]}</Text>
                     </View>
                   ))}
                 </View>
@@ -279,7 +277,7 @@ export function EarningsScreen() {
                     <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{c.name}</Text>
                     <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted }}>{c.qty} pcs · profit {inr(c.profit)}</Text>
                   </View>
-                  <View style={{ height: 14, borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 7, backgroundColor: COLORS.white, marginTop: 4, overflow: 'hidden' }}>
+                  <View style={{ height: 14, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 7, backgroundColor: COLORS.white, marginTop: 4, overflow: 'hidden' }}>
                     <View style={{ height: '100%', width: `${Math.max(3, Math.round((c.revenue / maxCat) * 100))}%`, backgroundColor: COLORS.lime }} />
                   </View>
                   <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{inr(c.revenue)} revenue</Text>
@@ -377,7 +375,7 @@ export function EarningsScreen() {
           </NBCard>
         ) : null}
         <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted, textAlign: 'center' }}>
-          Profit = selling − purchase − discount share − refunds (+ restocked cost). GST is always reported separately, never as profit.
+          Profit = selling − purchase − discount share − refunds (+ restocked cost). Prices are plain — totals are price × qty − discount.
         </Text>
       </View>
     </ScrollView>

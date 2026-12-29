@@ -66,6 +66,8 @@ export async function linkRateStatus(url: string): Promise<RateStatus> {
   return { waitMs, reason, lastFetchAt: state.lastGlobalAt, domainLastFetchAt: domainLast };
 }
 
+const MAX_PAGE_BYTES = 2_000_000;
+
 async function fetchWithTimeout(url: string, timeoutMs: number): Promise<{ status: number; text: string; contentType: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -77,7 +79,16 @@ async function fetchWithTimeout(url: string, timeoutMs: number): Promise<{ statu
         Accept: 'text/html,application/xhtml+xml,text/plain;q=0.8',
       },
     });
+    // Refuse oversized pages before/after reading the body (hostile or
+    // runaway pages must not exhaust memory on a low-end phone).
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > MAX_PAGE_BYTES) {
+      throw new LinkFetchError('NETWORK', `Page is too large (${Math.round(declared / 1000)} KB) — enter the product details manually.`);
+    }
     const text = await res.text();
+    if (text.length > MAX_PAGE_BYTES) {
+      throw new LinkFetchError('NETWORK', 'Page is too large — enter the product details manually.');
+    }
     return { status: res.status, text, contentType: res.headers.get('content-type') || '' };
   } finally {
     clearTimeout(timer);

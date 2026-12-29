@@ -142,10 +142,9 @@ export function ScannerScreen() {
           </Pressable>
         </View>
         <View style={{
-          backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16,
+          backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
           padding: 18, marginTop: 18, gap: 10,
-          shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-        }}>
+          }}>
           <Sticker text="CAMERA PERMISSION" variant="purple" />
           <Text style={{ fontFamily: F.black, fontSize: 19, color: COLORS.black }}>
             {permission === null ? 'Checking camera…' : 'Hashmi needs the camera to scan parts'}
@@ -167,7 +166,7 @@ export function ScannerScreen() {
           <NBInput label="Type SKU / barcode / OEM" value={manual} onChangeText={setManual} placeholder="e.g. HS-BP-2041" autoCapitalize="characters" returnKeyType="go" onSubmitEditing={() => void handleCode(manual)} />
           <NBButton title="Use this code →" variant="black" disabled={!manual.trim()} onPress={() => void handleCode(manual)} />
           <NBButton title={galleryBusy ? 'Reading photo…' : 'Pick code photo from gallery'} variant="white" loading={galleryBusy} onPress={() => void handleGallery()} />
-          {error ? <View style={{ backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2 }}>
+          {error ? <View style={{ backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.red }}>{error}</Text>
             </View> : null}
         </View>
@@ -193,7 +192,7 @@ export function ScannerScreen() {
         </Pressable>
       </View>
 
-      <View style={{ flex: 1, marginHorizontal: 14, borderWidth: 3, borderColor: COLORS.black, borderRadius: 18, overflow: 'hidden', backgroundColor: COLORS.black }}>
+      <View style={{ flex: 1, marginHorizontal: 14, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 18, overflow: 'hidden', backgroundColor: COLORS.black }}>
         {cameraError ? (
           <View style={{ flex: 1, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', padding: 20, gap: 10 }}>
             <Sticker text="CAMERA ERROR" variant="red" />
@@ -221,7 +220,7 @@ export function ScannerScreen() {
               <View style={[corner, { top: 0, right: 0, borderTopWidth: 5, borderRightWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
               <View style={[corner, { bottom: 0, left: 0, borderBottomWidth: 5, borderLeftWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
               <View style={[corner, { bottom: 0, right: 0, borderBottomWidth: 5, borderRightWidth: 5, borderColor: direction === 'OUT' ? COLORS.red : COLORS.lime }]} />
-              <View style={{ position: 'absolute', left: 14, right: 14, top: '50%', height: 3, backgroundColor: direction === 'OUT' ? COLORS.red : COLORS.lime, borderWidth: 1, borderColor: COLORS.black }} />
+              <View style={{ position: 'absolute', left: 14, right: 14, top: '50%', height: 3, backgroundColor: direction === 'OUT' ? COLORS.red : COLORS.lime, borderWidth: 1, borderColor: COLORS.borderSoft }} />
             </View>
             <View style={{ marginTop: 10, backgroundColor: COLORS.black, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime }}>
@@ -240,9 +239,8 @@ export function ScannerScreen() {
       {/* Controls sheet */}
       <View style={{
         margin: 14, marginBottom: insets.bottom + 10, backgroundColor: COLORS.white,
-        borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 12, gap: 10,
-        shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4,
-      }}>
+        borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, padding: 12, gap: 10,
+        }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <View style={{ flex: 1 }}>
             <Segmented
@@ -285,7 +283,7 @@ export function ScannerScreen() {
                     hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                     android_ripple={{ color: 'rgba(255,255,255,0.3)' }}
                     accessibilityRole="button" accessibilityLabel="Remove queued code"
-                    style={{ width: 40, height: 40, borderRadius: 9, borderWidth: 2.5, borderColor: COLORS.black, backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center' }}
+                    style={{ width: 40, height: 40, borderRadius: 9, borderWidth: 1, borderColor: COLORS.borderSoft, backgroundColor: COLORS.red, alignItems: 'center', justifyContent: 'center' }}
                   >
                     <Text style={{ fontFamily: F.black, fontSize: 12, color: COLORS.white }}>✕</Text>
                   </Pressable>
@@ -308,7 +306,7 @@ export function ScannerScreen() {
           </View>
         </View>
         <NBButton title={galleryBusy ? 'Reading photo…' : '◧ Scan from gallery photo'} variant="white" loading={galleryBusy} onPress={() => void handleGallery()} />
-        {error ? <View style={{ backgroundColor: COLORS.white, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2 }}>
+        {error ? <View style={{ backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.red }}>{error}</Text>
             </View> : null}
         {req.mode === 'single' ? (
@@ -328,10 +326,10 @@ const corner = {
   position: 'absolute' as const, width: 44, height: 44, borderColor: COLORS.lime,
 };
 const closeBtn = {
-  width: 44, height: 44, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+  width: 44, height: 44, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
   backgroundColor: COLORS.red, alignItems: 'center' as const, justifyContent: 'center' as const,
 };
 const miniBtn = {
-  minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+  minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
   backgroundColor: COLORS.white, alignItems: 'center' as const, justifyContent: 'center' as const,
 };

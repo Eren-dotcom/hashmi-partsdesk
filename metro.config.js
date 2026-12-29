@@ -5,5 +5,8 @@
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
-config.resolver.assetExts = [...config.resolver.assetExts, 'gz', 'db'];
+// v1.2.1+ Feature 6: 'onnx' (MiniLM model) + 'bin' (vector sidecar) so the
+// asset requires in src/embeddingSearch.ts bundle. Placeholders ship in
+// assets/embeddings/; the fetch/generate scripts replace them.
+config.resolver.assetExts = [...config.resolver.assetExts, 'gz', 'db', 'onnx', 'bin', 'txt'];
 module.exports = config;

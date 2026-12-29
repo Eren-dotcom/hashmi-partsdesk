@@ -1,8 +1,9 @@
 // ── HASHMI · Mechanical & Car Spare Parts Inventory + Billing ─────────────────
-// Splash: approved H-gear logo + HASHMI wordmark on deep black, lime bar tied
+// Splash: approved H-gear logo + HASHMI wordmark on white, lime bar tied
 // to REAL boot stages (store.bootStage), rotating tips, honest error + retry.
-// After unlock:
-// Home / Inventory / SCAN / Billing / More floating pill nav.
+// After unlock (Option C Minimal Premium):
+// Home / Search (Catalogue) / Inventory / Billing / More minimal bottom bar.
+// Scan stays one tap away on Home, Inventory and Billing actions.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, BackHandler, Image, Pressable, Text, View } from 'react-native';
@@ -10,9 +11,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
-import { Inter_400Regular, Inter_700Bold, Inter_900Black } from '@expo-google-fonts/inter';
-import { Poppins_700Bold, Poppins_800ExtraBold, Poppins_900Black } from '@expo-google-fonts/poppins';
-import { PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold } from '@expo-google-fonts/plus-jakarta-sans';
+import { Inter_400Regular, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold, Inter_900Black } from '@expo-google-fonts/inter';
 import { HashmiProvider, useStore } from './src/store';
 import { F, HASHMI_LOGO, NBButton, Sticker } from './src/components';
 import { BOOT_STAGE_LABELS, SPLASH_TIPS, nextSplashTip, type BootStage } from './src/boot';
@@ -45,6 +44,7 @@ import { CatalogueDetailScreen } from './src/screens/CatalogueDetail';
 import { PhotoSearchScreen } from './src/screens/PhotoSearch';
 import { GarageScreen } from './src/screens/Garage';
 import { DailyClosingScreen } from './src/screens/DailyClosing';
+import { BusinessScreen } from './src/screens/Business';
 import { DeadStockScreen } from './src/screens/DeadStock';
 import { BulkImportScreen } from './src/screens/BulkImport';
 import { MovementsScreen } from './src/screens/Movements';
@@ -52,7 +52,6 @@ import { EarningsScreen } from './src/screens/Earnings';
 import { StaffScreen } from './src/screens/Staff';
 import { SettingsScreen } from './src/screens/Settings';
 import { MoreScreen } from './src/screens/More';
-import { getItemByCode } from './src/db';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -84,7 +83,7 @@ function SplashLogo({ size }: { size: number }) {
       source={HASHMI_LOGO}
       style={{
         width: size, height: size, borderRadius: size * 0.2,
-        shadowColor: COLORS.lime, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.5, shadowRadius: 22, elevation: 8,
+        shadowColor: COLORS.black, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.10, shadowRadius: 12, elevation: 2,
       }}
       resizeMode="contain"
       accessibilityLabel="Hashmi logo"
@@ -95,9 +94,9 @@ function SplashLogo({ size }: { size: number }) {
 /** Exact tagline — "Sorted" highlighted in lime + underlined, per reference. */
 function SplashTagline() {
   return (
-    <Text style={{ fontFamily: F.bodyBold, fontSize: 14, letterSpacing: 0.4, color: COLORS.white, marginTop: 6, textAlign: 'center' }}>
+    <Text style={{ fontFamily: F.bodyBold, fontSize: 14, letterSpacing: 0.4, color: COLORS.black, marginTop: 6, textAlign: 'center' }}>
       Stock • Scan • Sell •{' '}
-      <Text style={{ fontFamily: F.bodyBlack, color: COLORS.lime, textDecorationLine: 'underline' }}>Sorted</Text>
+      <Text style={{ fontFamily: F.bodyBlack, color: COLORS.black, textDecorationLine: 'underline' }}>Sorted</Text>
     </Text>
   );
 }
@@ -136,7 +135,7 @@ function SplashFeatureRow() {
 function SplashFooter({ insetsBottom }: { insetsBottom: number }) {
   return (
     <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}
-      style={{ position: 'absolute', bottom: insetsBottom + 12, left: 16, right: 16, textAlign: 'center', fontFamily: F.bodyBold, fontSize: 11, color: COLORS.white, opacity: 0.6 }}>
+      style={{ position: 'absolute', bottom: insetsBottom + 12, left: 16, right: 16, textAlign: 'center', fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black, opacity: 0.6 }}>
       {APP_VERSION_LABEL}
     </Text>
   );
@@ -154,16 +153,16 @@ function SplashStatic({ bootProgress, bootStage }: { bootProgress: number; bootS
   const width = anim.interpolate({ inputRange: [0, 1], outputRange: ['2%', '100%'] });
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.splashBg, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 30 }}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <SplashHalftoneCorners />
       <SplashLogo size={118} />
-      <Text style={{ fontFamily: F.black, fontSize: 44, color: COLORS.white, letterSpacing: 2, marginTop: 18 }}>HASHMI</Text>
+      <Text style={{ fontFamily: F.black, fontSize: 44, color: COLORS.black, letterSpacing: 2, marginTop: 18 }}>HASHMI</Text>
       <SplashTagline />
       <SplashBar progress={width} />
       <SplashProgressRow label={BOOT_STAGE_LABELS[bootStage]} pct={Math.round(bootProgress * 100)} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16, height: 26 }}>
         <Sticker text="TIP" variant="purple" />
-        <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.white }}>{SPLASH_TIPS[0]}</Text>
+        <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{SPLASH_TIPS[0]}</Text>
       </View>
       <SplashFeatureRow />
       <SplashFooter insetsBottom={insets.bottom} />
@@ -177,10 +176,10 @@ function SplashError({ message, onRetry, onContinue }: { message: string; onRetr
   const insets = useSafeAreaInsets();
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.splashBg, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 30 }}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <SplashHalftoneCorners />
       <SplashLogo size={92} />
-      <Text style={{ fontFamily: F.black, fontSize: 22, color: COLORS.white, textAlign: 'center', marginTop: 22, lineHeight: 28 }}>
+      <Text style={{ fontFamily: F.black, fontSize: 22, color: COLORS.black, textAlign: 'center', marginTop: 22, lineHeight: 28 }}>
         Couldn’t open your shop data
       </Text>
       <Text numberOfLines={4} style={{ fontFamily: F.body, fontSize: 13, color: COLORS.splashMuted, textAlign: 'center', marginTop: 8, lineHeight: 19 }}>
@@ -230,7 +229,7 @@ function AnimatedSplash({ ready, bootProgress, bootStage, onDone }: {
   const readyRef = useRef(ready);
   readyRef.current = ready;
 
-  // Hide the native splash immediately: the first animated frame (deep-black
+  // Hide the native splash immediately: the first animated frame (white
   // bg + centered approved logo) closely matches the native splash config.
   useEffect(() => {
     SplashScreen.hideAsync().catch(() => undefined);
@@ -318,7 +317,7 @@ function AnimatedSplash({ ready, bootProgress, bootStage, onDone }: {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.splashBg }}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <SplashHalftoneCorners />
       <Animated.View style={{
         flex: 1, opacity: rootOpacity, transform: [{ scale: rootScale }],
@@ -344,7 +343,7 @@ function AnimatedSplash({ ready, bootProgress, bootStage, onDone }: {
                   ],
                 }}
               >
-                <Text style={{ fontFamily: F.black, fontSize: 46, color: COLORS.white, letterSpacing: 2 }}>{ch}</Text>
+                <Text style={{ fontFamily: F.black, fontSize: 46, color: COLORS.black, letterSpacing: 2 }}>{ch}</Text>
               </Animated.View>
             );
           })}
@@ -360,7 +359,7 @@ function AnimatedSplash({ ready, bootProgress, bootStage, onDone }: {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16, height: 26 }}>
           <Sticker text="TIP" variant="purple" />
           <Animated.View style={{ opacity: tipAnim }}>
-            <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.white }}>{SPLASH_TIPS[tipIndex]}</Text>
+            <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{SPLASH_TIPS[tipIndex]}</Text>
           </Animated.View>
         </View>
         <SplashFeatureRow />
@@ -396,9 +395,10 @@ function RouteRenderer() {
     case 'Catalog': return <CatalogScreen params={params} />;
     case 'Catalogue': return <CatalogueScreen params={params} />;
     case 'CatalogueDetail': return <CatalogueDetailScreen params={params} />
-    case 'PhotoSearch': return <PhotoSearchScreen />
+    case 'PhotoSearch': return <PhotoSearchScreen params={params} />
     case 'Garage': return <GarageScreen />
     case 'DailyClosing': return <DailyClosingScreen />
+    case 'Business': return <BusinessScreen />
     case 'DeadStock': return <DeadStockScreen />;
     case 'BulkImport': return <BulkImportScreen />;
     case 'Movements': return <MovementsScreen />;
@@ -414,106 +414,55 @@ function BottomNav() {
   const insets = useSafeAreaInsets();
   const cartCount = store.cart.reduce((s, l) => s + l.qty, 0);
 
-  const globalScan = () => {
-    store.openScanner({
-      title: 'Scan · Stock. Scan. Sell.',
-      mode: 'single',
-      defaultDirection: 'IN',
-      onCode: async (code, qty, dir) => {
-        const item = await getItemByCode(code);
-        if (!item) {
-          store.closeScanner();
-          store.navigate('CodeLookup', { code });
-          store.toast('New code — fetching real details…');
-          return;
-        }
-        // Global scan = find mode: open the part. IN/OUT applied from its detail.
-        void qty; void dir;
-        store.closeScanner();
-        store.navigate('ItemDetail', { itemId: item.id });
-      },
-    });
-  };
-
-  const itemBtn = (route: string, label: string, icon: string) => {
+  // Minimal Premium bar: white surface, 1px top divider, black/lime active
+  // pill, generous touch targets. Scan intentionally lives on the Home,
+  // Inventory and Billing screens (no centre scan button in the bar).
+  const itemBtn = (route: string, label: string, icon: string, badge = 0) => {
     const active = store.route.name === route;
     return (
       <Pressable
         onPress={() => store.resetTo(route as any, {})}
         accessibilityRole="tab"
         accessibilityState={{ selected: active }}
-        accessibilityLabel={label}
-        style={({ pressed }) => ({ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', gap: 2, minHeight: 54, position: 'relative', paddingHorizontal: 1, opacity: pressed ? 0.7 : 1 })}
+        accessibilityLabel={route === 'Catalogue' ? 'Search catalogue' : label}
+        style={({ pressed }) => ({ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', gap: 2, minHeight: 56, position: 'relative', paddingHorizontal: 2, opacity: pressed ? 0.65 : 1 })}
       >
         {active ? (
           <View style={{
-            position: 'absolute', width: 46, height: 40, borderRadius: 999, backgroundColor: COLORS.lime,
+            position: 'absolute', width: 54, height: 48, borderRadius: 999, backgroundColor: COLORS.lime,
           }} />
         ) : null}
-        <Text numberOfLines={1} style={{ fontFamily: F.black, fontSize: 16, color: active ? COLORS.black : COLORS.white, zIndex: 1 }}>{icon}</Text>
-        <Text adjustsFontSizeToFit minimumFontScale={0.55} numberOfLines={1} style={{
-          fontFamily: F.bodyBlack, fontSize: 8.5, letterSpacing: 0.3, zIndex: 1, flexShrink: 1, textAlign: 'center',
-          color: active ? COLORS.black : COLORS.white,
+        <Text numberOfLines={1} style={{ fontFamily: F.black, fontSize: 17, lineHeight: 20, color: active ? COLORS.black : COLORS.muted, zIndex: 1 }}>{icon}</Text>
+        <Text adjustsFontSizeToFit minimumFontScale={0.7} numberOfLines={1} style={{
+          fontFamily: active ? F.black : F.bodyBold, fontSize: 10, lineHeight: 13, zIndex: 1, flexShrink: 1, textAlign: 'center',
+          color: active ? COLORS.black : COLORS.muted,
         }}>{label}</Text>
+        {badge > 0 ? (
+          <View style={{
+            position: 'absolute', top: 0, right: '16%', minWidth: 20, height: 20, borderRadius: 10, zIndex: 2,
+            backgroundColor: COLORS.black, borderWidth: 1, borderColor: COLORS.white,
+            alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
+          }}>
+            <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.white }}>{badge}</Text>
+          </View>
+        ) : null}
       </Pressable>
     );
   };
 
   return (
     <View style={{
-      position: 'absolute', left: 12, right: 12, bottom: insets.bottom + 10,
-      backgroundColor: COLORS.black, borderWidth: 1.5, borderColor: COLORS.black, borderRadius: 999,
-      flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, paddingVertical: 6,
-      shadowColor: COLORS.black, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.35, shadowRadius: 8, elevation: 8,
+      position: 'absolute', left: 0, right: 0, bottom: 0,
+      backgroundColor: COLORS.white, borderTopWidth: 1, borderTopColor: COLORS.borderSoft,
+      flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingTop: 6, paddingBottom: insets.bottom + 6,
+      shadowColor: COLORS.black, shadowOffset: { width: 0, height: -2 }, shadowOpacity: 0.05, shadowRadius: 6, elevation: 4,
       zIndex: 20,
     }}>
-      {itemBtn('Home', store.t('home').toUpperCase(), '⌂')}
-      {itemBtn('Inventory', store.t('inventory').toUpperCase(), '▤')}
-      <Pressable
-        onPress={globalScan}
-        android_ripple={{ color: 'rgba(10,10,10,0.25)', borderless: true }}
-        accessibilityRole="button"
-        accessibilityLabel="Scan part"
-        style={({ pressed }) => ({
-          width: 56, height: 56, borderRadius: 28, marginHorizontal: 2, marginTop: -20, flexShrink: 0,
-          backgroundColor: COLORS.lime, borderWidth: 3, borderColor: COLORS.black,
-          alignItems: 'center', justifyContent: 'center',
-          transform: [{ scale: pressed ? 0.94 : 1 }],
-          shadowColor: COLORS.purple, shadowOffset: { width: 3, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 6,
-        })}
-      >
-        <Text style={{ fontFamily: F.black, fontSize: 10, color: COLORS.black }}>◎</Text>
-        <Text style={{ fontFamily: F.black, fontSize: 12, color: COLORS.black }}>{store.t('scan').toUpperCase()}</Text>
-      </Pressable>
-      <Pressable
-        onPress={() => store.resetTo('Billing', {})}
-        accessibilityRole="tab"
-        accessibilityState={{ selected: store.route.name === 'Billing' }}
-        accessibilityLabel={store.t('billing')}
-        style={({ pressed }) => ({ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', gap: 2, minHeight: 54, position: 'relative', paddingHorizontal: 1, opacity: pressed ? 0.7 : 1 })}
-      >
-        {store.route.name === 'Billing' ? (
-          <View style={{
-            position: 'absolute', width: 46, height: 40, borderRadius: 999, backgroundColor: COLORS.lime,
-          }} />
-        ) : null}
-        <Text numberOfLines={1} style={{ fontFamily: F.black, fontSize: 16, color: store.route.name === 'Billing' ? COLORS.black : COLORS.white, zIndex: 1 }}>🛒</Text>
-        <Text adjustsFontSizeToFit minimumFontScale={0.55} numberOfLines={1} style={{
-          fontFamily: F.bodyBlack, fontSize: 8.5, letterSpacing: 0.3, zIndex: 1, flexShrink: 1, textAlign: 'center',
-          color: store.route.name === 'Billing' ? COLORS.black : COLORS.white,
-        }}>{store.t('billing').toUpperCase()}</Text>
-        {cartCount > 0 ? (
-          <View style={{
-            position: 'absolute', top: -2, right: '18%', minWidth: 22, height: 22, borderRadius: 11, zIndex: 2,
-            backgroundColor: COLORS.purple, borderWidth: 2, borderColor: COLORS.white,
-            alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
-          }}>
-            <Text style={{ fontFamily: F.black, fontSize: 10, color: COLORS.white }}>{cartCount}</Text>
-          </View>
-        ) : null}
-      </Pressable>
-      {itemBtn('Catalogue', store.t('catalogue').toUpperCase(), '📚')}
-      {itemBtn('More', store.t('more').toUpperCase(), '•••')}
+      {itemBtn('Home', store.t('home'), '⌂')}
+      {itemBtn('Catalogue', store.lang === 'hi' ? store.t('catalogue') : 'Search', '⌕')}
+      {itemBtn('Inventory', store.t('inventory'), '▤')}
+      {itemBtn('Billing', store.t('billing'), '₹', cartCount)}
+      {itemBtn('More', store.t('more'), '•••')}
     </View>
   );
 }
@@ -524,15 +473,16 @@ function Toast() {
   if (!store.toastMsg) return null;
   return (
     <View
+      pointerEvents="none"
       key={store.toastKey}
       style={{
-        position: 'absolute', left: 16, right: 16, bottom: insets.bottom + 96, zIndex: 60,
-        backgroundColor: COLORS.black, borderWidth: 3, borderColor: COLORS.lime, borderRadius: 14,
+        position: 'absolute', left: 16, right: 16, bottom: insets.bottom + 84, zIndex: 60,
+        backgroundColor: COLORS.black, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
         paddingHorizontal: 14, paddingVertical: 11,
-        shadowColor: COLORS.black, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 6, elevation: 8,
+        shadowColor: COLORS.black, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 6, elevation: 4,
       }}
     >
-      <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.lime, textAlign: 'center' }}>{store.toastMsg}</Text>
+      <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.white, textAlign: 'center' }}>{store.toastMsg}</Text>
     </View>
   );
 }
@@ -596,13 +546,10 @@ function Shell({ fontsReady }: { fontsReady: boolean }) {
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
-    PlusJakartaSans_700Bold,
-    PlusJakartaSans_800ExtraBold,
-    Poppins_700Bold,
-    Poppins_800ExtraBold,
-    Poppins_900Black,
     Inter_400Regular,
+    Inter_600SemiBold,
     Inter_700Bold,
+    Inter_800ExtraBold,
     Inter_900Black,
   });
   const fontsReady = fontsLoaded || !!fontError;

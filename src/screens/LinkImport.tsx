@@ -124,9 +124,13 @@ export function LinkImportScreen() {
         category: review.category.trim(),
         carFitment: review.fitment.trim(),
         purchasePrice: review.priceKind === 'COST' ? price : 0,
-        sellingPrice: review.priceKind === 'MRP' ? price : 0,
+        // Bug 13: an MRP/list figure is NEVER a selling price. MRP-kind
+        // goes to the mrp field only; sellingPrice stays 0 until set
+        // explicitly in Part Detail — billing can never charge list price
+        // by accident (the 1240-showing-1648 leak).
+        sellingPrice: 0,
         mrp: review.priceKind === 'MRP' ? price : 0,
-        gstRate: 18, hsn: '', warrantyMonths: 0,
+        gstRate: 0, hsn: '', warrantyMonths: 0,
         warehouse: review.warehouse.trim() || 'Main Shop',
         rack: '', shelf: '', bin: '', minStockLevel: 5,
         photoUri, notes: notesParts.join(' · '),
@@ -183,7 +187,7 @@ export function LinkImportScreen() {
   }, [url, meta, review, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Import from link"
         subtitle="Paste any supplier product URL — public metadata only"
@@ -232,7 +236,7 @@ export function LinkImportScreen() {
             <Sticker text={errorCode === 'ROBOTS' ? 'ROBOTS.TXT — STOPPED' : errorCode === 'RATE' ? 'RATE LIMITED' : 'COULD NOT FETCH'} variant="black" />
             <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.black }}>{errorMsg}</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <NBButton title="🌐 Open in browser" variant="white" onPress={() => void Linking.openURL(url.trim())} style={{ flex: 1 }} />
+              <NBButton title="🌐 Open in browser" variant="white" onPress={() => { const u = url.trim(); if (/^https?:\/\//i.test(u)) void Linking.openURL(u); else store.toast('Only http/https links can be opened here'); }} style={{ flex: 1 }} />
               <NBButton title="✎ Manual entry" variant="lime" onPress={manualEntry} style={{ flex: 1 }} />
             </View>
           </NBCard>
@@ -246,7 +250,7 @@ export function LinkImportScreen() {
               </View>
               <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
                 {meta.image ? (
-                  <Image source={{ uri: meta.image }} style={{ width: 76, height: 76, borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.bg }} resizeMode="cover" />
+                  <Image source={{ uri: meta.image }} style={{ width: 76, height: 76, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.bg }} resizeMode="cover" />
                 ) : (
                   <CategoryBadge category={meta.category || 'PART'} size={76} />
                 )}
@@ -291,7 +295,7 @@ export function LinkImportScreen() {
               <NBInput label="Fitment (cars)" value={review.fitment} onChangeText={(v) => setReview({ ...review, fitment: v })} placeholder="Only if the page stated it" />
               <View>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6, marginBottom: 4 }}>PRICE IS THE PAGE'S…</Text>
-                <Segmented options={[{ value: 'MRP', label: 'MRP (selling)' }, { value: 'COST', label: 'Cost (purchase)' }]} value={review.priceKind} onChange={(v) => setReview({ ...review, priceKind: v })} />
+                <Segmented options={[{ value: 'MRP', label: 'MRP (list price)' }, { value: 'COST', label: 'Cost (purchase)' }]} value={review.priceKind} onChange={(v) => setReview({ ...review, priceKind: v })} />
                 <NBInput label="Price ₹" value={review.price} onChangeText={(v) => setReview({ ...review, price: v })} keyboardType="decimal-pad" placeholder={meta.price ? String(meta.price) : '0'} style={{ marginTop: 8 }} />
               </View>
               <View style={{ flexDirection: 'row', gap: 8 }}>

@@ -141,17 +141,16 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, selectedLine, invoice, type, reason, refundStr, restock, replacement, store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Returns / Warranty"
         subtitle="Refund · restock · exchange"
         onBack={store.goBack}
         right={
           <Pressable onPress={scanCode} style={{
-            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
             backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>⌗ SCAN</Text>
           </Pressable>
         }
@@ -175,8 +174,8 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
               {lines.map((l) => (
                 <Pressable key={l.id} onPress={() => void pickFromLine(l)} style={{ marginTop: 8 }}>
                   <View style={{
-                    flexDirection: 'row', gap: 8, alignItems: 'center', borderWidth: 2.5, borderRadius: 11, padding: 9,
-                    borderColor: COLORS.black, backgroundColor: selectedLineId === l.id ? COLORS.lime : COLORS.white,
+                    flexDirection: 'row', gap: 8, alignItems: 'center', borderWidth: 1, borderRadius: 11, padding: 9,
+                    borderColor: COLORS.borderSoft, backgroundColor: selectedLineId === l.id ? COLORS.lime : COLORS.white,
                   }}>
                     <Text style={{ flex: 1, fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }} numberOfLines={1}>
                       {l.name} × {l.qty} sold
@@ -208,7 +207,7 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
           />
           {results.map((it) => (
             <Pressable key={it.id} onPress={() => { setItem(it); setSelectedLineId(''); setRefundStr(String(it.sellingPrice || '')); setSearch(''); setResults([]); }}>
-              <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white, padding: 9 }}>
+              <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.white, padding: 9 }}>
                 <ItemPhoto item={it} size={46} />
                 <Text style={{ flex: 1, fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }} numberOfLines={1}>
                   {it.name} · {it.sku}
@@ -270,7 +269,7 @@ export function ReturnsScreen({ params }: { params: Record<string, any> }) {
               />
               {results.map((it) => (
                 <Pressable key={it.id} onPress={() => { setReplacement(it); setSearch(''); setResults([]); }}>
-                  <View style={{ borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 11, backgroundColor: COLORS.white, padding: 9 }}>
+                  <View style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 11, backgroundColor: COLORS.white, padding: 9 }}>
                     <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }} numberOfLines={1}>
                       {it.name} · {it.sku} · {it.qty} pcs · {inr(it.sellingPrice)}
                     </Text>

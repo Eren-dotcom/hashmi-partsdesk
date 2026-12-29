@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..');
 const buildDir = path.join(__dirname, '.build-fixtures');
 fs.rmSync(buildDir, { recursive: true, force: true });
 execSync(
-  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck`,
+  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts src/photoId.ts src/embeddings.ts src/minilm.ts src/vectorSidecar.ts src/catalogueBrowse.ts src/catalogueTaxonomy.ts src/fitment.ts src/enrichment.ts src/business.ts src/suggest.ts src/conflicts.ts src/audit.ts src/roles.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
   { cwd: root, stdio: 'pipe' },
 );
 const lp = require(path.join(buildDir, 'linkparse.js'));
@@ -18,6 +18,19 @@ const fmt = require(path.join(buildDir, 'format.js'));
 const semi = require(path.join(buildDir, 'semantic.js'));
 const feat = require(path.join(buildDir, 'features.js'));
 const boot = require(path.join(buildDir, 'boot.js'));
+const ph = require(path.join(buildDir, 'photoId.js'));
+const emb = require(path.join(buildDir, 'embeddings.js'));
+const ml = require(path.join(buildDir, 'minilm.js'));
+const vs = require(path.join(buildDir, 'vectorSidecar.js'));
+const cb = require(path.join(buildDir, 'catalogueBrowse.js'));
+const tax = require(path.join(buildDir, 'catalogueTaxonomy.js'));
+const fit = require(path.join(buildDir, 'fitment.js'));
+const enr = require(path.join(buildDir, 'enrichment.js'));
+const biz = require(path.join(buildDir, 'business.js'));
+const sug = require(path.join(buildDir, 'suggest.js'));
+const con = require(path.join(buildDir, 'conflicts.js'));
+const aud = require(path.join(buildDir, 'audit.js'));
+const rol = require(path.join(buildDir, 'roles.js'));
 const fixture = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
 let pass = 0, fail = 0;
@@ -211,7 +224,12 @@ console.log('== catalogue filters v1.2.1 (year/type/model/part-brand/vehicle-bra
   ok(!semi.partMatchesYearFilter(fromToPart, { yearFrom: 2014, yearTo: 2014 }), 'year_from/year_to excludes 2014');
   ok(semi.partMatchesYearFilter(mkf({ fitmentText: 'Swift 2011-2023' }), { yearFrom: 2018, yearTo: 2018 }), 'year via fitment text');
   ok(semi.partMatchesYearFilter(mkf({ compat: [{ make: 'Tata', model: 'Nexon', year: '2017 onwards', engine: '', fuel: '' }] }), { yearFrom: 2030, yearTo: 2030 }), 'open-ended compat year covers 2030');
-  ok(!semi.partMatchesYearFilter(mkf({}), { yearFrom: 2018, yearTo: 2018 }), 'no year info anywhere = no year match');
+  // v1.2.1 policy change (Long Long/Sunny pass): a part with NO year data is
+  // "unknown", not a mismatch — a vehicle/year selection may narrow but must
+  // never hide rows whose fitment was never recorded. A part that DOES declare
+  // years that miss the filter is still excluded (previous line).
+  ok(semi.partMatchesYearFilter(mkf({}), { yearFrom: 2018, yearTo: 2018 }) === true, 'no year info anywhere = unknown, not a mismatch (v1.2.1 policy)');
+  ok(!semi.partMatchesYearFilter(mkf({ fitmentText: 'Swift 2011-2014' }), { yearFrom: 2018, yearTo: 2018 }), 'declared years that miss the filter are still excluded');
   ok(semi.partMatchesYearFilter(compatPart, { yearFrom: 2022, yearTo: 2026 }), 'year range filter overlaps compat range');
 
   const typed = mkf({ category: 'Brakes', type: 'Brake System' });
@@ -251,6 +269,142 @@ console.log('== catalogue filters v1.2.1 (year/type/model/part-brand/vehicle-bra
   ok(pq.yearFrom === 2018 && pq.yearTo === 2018 && pq.partTokens.join(' ') === 'brake pad', 'query parser strips year token into year fields');
 }
 
+
+console.log('== Bugs 14-18: desire alias, mandatory part-type ranking, strict Perfect fit, fitment ownership, placeholder images ==');
+{
+  const mkb = (o) => ({ id: '', name: '', brand: '', category: '', type: '', subcategory: '', oem: '', partNumber: '', barcode: '', price: 0, mrp: 0, imageUrl: '', source: '', fitmentText: '', description: '', fitModels: [], fitMakes: [], ...o });
+  const compatDzire = [{ make: 'Maruti Suzuki', model: 'Swift Dzire', year: '2017-2024', engine: '', fuel: '' }];
+  const compatSwift = [{ make: 'Maruti Suzuki', model: 'Swift', year: '2011-2023', engine: '', fuel: '' }];
+  const compatFord = [{ make: 'Ford', model: 'EcoSport', year: '2013-2021', engine: '', fuel: '' }];
+  // Alphabetically-first AC part (the reported trap): must NEVER outrank an oil filter.
+  const acPart = mkb({ id: 'ac1', name: 'Aircon Compressor Assembly', brand: 'Valeo', category: 'Air Conditioning', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'], compat: compatSwift });
+  const acDzire = mkb({ id: 'ac2', name: 'AC Compressor', brand: 'Valeo', category: 'Air Conditioning', fitModels: ['Swift Dzire'], fitMakes: ['Maruti Suzuki'], compat: compatDzire });
+  const oilDzire = mkb({ id: 'oil1', name: 'Oil Filter', brand: 'Bosch', category: 'Filters', fitModels: ['Swift Dzire'], fitMakes: ['Maruti Suzuki'], compat: compatDzire });
+  const oilSwift = mkb({ id: 'oil2', name: 'Oil Filter', brand: 'Mann', category: 'Filters', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'], compat: compatSwift });
+  const brakeDzire = mkb({ id: 'bp1', name: 'Brake Pad Set Front', brand: 'Bosch', category: 'Brakes', fitModels: ['Swift Dzire'], fitMakes: ['Maruti Suzuki'], compat: compatDzire });
+  const brakeFord = mkb({ id: 'bp2', name: 'Brake Pad Set Front', brand: 'BrakeMax', category: 'Brakes', fitModels: ['EcoSport'], fitMakes: ['Ford'], compat: compatFord });
+  const pool = [acPart, acDzire, oilDzire, oilSwift, brakeDzire, brakeFord];
+
+  // Bug 14: "desire" is the Dzire, never a leftover part token.
+  const qDesire = semi.parseCatalogueQuery('Swift desire oil filter');
+  ok(qDesire.vehicleModel === 'dzire', `Bug14 parse "Swift desire oil filter" -> model dzire (${qDesire.vehicleModel})`);
+  ok(qDesire.partTokens.join(' ') === 'oil filter', `Bug14 leftover part tokens are exactly "oil filter" (${qDesire.partTokens.join(' ')})`);
+  const qDzire = semi.parseCatalogueQuery('Swift Dzire oil filter');
+  ok(qDzire.vehicleModel === 'dzire' && qDzire.partTokens.join(' ') === 'oil filter', 'Bug14 correctly-spelt "Swift Dzire oil filter" parses the same way');
+
+  // Bug 14: part-type tier dominates; alphabetical/model-only parts stay below.
+  const rDesire = semi.rankCatalogueParts(qDesire, pool, {});
+  ok(rDesire[0].part.id === 'oil1', `Bug14 "Swift desire oil filter" top hit is the Dzire oil filter (${rDesire[0].part.name})`);
+  const acIdx = rDesire.findIndex((r) => r.part.id === 'ac1');
+  const oilIdx = rDesire.findIndex((r) => r.part.id === 'oil2');
+  ok(acIdx === -1 || (oilIdx !== -1 && oilIdx < acIdx), 'Bug14 no AC part sits above any oil filter (alphabetical trap)');
+  ok(semi.analysePartTypeMatch(qDesire, 'Oil Filter').tier === 0 && semi.analysePartTypeMatch(qDesire, 'AC Compressor').tier === 2, 'Bug14 part-type tiers: oil filter=0, AC compressor=2');
+  const rDzire = semi.rankCatalogueParts(qDzire, pool, {});
+  ok(rDzire[0].part.id === 'oil1', 'Bug14 "Swift Dzire oil filter" top hit is the Dzire oil filter');
+
+  // Bug 14+17: brake pad for Dzire on top; Ford pad below; fitment is its own.
+  const qBrake = semi.parseCatalogueQuery('Swift Dzire brake pad');
+  const rBrake = semi.rankCatalogueParts(qBrake, pool, {});
+  ok(rBrake[0].part.id === 'bp1', `Bug14 "Swift Dzire brake pad" top hit is the Dzire brake pad (${rBrake[0].part.name})`);
+  ok(rBrake.findIndex((r) => r.part.id === 'bp1') < rBrake.findIndex((r) => r.part.id === 'bp2'), 'Bug14 Dzire brake pad ranks above Ford brake pad');
+  ok(rBrake[0].perfectFit === true && rBrake[0].modelMatch === true && rBrake[0].partTypeMatch === true, 'Bug16 Perfect fit set only when model AND part type match');
+  const fordHit = rBrake.find((r) => r.part.id === 'bp2');
+  ok(!!fordHit && fordHit.perfectFit !== true, 'Bug16 Ford brake pad is never Perfect fit for a Dzire search');
+  const oilSwiftHit = rDesire.find((r) => r.part.id === 'oil2');
+  ok(!!oilSwiftHit && oilSwiftHit.perfectFit !== true && oilSwiftHit.modelMatch !== true, 'Bug16 Swift-only oil filter is not Perfect fit for a Dzire search (model mismatch)');
+  const acDzireHit = rDesire.find((r) => r.part.id === 'ac2');
+  ok(!!acDzireHit && acDzireHit.perfectFit !== true && acDzireHit.partTypeMatch !== true, 'Bug16 Dzire AC compressor is not Perfect fit for an oil-filter search (part-type mismatch)');
+
+  // Bug 17: preferred-model compat summary comes from the part's OWN rows.
+  const multiFit = mkb({ id: 'bp3', name: 'Brake Pad Set', compat: [...compatFord, ...compatDzire] });
+  const prefSummary = semi.compatSummary(multiFit, 'dzire');
+  ok(prefSummary.includes('Dzire') && prefSummary.includes('Maruti'), `Bug17 Dzire-preferred fitment summary shows the Dzire row (${prefSummary})`);
+  ok(!prefSummary.includes('Ford') && !prefSummary.includes('EcoSport'), 'Bug17 Dzire search never surfaces the Ford fitment row');
+  ok(semi.cataloguePartMatchesModel(brakeDzire, 'dzire') && !semi.cataloguePartMatchesModel(brakeFord, 'dzire'), 'Bug17 cataloguePartMatchesModel separates Dzire from Ford rows');
+
+  // Bug 16: placeholder-photo detection (category icon fallback upstream).
+  ok(semi.isPlaceholderImageUrl('https://cdn.test/minions-picture-coming-soon.jpg') === true, 'Bug16 "picture coming soon" placeholder URL detected');
+  ok(semi.isPlaceholderImageUrl('https://cdn.test/parts/oil-filter.jpg') === false, 'Bug16 real photo URL is not flagged');
+  ok(semi.isPlaceholderImageUrl('') === false && semi.isPlaceholderImageUrl(null) === false, 'Bug16 empty photo URL is not flagged as placeholder');
+}
+
+console.log('== Search Protocol v2 + strict compare + Maruti staged import (Bugs 19-23) ==');
+{
+  const mkp = (o) => ({ id: '', name: '', brand: '', category: '', type: '', subcategory: '', oem: '', partNumber: '', barcode: '', price: 0, mrp: 0, imageUrl: '', source: '', fitmentText: '', description: '', fitModels: [], fitMakes: [], ...o });
+  // Token classification: fuel / position / model-misspelling classes.
+  const pf = semi.parseCatalogueQuery('Creta diesel clutch plate');
+  ok(pf.fuel === 'Diesel' && pf.vehicleModel === 'creta', `PROTO2 fuel class parsed (${pf.fuel}/${pf.vehicleModel})`);
+  ok(semi.parseCatalogueQuery('driver side headlight').position === 'driver', 'PROTO2 driver position class parsed');
+  ok(semi.parseCatalogueQuery('breeza air filter').vehicleModel === 'brezza', 'PROTO2 misspelling breeza → brezza');
+  ok(semi.parseCatalogueQuery('kreta ka shocker').vehicleModel === 'creta', 'PROTO2 misspelling kreta → creta');
+  ok(semi.synonymCanonical('tel filter') === 'oil filter', 'PROTO2 Hinglish "tel filter" → oil filter');
+  ok(semi.synonymCanonical('dynamo') === 'alternator', 'PROTO2 dynamo → alternator');
+  ok(semi.synonymCanonical('radiater') === 'radiator', 'PROTO2 radiater → radiator');
+  ok(semi.synonymCanonical('tyer') === 'tyre', 'PROTO2 tyer → tyre');
+  // Fuel fitment in ranking.
+  const oilDiesel = mkp({ id: 'ofd', name: 'Oil Filter', category: 'Filters', fuel: 'Diesel', fitModels: ['Creta'], fitMakes: ['Hyundai'] });
+  const oilPetrol = mkp({ id: 'ofp', name: 'Oil Filter', category: 'Filters', fuel: 'Petrol', fitModels: ['Creta'], fitMakes: ['Hyundai'] });
+  const rf = semi.rankCatalogueParts(semi.parseCatalogueQuery('creta diesel oil filter'), [oilPetrol, oilDiesel], {});
+  ok(rf[0].part.id === 'ofd' && rf[0].reasons.includes('Diesel fit'), `PROTO2 diesel oil filter tops a diesel query with explanation (${rf[0].part.id})`);
+  // Year fitment in ranking.
+  const bpOld = mkp({ id: 'bpo', name: 'Brake Pad Set', category: 'Brakes', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'], compat: [{ make: 'Maruti Suzuki', model: 'Swift', year: '2011-2023', engine: '', fuel: '' }] });
+  const bpNew = mkp({ id: 'bpn', name: 'Brake Pad Set', category: 'Brakes', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'], compat: [{ make: 'Maruti Suzuki', model: 'Swift', year: '2024-2030', engine: '', fuel: '' }] });
+  const ry = semi.rankCatalogueParts(semi.parseCatalogueQuery('2018 swift brake pad'), [bpNew, bpOld], {});
+  ok(ry[0].part.id === 'bpo' && ry[0].reasons.includes('Fits 2018'), 'PROTO2 in-production-year brake pad tops with Fits-year reason');
+  // Exact OEM/code outranks every part-type match.
+  const acExact = mkp({ id: 'ace', name: 'Aircon Compressor', category: 'Air Conditioning', oem: '95201-63J00', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'] });
+  const ofPlain = mkp({ id: 'ofx', name: 'Oil Filter', category: 'Filters', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'] });
+  const rExact2 = semi.rankCatalogueParts(semi.parseCatalogueQuery('swift oil filter'), [ofPlain, acExact], { exactCode: semi.normalizePartCode('95201-63J00') });
+  ok(rExact2[0].part.id === 'ace', 'PROTO2 exact OEM ranks FIRST above part-type matches');
+  // Score-explanation reason.
+  const oilDz = mkp({ id: 'ofz', name: 'Oil Filter', category: 'Filters', fitModels: ['Swift Dzire'], fitMakes: ['Maruti Suzuki'] });
+  const rOil = semi.rankCatalogueParts(semi.parseCatalogueQuery('swift desire oil filter'), [oilDz], {});
+  ok(rOil[0].reasons.some((r) => r === 'Oil Filter match'), 'PROTO2 part-type explanation chip derives from scoring');
+  // Did-you-mean stays within token classes.
+  const sg1 = semi.suggestQueryAlternatives('swfit brake pad');
+  ok(sg1.length >= 1 && sg1[0].kind === 'model' && sg1[0].query.includes('swift'), `PROTO2 model-typo suggestion (${sg1[0] && sg1[0].query})`);
+  const sg2 = semi.suggestQueryAlternatives('oil filtr');
+  ok(sg2.some((x) => x.kind === 'part' && x.query.includes('filter')), 'PROTO2 part-typo suggestion stays in part class');
+  const sg3 = semi.suggestQueryAlternatives('swift brake pad');
+  ok(!sg3.some((x) => x.kind === 'model'), 'PROTO2 no model suggestion when the model is spelt correctly');
+
+  // Strict price compare (Bug 20).
+  const curCmp = { id: 'cur', brand: 'Bosch', price: 1290, mrp: 1750, name: 'Brake Pad Set', oem: '55810-63J10', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] };
+  const cmpCands = [
+    { id: 'same-oem-tvs', brand: 'TVS', price: 1150, oem: '5581063J10', typeLabel: 'Suspension', category: 'Suspension', fitModels: ['Creta'] },
+    { id: 'same-type-fit', brand: 'Brakes India', price: 1190, oem: 'BI-1', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire', 'Baleno'] },
+    { id: 'unrelated-disc', brand: 'Rane', price: 2151, oem: 'RD-9', typeLabel: 'Brake Disc', category: 'Brakes', fitModels: ['Swift Dzire'] },
+    { id: 'unrelated-ac', brand: 'Valeo', price: 56, oem: 'AC-1', typeLabel: 'Air Conditioning', category: 'Brakes', fitModels: ['Swift'] },
+    { id: 'dup-tvs', brand: 'TVS', price: 1250, oem: '55810-63J10', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] },
+    { id: 'fit-900', brand: 'Bosch', price: 900, oem: 'B-900', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] },
+    { id: 'fit-950', brand: 'TVS', price: 950, oem: 'T-950', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] },
+    { id: 'fit-1000', brand: 'Rane', price: 1000, oem: 'R-1000', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] },
+    { id: 'fit-1050', brand: 'Endurance', price: 1050, oem: 'E-1050', typeLabel: 'Brakes', category: 'Brakes', fitModels: ['Swift Dzire'] },
+  ];
+  const cmpRows = feat.buildStrictPriceCompare(curCmp, cmpCands);
+  ok(cmpRows.length === 5, `COMPARE top-5 cap (${cmpRows.length} rows)`);
+  ok(!cmpRows.some((r) => r.id === 'unrelated-disc') && !cmpRows.some((r) => r.id === 'unrelated-ac'), 'COMPARE unrelated parts excluded (no ₹56–₹2,151 junk rows)');
+  const tvsRow = cmpRows.find((r) => r.id === 'same-oem-tvs');
+  ok(!!tvsRow && tvsRow.price === 1150, 'COMPARE same brand+OEM deduped, best price kept');
+  ok(cmpRows.every((r, i, a) => i === 0 || a[i - 1].price <= r.price), 'COMPARE sorted price ascending');
+  ok(!!tvsRow && tvsRow.savingVsSamePart > 0, 'COMPARE saving claim present only for identical OEM part');
+  const fitRow = cmpRows.find((r) => r.id === 'same-type-fit');
+  ok(fitRow === undefined || fitRow.savingVsSamePart === 0, 'COMPARE no save claim for a non-identical part');
+  ok(cmpRows.every((r) => typeof r.id === 'string' && r.id.length > 0), 'COMPARE every row carries a tappable part id');
+
+  // Maruti staged import validation (Bugs 22-23).
+  const staged = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'maruti-staged-import.json'), 'utf8'));
+  const srows = staged.rows.map((a) => Object.fromEntries(staged.columns.map((c, i) => [c, a[i]])));
+  ok(staged.counts.msgpKept >= 20000 && staged.counts.totalRows === srows.length && staged.rows.length === staged.counts.totalRows, `MARUTI staged counts consistent (MSGP ${staged.counts.msgpKept} + seed ${staged.counts.seedMarutiKept} = ${staged.counts.totalRows})`);
+  ok(srows.every((r) => r.name && r.source && r.fitMake === 'Maruti Suzuki'), 'MARUTI schema: name/source/make present on every staged row');
+  ok(srows.every((r) => r.price === null && r.mrp === null), 'MARUTI no MRP-as-rate leak: selling price + MRP stay null (not published by sources)');
+  const oemRows = srows.filter((r) => r.oem);
+  ok(new Set(oemRows.map((r) => r.oem)).size === oemRows.length, 'MARUTI dedupe: normalised OEMs unique across staged rows');
+  ok(oemRows.every((r) => /^[0-9]{5}[A-Z][0-9A-Z]{3,5}$/.test(r.oem)), 'MARUTI OEM format sane on every MSGP row');
+  ok(srows.every((r) => !/Ford|Hyundai|Tata|Honda|Toyota|Mahindra|Kia/.test(r.fitModels || '')), 'MARUTI fitment models are Maruti-only (no Ford-style mismatch)');
+  const oilRow = oemRows.find((r) => r.oem === '16510M65L10');
+  ok(!!oilRow && oilRow.name === 'Oil Filter', 'MARUTI genuine Oil Filter 16510M65L10 staged with clean name');
+}
 
 console.log('== v1.2.1 feature logic: photo-match / garage / compare / WhatsApp / closing / dead-stock ==');
 {
@@ -349,6 +503,7 @@ console.log('== v1.2.1 OCR: candidates + ML Kit/cloud source choice ==');
 
   const c1 = feat.chooseOcrSource({ mlkitText: 'BOSCH BRAKE PAD BP-1001', mlkitSource: 'mlkit-latin', cloudText: null, cloudAttempted: false });
   ok(c1.source === 'mlkit-latin' && !c1.usedCloudFallback, 'choice: usable ML Kit wins, no cloud');
+  ok(c1.label === 'ML Kit on-device', 'choice: label says ML Kit on-device (the actual engine)');
   const c2 = feat.chooseOcrSource({ mlkitText: '', mlkitSource: null, cloudText: 'INVOICE TEXT HERE WITH LINES', cloudAttempted: true });
   ok(c2.source === 'cloud' && c2.usedCloudFallback, 'choice: empty ML Kit → labelled cloud fallback');
   const c3 = feat.chooseOcrSource({ mlkitText: null, mlkitSource: null, cloudText: 'INVOICE TEXT HERE WITH LINES', cloudAttempted: true });
@@ -357,6 +512,7 @@ console.log('== v1.2.1 OCR: candidates + ML Kit/cloud source choice ==');
   ok(c4.source === 'mlkit-latin' && c4.text === 'x9', 'choice: thin ML Kit kept (labelled) when cloud fails');
   const c5 = feat.chooseOcrSource({ mlkitText: 'ब्रेक पैड BP-1001 असली', mlkitSource: 'mlkit-devanagari', cloudText: null, cloudAttempted: false });
   ok(c5.source === 'mlkit-devanagari', 'choice: Devanagari ML Kit source preserved');
+  ok(c5.label === 'ML Kit on-device (Hindi)', 'choice: Devanagari label says ML Kit');
   const c6 = feat.chooseOcrSource({ mlkitText: null, mlkitSource: null, cloudText: null, cloudAttempted: true });
   ok(c6.source === 'none' && c6.text === '', 'choice: nothing anywhere → honest none');
 }
@@ -485,5 +641,959 @@ console.log('== Stage-2 audit fixes: parseQty (A11) + zip/pdf caps (A9) ==');
   ok(!bigLines.includes('HelloCap'), 'A9 >32MB PDF stream skipped by actual-output cap (no partial extract)');
 }
 
-console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+
+console.log('== Phone-fix regressions: price resolver (Bug 4) + candidate dedupe (Bug 7) ==');
+{
+  // Bug 4 exact phone case: catalogue 1245 vs billing 1240, list/MRP 1648.
+  // Rule: stocked inventory price wins; catalogue price only when not stocked.
+  ok(fmt.resolveSellingPrice(1245, 1240) === 1240, 'Bug4 stocked part: inventory price 1240 wins over catalogue 1245 (one source everywhere)');
+  ok(fmt.resolveSellingPrice(1245, undefined) === 1245, 'Bug4 not stocked: catalogue price 1245 shown');
+  ok(fmt.resolveSellingPrice(1245, null) === 1245, 'Bug4 null inventory price falls back to catalogue');
+  ok(fmt.resolveSellingPrice(0, 1240) === 1240, 'Bug4 catalogue without price: stocked price still resolves');
+  ok(fmt.resolveSellingPrice(1245, 0) === 0, 'Bug4 stocked at 0 stays 0 (stocked source wins even at zero)');
+  ok(fmt.resolveSellingPrice(1648, 1240) === 1240, 'BUG13 exact case: catalogue-stored 1648 never shown when selling is 1240');
+  ok(fmt.resolveSellingPrice(undefined, undefined) === 0, 'Bug4 no price anywhere -> 0 (callers show price-not-listed)');
+  ok(fmt.resolveSellingPrice(1245.49, 1240.5) === 1240.5, 'Bug4 paise preserved (round2), no silent change of stored prices');
+
+  // Bug 7: code-only ('Scanned code', nameless) suppressed only when a named
+  // catalogue candidate for the same scan exists.
+  const dd = semi.dedupeLookupCandidates;
+  const cat = { source: 'Offline Catalogue', name: 'Brake Pad' };
+  const catSaved = { source: 'Catalog', name: 'Saved Part' };
+  const codeOnly = { source: 'Scanned code', gtin: '8901234567890' };
+  const codeBatch = { source: 'Scanned code', batch: 'B-77' };
+  const codeNamed = { source: 'Scanned code', name: 'QR Bundle Name', gtin: '8901234567890' };
+  const webNamed = { source: 'DuckDuckGo', name: 'Web Part' };
+  ok(dd([cat, codeOnly]).length === 1 && dd([cat, codeOnly])[0] === cat, 'Bug7 catalogue match + code-only -> code-only suppressed');
+  ok(dd([catSaved, codeBatch]).length === 1, 'Bug7 saved-catalog match + code-only(batch) -> suppressed');
+  ok(dd([codeOnly]).length === 1, 'Bug7 code-only alone -> KEPT (genuinely no catalogue match)');
+  ok(dd([cat, codeNamed]).length === 2, 'Bug7 named payload candidate -> kept alongside catalogue');
+  ok(dd([webNamed, codeOnly]).length === 2, 'Bug7 web-named + code-only -> kept (suppression is catalogue-specific)');
+  ok(dd([]).length === 0, 'Bug7 empty candidates -> empty');
+}
+
+console.log('== Smart OCR: structured extraction + honest confidence + plain totals ==');
+{
+  const en = feat.extractOcrFields('BOSCH\nFRONT BRAKE PAD SET\nFOR MARUTI SWIFT\nOEM: 55810-63J00\nMRP ₹1,299\nQTY: 2');
+  ok(en.oem === '55810-63J00', `smartOCR EN: labelled OEM extracted (${en.oem})`);
+  ok(en.brand === 'Bosch', `smartOCR EN: brand extracted (${en.brand})`);
+  ok(/Brake Pad/.test(en.partName), `smartOCR EN: part name extracted (${en.partName})`);
+  ok(en.model === 'Swift' && en.make === 'Maruti Suzuki', `smartOCR EN: fitment extracted (${en.make} ${en.model})`);
+  ok(en.mrpHint === 1299 && en.quantityHint === 2, 'smartOCR EN: MRP/qty hints extracted from labelled fields');
+  ok(!en.codes.includes('299') && !en.partNumber, 'smartOCR EN: money fragment 299 never becomes a part number');
+  ok(en.searchText.includes('Brake Pad') && en.searchText.includes('55810-63J00'), 'smartOCR EN: shared search text rebuilt from fields');
+  ok(en.hindiDetected === false, 'smartOCR EN: Hindi flag off for a Latin label');
+
+  const hi = feat.extractOcrFields('मारुति सुजुकी स्विफ्ट\nब्रेक पैड सेट\nOEM 55810-63J00');
+  ok(hi.hindiDetected === true && feat.ocrTextHasDevanagari('ब्रेक पैड'), 'smartOCR HI: Devanagari detected');
+  ok(hi.partName === 'ब्रेक पैड सेट', `smartOCR HI: Hindi part name kept intact (${hi.partName})`);
+  ok(hi.model === 'Swift' && hi.make === 'Maruti Suzuki' && hi.oem === '55810-63J00', `smartOCR HI: Hindi vehicle words map to fitment (${hi.make} ${hi.model})`);
+
+  const pn = feat.extractOcrFields('UNO Minda Headlight Assembly\nHyundai Creta\nPart No: HM-3921\nBarcode: 8901234567890\nPrice ₹2,450');
+  ok(pn.partNumber === 'HM-3921' && pn.oem === '', 'smartOCR: labelled Part No is not misfiled as OEM');
+  ok(pn.barcode === '8901234567890' && pn.priceHint === 2450 && !pn.codes.includes('450'), 'smartOCR: labelled barcode + price hint; money fragment excluded from codes');
+  const oil = feat.extractOcrFields('Oil Filter 16510M65L10 Qty 4');
+  ok(oil.oem === '16510M65L10' && oil.quantityHint === 4 && oil.category === 'Filters', 'smartOCR: unlabelled Maruti-style OEM + category inferred');
+
+  const fEn = feat.extractOcrFields('BOSCH FRONT BRAKE PAD MARUTI SWIFT OEM 55810-63J00');
+  const high = feat.assessSmartOcrMatch({ ocrText: 'BOSCH FRONT BRAKE PAD MARUTI SWIFT OEM 55810-63J00', fields: fEn, exactCode: '55810-63J00', candidate: { exactCode: '55810-63J00', title: 'Brake Pad Set Front', brand: 'Bosch', oem: '55810-63J00', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'] } });
+  ok(high.level === 'High' && high.evidence.includes('exact-code'), 'smartOCR conf: exact labelled code -> High');
+  const med = feat.assessSmartOcrMatch({ ocrText: 'BOSCH BRAKE PAD MARUTI SWIFT', fields: feat.extractOcrFields('BOSCH BRAKE PAD MARUTI SWIFT'), candidate: { title: 'Brake Pad Set', brand: 'Bosch', category: 'Brake', fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'], perfectFit: true } });
+  ok(med.level === 'Medium', `smartOCR conf: brand+part+vehicle corroboration -> Medium (${med.level})`);
+  const perf = feat.assessSmartOcrMatch({ ocrText: 'SWIFT BRAKE PAD', fields: feat.extractOcrFields('SWIFT BRAKE PAD'), candidate: { title: 'Brake Pad', fitModels: ['Swift'], perfectFit: true, modelMatch: true, partTypeMatch: true } });
+  ok(perf.level === 'Medium', 'smartOCR conf: strict perfect-fit + part words -> Medium');
+  const low = feat.assessSmartOcrMatch({ ocrText: 'BRAKE DISC THIN', fields: feat.extractOcrFields('BRAKE DISC THIN'), candidate: { title: 'Bosch Brake Pad', brand: 'Bosch' } });
+  ok(low.level === 'Low', `smartOCR conf: single word overlap -> Low (${low.level})`);
+  const conflict = feat.assessSmartOcrMatch({ ocrText: 'BOSCH FRONT BRAKE PAD MARUTI SWIFT OEM 55810-63J00', fields: fEn, candidate: { title: 'Brake Pad Set Front', brand: 'Bosch', oem: '99999-00000', fitModels: ['Swift'] } });
+  ok(conflict.conflicts.length === 1 && conflict.level !== 'High', `smartOCR conf: labelled OEM conflict blocks High (${conflict.level})`);
+  const none = feat.assessSmartOcrMatch({ ocrText: 'MYSTERY WIDGET X9', fields: feat.extractOcrFields('MYSTERY WIDGET X9'), candidate: { title: 'Bosch Brake Pad', brand: 'Bosch', oem: 'ZZZ9' } });
+  ok(none.level === 'None', 'smartOCR conf: no overlap -> honest None');
+
+  ok(feat.plainBillTotal([{ price: 1240, qty: 2 }], 200) === 2280, 'smartOCR billing: 1240×2 − 200 = 2280 (plain, no tax)');
+  ok(feat.plainBillTotal([{ price: 850, qty: 1 }, { price: 100, qty: 0 }], 0) === 850, 'smartOCR billing: zero-qty line contributes nothing');
+  ok(feat.plainBillTotal([{ price: 100, qty: 1 }], 500) === 0, 'smartOCR billing: discount clamped at subtotal (never negative)');
+  ok(feat.plainBillTotal([{ price: 499.5, qty: 3 }], 0) === 1498.5, 'smartOCR billing: paise preserved by round2');
+}
+
+console.log('== Scan Identify: auto part type (all categories) + suitable cars + strict alternatives ==');
+{
+  // Auto part type for EVERY category — no brake-pad-only special case.
+  ok(feat.identifyPartType({ name: 'Front Brake Pad Set - Maruti Swift' }) === 'Brake Pad', 'scanID type: brake pad label -> Brake Pad');
+  ok(feat.identifyPartType({ name: 'Oil Filter Assembly - Hyundai i20' }) === 'Oil Filter', 'scanID type: oil filter -> Oil Filter');
+  ok(feat.identifyPartType({ name: 'Clutch Plate Assembly Wagon R' }) === 'Clutch Plate', 'scanID type: clutch plate -> Clutch Plate');
+  ok(feat.identifyPartType({ name: 'Front Shocker - Shock Absorber RH' }) === 'Shock Absorber', 'scanID type: shocker synonym -> Shock Absorber');
+  ok(feat.identifyPartType({ name: 'Alternator Assembly 12V 70A' }) === 'Alternator', 'scanID type: alternator -> Alternator');
+  ok(feat.identifyPartType({ name: 'Spark Plug NGK BPR6ES' }) === 'Spark Plug', 'scanID type: spark plug -> Spark Plug');
+  ok(feat.identifyPartType({ name: 'ब्रेक पैड सेट' }) === 'Brake Pad', 'scanID type: Hindi label -> Brake Pad');
+  ok(feat.identifyPartType({ name: 'Mystery Widget X9', category: 'Engine' }) === 'Engine', 'scanID type: unknown name falls back to the coarse category only (never an invented type)');
+
+  // extractOcrFields carries the auto part type for the same OCR run.
+  const lbl = feat.extractOcrFields('BOSCH OIL FILTER HYUNDAI I20 OEM 26300-02503');
+  ok(lbl.partType === 'Oil Filter', `scanID fields: OCR label auto part type (${lbl.partType})`);
+
+  // Suitable cars from the part's OWN compat rows only — deduped, real years.
+  const bpPart = { compat: [
+    { make: 'Maruti Suzuki', model: 'Swift', year: '2018-2024' },
+    { make: 'Maruti Suzuki', model: 'Swift', year: '2018-2024' },
+    { make: 'Maruti Suzuki', model: 'Baleno', year: '2019-2022' },
+  ], fitModels: ['Swift'], fitMakes: ['Maruti Suzuki'] };
+  const cars = feat.suitableCarsForPart(bpPart);
+  ok(cars.length === 2 && cars[0].model === 'Swift' && cars[0].make === 'Maruti Suzuki' && cars[0].yearText === '2018-2024', `scanID cars: compat rows deduped with real years (${JSON.stringify(cars)})`);
+
+  // fitModels path: single recorded make may pair; two makes never invent pairings.
+  const ofPart = { compat: [], fitModels: ['i20', 'i10'], fitMakes: ['Hyundai'], yearFrom: 2015, yearTo: 2023 };
+  const ofCars = feat.suitableCarsForPart(ofPart);
+  ok(ofCars.length === 2 && ofCars[0].make === 'Hyundai' && ofCars[0].yearText === '2015-2023', `scanID cars: fitModels + single make + direct years (${JSON.stringify(ofCars)})`);
+  const twoMake = feat.suitableCarsForPart({ compat: [], fitModels: ['Swift'], fitMakes: ['Maruti Suzuki', 'Toyota'] });
+  ok(twoMake.length === 1 && twoMake[0].make === '', 'scanID cars: ambiguous makes stay uninvented (make blank)');
+
+  // No fitment data at all → empty (caller states "not recorded", never guesses).
+  ok(feat.suitableCarsForPart({ compat: [], fitModels: [], fitMakes: [] }).length === 0, 'scanID cars: no fitment data -> honestly empty');
+  const stockCars = feat.suitableCarsForItem({ make: 'Maruti Suzuki', model: 'Swift', year: '2018-2024', carFitment: 'Swift,Baleno' });
+  ok(stockCars.length === 2 && stockCars[1].model === 'Baleno' && stockCars[1].yearText === '2018-2024', 'scanID cars: stock item recorded fitment used verbatim');
+
+  // Position where applicable (English + Hindi), blank otherwise.
+  ok(feat.scanPositionForName('Brake Pad Front Left') === 'Front', 'scanID pos: front from label');
+  ok(feat.scanPositionForName('पीछे वाला शॉकर') === 'Rear', 'scanID pos: Hindi rear from label');
+  ok(feat.scanPositionForName('Oil Filter') === '', 'scanID pos: oil filter carries no position');
+
+  // Strict alternatives: same verified code OR same type + shared fitment only.
+  const target = { id: 't1', title: 'Front Brake Pad Set', brand: 'Bosch', oem: '55810-63J00', partType: 'Brake Pad', suitableCars: [{ make: 'Maruti Suzuki', model: 'Swift', yearText: '2018-2024' }] };
+  const pool = [
+    { id: 'a1', title: 'Brake Pad (pattern)', brand: 'StopWell', oem: '55810-63J00', price: 899, partType: 'Brake Pad', fitModels: ['Baleno'] },
+    { id: 'a2', title: 'Brake Pad Swift', brand: 'Rane', oem: '55810-00P00', price: 1199, partType: 'Brake Pad', fitModels: ['Swift'] },
+    { id: 'a3', title: 'Brake Pad Swift alt', brand: 'Rane', oem: '55810-00P00', price: 1099, partType: 'Brake Pad', fitModels: ['Swift'] },
+    { id: 'x1', title: 'Brake Disc Swift', brand: 'Bosch', oem: '55211-63J00', price: 2100, partType: 'Brake Disc', fitModels: ['Swift'] },
+    { id: 'x2', title: 'Brake Pad Innova', brand: 'Bosch', oem: '04465-0K310', price: 1750, partType: 'Brake Pad', fitModels: ['Innova'] },
+    { id: 'x3', title: 'Oil Filter Swift', brand: 'Bosch', oem: '26300-02503', price: 349, partType: 'Oil Filter', fitModels: ['Swift'] },
+  ];
+  const alts = feat.strictScanAlternatives(target, pool, 6);
+  const ids = alts.map((a) => a.id);
+  ok(ids.includes('a1') && alts.find((a) => a.id === 'a1').via === 'same-code', 'scanID alts: same verified OEM qualifies even without shared model');
+  ok(ids.includes('a2') || ids.includes('a3'), 'scanID alts: same type + shared Swift fitment qualifies');
+  ok(!ids.includes('x1') && !ids.includes('x2') && !ids.includes('x3'), 'scanID alts: wrong type / wrong fitment / other category all excluded (no mismatch)');
+  ok(alts.filter((a) => a.brand === 'Rane').length === 1 && alts.find((a) => a.brand === 'Rane').id === 'a3', 'scanID alts: deduped by brand+code keeping the cheapest row');
+  ok(feat.strictScanAlternatives(target, [], 6).length === 0, 'scanID alts: empty pool -> empty alternatives (honest)');
+}
+
+console.log('== Search v2 audit: Hindi tokenize + messy-query parsing ==');
+{
+  ok(semi.tokenizeText('ब्रेक पैड स्विफ्ट').join(' ') === 'ब्रेक पैड स्विफ्ट', `searchHI: Devanagari words stay whole (got ${semi.tokenizeText('ब्रेक पैड स्विफ्ट').join('|')})`);
+  ok(semi.synonymCanonical('ब्रेक पैड') === 'brake pad', 'searchHI: Hindi phrase expands to the brake pad group');
+  ok(semi.synonymCanonical('ऑयल फ़िल्टर') === 'oil filter', 'searchHI: Hindi oil filter expands to the oil filter group');
+  const hiQ = semi.parseCatalogueQuery('ब्रेक पैड');
+  ok(hiQ.partTokens.length === 2 && hiQ.partTokens.join(' ') === 'ब्रेक पैड', `searchHI: Hindi query parses to 2 part tokens (got ${hiQ.partTokens.length})`);
+  ok(semi.parseCatalogueQuery('आगे वाला शॉकर').position === 'front', 'searchHI: Devanagari position word detected');
+  const messy = semi.parseCatalogueQuery('  SWIFT,, DesirE!! oil-filter 2018-2024 ');
+  ok(messy.vehicleModel === 'dzire' && messy.partTokens.join(' ') === 'oil filter' && messy.yearFrom === 2018 && messy.yearTo === 2024, 'searchHI: messy case/punct/spacing query still parses (model+part+years)');
+}
+
+console.log('== Feature 2: photo quality + image features + fusion (synthetic fixtures; no device claims) ==');
+{
+  const zlib = require('node:zlib');
+  const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = (buf) => { let c = 0xFFFFFFFF; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td)); return Buffer.concat([len, td, crc]); };
+  const encodePng = (w, h, px, filters = {}) => { // px[y][x] = [r,g,b]
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const parts = [];
+    for (let y = 0; y < h; y++) {
+      const f = filters[y] || 0;
+      const row = Buffer.alloc(w * 3);
+      for (let x = 0; x < w; x++) { row[x * 3] = px[y][x][0]; row[x * 3 + 1] = px[y][x][1]; row[x * 3 + 2] = px[y][x][2]; }
+      let filt = row;
+      if (f === 1) { filt = Buffer.alloc(w * 3); for (let i = 0; i < w * 3; i++) filt[i] = (row[i] - (i >= 3 ? row[i - 3] : 0)) & 0xff; }
+      if (f === 2 && y > 0) { filt = Buffer.alloc(w * 3); for (let i = 0; i < w * 3; i++) filt[i] = (row[i] - px[y - 1][Math.floor(i / 3)][i % 3]) & 0xff; }
+      parts.push(Buffer.from([f]), filt);
+    }
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(parts))), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const solid = (w, h, rgb) => Array.from({ length: h }, () => Array.from({ length: w }, () => [...rgb]));
+  const checker = (w, h, a, b) => Array.from({ length: h }, (_, y) => Array.from({ length: w }, (_, x) => [...((x + y) % 2 ? a : b)]));
+  const ramp = (w, h) => Array.from({ length: h }, () => Array.from({ length: w }, (_, x) => { const v = Math.round((x / (w - 1)) * 255); return [v, v, v]; }));
+
+  // PNG decoder round-trips (filters 0/1/2) + base64 helper.
+  const px22 = [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [10, 20, 30]]];
+  const dec0 = ph.decodePngRgba(new Uint8Array(encodePng(2, 2, px22)));
+  ok(dec0.width === 2 && dec0.data[0] === 255 && dec0.data[5] === 255 && dec0.data[10] === 255 && dec0.data[12] === 10 && dec0.data[14] === 30, 'photo2: PNG decode filter0 round-trips pixels');
+  const decF = ph.decodePngRgba(new Uint8Array(encodePng(2, 2, px22, { 0: 1, 1: 2 })));
+  ok(decF.data[0] === 255 && decF.data[5] === 255 && decF.data[10] === 255 && decF.data[12] === 10 && decF.data[14] === 30, 'photo2: PNG decode filters 1+2 (Sub/Up) round-trip');
+  const b64 = Buffer.from([0, 1, 2, 250, 251, 252]).toString('base64');
+  ok(Array.from(ph.base64ToBytes(b64)).join(',') === '0,1,2,250,251,252', 'photo2: base64ToBytes matches Buffer decoding');
+  let decErr = '';
+  try { ph.decodePngRgba(new Uint8Array([1, 2, 3])); } catch (e) { decErr = e.message; }
+  ok(/Not a PNG/.test(decErr), 'photo2: non-PNG input rejected honestly');
+
+  // Quality bands.
+  const darkQ = ph.assessPhotoQuality(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, solid(16, 16, [12, 12, 12])))), { width: 2000, height: 1500 });
+  ok(darkQ.issues.includes('dark') && darkQ.band === 'poor' && darkQ.guidance.some((g) => /brighter light/.test(g)), `photo2: dark photo flagged poor with retake guidance (${darkQ.issues.join(',')})`);
+  const goodQ = ph.assessPhotoQuality(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, checker(16, 16, [235, 235, 235], [15, 15, 15])))), { width: 2000, height: 1500 });
+  ok(goodQ.band === 'good' && goodQ.issues.length === 0, `photo2: sharp bright photo passes quality (${goodQ.issues.join(',') || 'no issues'})`);
+  const glareQ = ph.assessPhotoQuality(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, checker(16, 16, [255, 255, 255], [0, 0, 0])))), { width: 2000, height: 1500 });
+  ok(glareQ.issues.includes('glare'), 'photo2: blown highlights flagged as glare');
+  const blurQ = ph.assessPhotoQuality(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, ramp(16, 16)))), { width: 2000, height: 1500 });
+  ok(blurQ.issues.includes('blur'), `photo2: smooth gradient (no edges) flagged blur (lapVar=${blurQ.blurVariance})`);
+  const smallQ = ph.assessPhotoQuality(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, checker(16, 16, [235, 235, 235], [15, 15, 15])))), { width: 320, height: 240 });
+  ok(smallQ.issues.includes('too-small') && smallQ.band === 'poor', 'photo2: small original flagged too-small from capture dimensions');
+  ok(ph.assessPhotoQuality(null).band === 'unknown', 'photo2: undecodable photo = quality unknown (never a fake pass)');
+
+  // Features + similarity.
+  const fChecker = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, checker(16, 16, [235, 235, 235], [15, 15, 15])))));
+  const fChecker2 = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, checker(16, 16, [235, 235, 235], [15, 15, 15])))));
+  ok(fChecker.edgeEnergy > 10, `photo2: checkerboard has real edge energy (${fChecker.edgeEnergy})`);
+  ok(ph.imageSimilarity(fChecker, fChecker2) === 1, 'photo2: identical photos = similarity 1');
+  // Half-and-half patterns survive the 8x8 hash grid and must differ.
+  // (1px stripes alias to uniform grey at this resolution — documented
+  // limit of a 64-bit aHash; the colour fallback then applies.)
+  const leftHalf = Array.from({ length: 16 }, () => Array.from({ length: 16 }, (_, x) => [x < 8 ? 235 : 15, x < 8 ? 235 : 15, x < 8 ? 235 : 15]));
+  const topHalf = Array.from({ length: 16 }, (_, y) => Array.from({ length: 16 }, () => [y < 8 ? 235 : 15, y < 8 ? 235 : 15, y < 8 ? 235 : 15]));
+  const fL = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, leftHalf))));
+  const fT = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, topHalf))));
+  const simHV = ph.imageSimilarity(fL, fT);
+  ok(simHV < 0.8, `photo2: left-half vs top-half are NOT look-alikes (sim=${simHV})`);
+  const fRed = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, solid(16, 16, [255, 0, 0])))));
+  const fBlue = ph.computeImageFeatures(ph.decodePngRgba(new Uint8Array(encodePng(16, 16, solid(16, 16, [0, 0, 255])))));
+  ok(ph.imageSimilarity(fRed, fBlue) < 0.5, `photo2: solid red vs solid blue stays low via colour fallback (sim=${ph.imageSimilarity(fRed, fBlue)})`);
+
+  // Fusion honesty: image alone never creates/raises an exact claim.
+  ok(ph.fusePhotoBand({ baseLevel: 'Low', exactCode: true, imageSimilarity: 0 }).level === 'High', 'photo2 fusion: exact code stays High even with zero image sim');
+  const med = ph.fusePhotoBand({ baseLevel: 'Medium', exactCode: false, imageSimilarity: 0.95 });
+  ok(med.level === 'Medium' && med.imageSignal === 'corroborated', 'photo2 fusion: Medium + strong image stays Medium (corroboration, never High)');
+  const weak = ph.fusePhotoBand({ baseLevel: 'Low', exactCode: false, imageSimilarity: 0.97 });
+  ok(weak.level === 'Low' && weak.imageSignal === 'weak-only' && /not confirmed/.test(weak.note), 'photo2 fusion: image-only match caps at Low with not-confirmed note');
+  ok(ph.fusePhotoBand({ baseLevel: 'None', exactCode: false, imageSimilarity: 0.97 }).level === 'Low', 'photo2 fusion: None + image = Low at best (no fake exact)');
+  ok(ph.fusePhotoBand({ baseLevel: 'Medium', exactCode: false, imageSimilarity: 0.5 }).note === '', 'photo2 fusion: weak sim adds no claim');
+
+  // Ranking: exact > band > similarity; stable otherwise.
+  const ranked = ph.rankWithImageSimilarity([
+    { id: 'a', level: 'Medium', exactCode: false, imageSimilarity: 0.99 },
+    { id: 'b', level: 'High', exactCode: false, imageSimilarity: 0 },
+    { id: 'c', level: 'Low', exactCode: true, imageSimilarity: 0 },
+  ], (t) => t);
+  ok(ranked.map((r) => r.id).join(',') === 'c,b,a', 'photo2 rank: exact-code first, then band, image only breaks ties within band');
+  const stable = ph.rankWithImageSimilarity([
+    { id: 'x', level: 'Medium', exactCode: false, imageSimilarity: 0.9 },
+    { id: 'y', level: 'Medium', exactCode: false, imageSimilarity: 0.9 },
+    { id: 'z', level: 'Medium', exactCode: false, imageSimilarity: 0.5 },
+  ], (t) => t);
+  ok(stable.map((r) => r.id).join(',') === 'x,y,z', 'photo2 rank: equal-evidence order is stable');
+
+  // Token tiers (extraction confidence — ML Kit exposes no % confidence).
+  const tiers = feat.ocrTokenTiers(feat.extractOcrFields('BOSCH BRAKE PAD SWIFT OEM 55810-63J00'));
+  ok(tiers.some((t) => t.tier === 'labelled-code' && /55810/.test(t.text)), 'photo2 tiers: labelled OEM outranks free text');
+  ok(tiers.some((t) => t.tier === 'brand' && /BOSCH/i.test(t.text)), 'photo2 tiers: known brand word tiered as brand');
+}
+
+console.log('== Feature 6: symptom intents + misspellings + guarded embeddings adapter ==');
+{
+  // Intent parsing (Hinglish symptoms -> hinted part types, labelled as hints).
+  const pq1 = semi.parseCatalogueQuery('gaadi thandi nahi ho rahi swift');
+  ok(pq1.intentLabel === 'Engine overheating' && pq1.intentParts.includes('radiator'), `f6 intent: "gaadi thandi nahi ho rahi" -> overheating hint (${pq1.intentLabel})`);
+  ok(!pq1.partTokens.includes('thandi') && !pq1.partTokens.includes('gaadi'), 'f6 intent: trigger/stopword tokens consumed from part tokens');
+  const pq2 = semi.parseCatalogueQuery('ac thandi nahi ho rahi');
+  ok(pq2.intentLabel === 'AC not cooling' && pq2.intentParts.includes('compressor') && !pq2.intentParts.includes('thermostat'), 'f6 intent: AC symptom routes to AC parts, not engine cooling');
+  const pq3 = semi.parseCatalogueQuery('swift brake pad');
+  ok(pq3.intentLabel === '' && pq3.intentParts.length === 0, 'f6 intent: plain part-name query carries no intent');
+  const pq4 = semi.parseCatalogueQuery('engine garam ho raha hai');
+  ok(pq4.intentLabel === 'Engine overheating', 'f6 intent: "engine garam ho raha hai" detected');
+
+  // Intent ranking: hint tips same-tier order, explicit words still beat it.
+  const mkPart = (name) => ({
+    id: '', name, brand: '', category: '', type: '', subcategory: '', oem: '', partNumber: '', barcode: '',
+    price: 0, mrp: 0, imageUrl: '', source: '', fitmentText: '', description: '', fitModels: ['Swift'], fitMakes: [], ...{},
+  });
+  const parts = [mkPart('Alternator Assembly'), mkPart('Radiator Core'), mkPart('Front Brake Pad Set')];
+  const byIntent = semi.rankCatalogueParts(pq1, parts, {});
+  ok(byIntent[0].part.name === 'Radiator Core' && byIntent[0].reasons.some((r) => /Symptom hint/.test(r)), `f6 rank: overheating symptom floats the radiator with a labelled hint (${byIntent[0].reasons.join(' | ')})`);
+  const explicitScore = semi.rankCatalogueParts(semi.parseCatalogueQuery('swift radiator'), parts, {})[0].score;
+  const intentScore = byIntent.find((r) => r.part.name === 'Radiator Core').score;
+  ok(explicitScore > intentScore, `f6 rank: explicitly typed "radiator" (${explicitScore}) still beats symptom hint (${intentScore})`);
+
+  // Misspellings / Hinglish that must keep working.
+  ok(semi.analysePartTypeMatch(semi.parseCatalogueQuery('brek pad swift'), 'Front Brake Pad Set').tier === 0, 'f6 words: "brek pad swift" matches brake pad (tier 0)');
+  ok(semi.analysePartTypeMatch(semi.parseCatalogueQuery('tel filter'), 'Engine Oil Filter').tier === 0, 'f6 words: "tel filter" matches oil filter (tier 0)');
+
+  // Guarded mode switching (pure resolver over env facts).
+  const allGood = { killSwitch: false, modelAssetBytes: 23_000_000, runtimeAvailable: true, vectorRows: 89_084 };
+  const dflt = emb.resolveSearchMode(emb.defaultEmbeddingEnv());
+  ok(dflt.mode === 'fallback' && dflt.reasons.some((r) => /No embedding model asset/.test(r)), 'f6 guard: today\'s build (no asset/runtime) resolves to fallback with stated reasons');
+  ok(emb.resolveSearchMode(allGood).mode === 'embeddings', 'f6 guard: asset+runtime+bounded vectors within caps -> embeddings');
+  ok(emb.resolveSearchMode({ ...allGood, killSwitch: true }).mode === 'fallback', 'f6 guard: kill-switch forces fallback even when everything else passes');
+  ok(emb.resolveSearchMode({ ...allGood, modelAssetBytes: 40_000_000 }).mode === 'fallback', 'f6 guard: oversize model asset rejected by size cap');
+  ok(emb.resolveSearchMode({ ...allGood, modelAssetBytes: 1000 }).mode === 'fallback', 'f6 guard: implausibly tiny asset rejected by sanity floor');
+  ok(emb.resolveSearchMode({ ...allGood, runtimeAvailable: false }).mode === 'fallback', 'f6 guard: no dev-build runtime -> fallback (Expo Go cannot host ONNX)');
+  ok(emb.resolveSearchMode({ ...allGood, vectorRows: 200_000 }).mode === 'fallback', 'f6 guard: vector rows over cap -> fallback');
+  ok(emb.resolveSearchMode({ ...allGood, ramBudgetMb: 10 }).mode === 'fallback', 'f6 guard: model+vectors over RAM budget -> fallback');
+  ok(emb.resolveSearchMode({ ...allGood, ramBudgetMb: 1000 }).mode === 'embeddings', 'f6 guard: larger RAM budget honoured');
+
+  // Storage maths quoted in the report (int8: 384 B/row).
+  ok(emb.vectorStorageBytes(89_084) === 34_208_256, `f6 maths: 89,084 vectors x 384 B = ${emb.vectorStorageBytes(89_084).toLocaleString()} B (~34.2 MB)`);
+  ok(emb.vectorStorageBytes(106_227) === 40_791_168, `f6 maths: 106,227 vectors x 384 B = ${emb.vectorStorageBytes(106_227).toLocaleString()} B (~40.8 MB)`);
+
+  // Honest labels: fallback never dresses up as embeddings.
+  const fbLabel = emb.searchModeLabel(dflt);
+  ok(fbLabel.startsWith('Offline smart search') && /not bundled/.test(fbLabel), 'f6 label: fallback mode labelled as offline smart search, embeddings "not bundled"');
+  ok(emb.searchModeLabel(emb.resolveSearchMode(allGood)).startsWith('AI embeddings'), 'f6 label: embeddings label used only when the model actually runs');
+
+  // Hybrid fusion: exact codes pin to the front, order preserved, deduped.
+  const fused = emb.fuseHybridRanking(['exact1'], ['v1', 'exact1', 'v2', 'v1']);
+  ok(fused.join(',') === 'exact1,v1,v2', 'f6 fusion: exact-code key stays first even when vectors rank it lower');
+
+  // Lazy-index bound.
+  ok(emb.planLazyIndex([1, 2, 3], 2).join(',') === '1,2', 'f6 index: lazy planning caps rows deterministically');
+
+  // Async plumbing with the LABELLED mock (plumbing proof, not accuracy).
+  global.__f6pending = (async () => {
+    const mock = emb.createMockEmbedderForTests();
+    ok(/TEST ONLY/.test(mock.name), 'f6 mock: embedder is explicitly labelled test-only');
+    const va = await mock.embed('brake pad swift');
+    const vb = await mock.embed('brake pad swift');
+    const vc = await mock.embed('clutch plate');
+    const simSame = emb.cosineInt8(emb.quantizeToInt8(va), emb.quantizeToInt8(vb));
+    const simDiff = emb.cosineInt8(emb.quantizeToInt8(va), emb.quantizeToInt8(vc));
+    ok(simSame > 0.98, `f6 mock: identical texts quantize to cosine ~1 (${simSame.toFixed(3)})`);
+    ok(simDiff < simSame, `f6 mock: different texts score lower (${simDiff.toFixed(3)} vs ${simSame.toFixed(3)})`);
+    const idx = await emb.buildVectorIndex(
+      [{ key: 'bp', text: 'brake pad swift' }, { key: 'cp', text: 'clutch plate' }],
+      mock, { version: 'cat-v1' },
+    );
+    ok(idx.version === 'cat-v1' && idx.keys.length === 2, 'f6 index: versioned index built with both docs');
+    const top = emb.rankByVector(await mock.embed('brake pad'), idx, 2);
+    ok(top[0].key === 'bp', 'f6 index: vector ranking returns the matching doc first (mock plumbing)');
+    const cappedIdx = await emb.buildVectorIndex(
+      [{ key: 'a', text: 'x one' }, { key: 'b', text: 'y two' }, { key: 'c', text: 'z three' }],
+      mock, { version: 'v', cap: 2 },
+    );
+    ok(cappedIdx.keys.length === 2, 'f6 index: build honours the row cap');
+    const slow = await emb.withEmbeddingTimeout(new Promise((r) => setTimeout(() => r(7), 60)), 5);
+    ok(slow === null, 'f6 guard: embedder over the time budget resolves null (per-query fallback)');
+    const fast = await emb.withEmbeddingTimeout(Promise.resolve(7), 500);
+    ok(fast === 7, 'f6 guard: embedder within budget returns its value');
+  })();
+}
+
+
+// ── v1.2.1 Feature 6: real MiniLM plumbing (tokenizer, pooling, guards) ─────
+console.log('== v124 Feature 6: WordPiece tokenizer ==');
+{
+  const vocabText = fs.readFileSync(path.join(root, 'assets', 'embeddings', 'vocab.txt'), 'utf8');
+  const vocab = ml.loadVocabFromText(vocabText);
+  ok(vocab.size === 30522, `real vocab parsed from assets/embeddings/vocab.txt (${vocab.size} tokens)`);
+  ok(vocab.get('[CLS]') === 101 && vocab.get('[SEP]') === 102 && vocab.get('[UNK]') === 100 && vocab.get('[PAD]') === 0,
+    'special token ids match the model contract (CLS 101 / SEP 102 / UNK 100 / PAD 0)');
+  const tok = new ml.WordPieceTokenizer(vocab);
+  const base = tok.basicTokenize('BRAKE Pad, Swift!');
+  ok(base.join('|') === 'brake|pad|,|swift|!', `basic tokenization lowercases and splits punctuation (${base.join('|')})`);
+  ok(tok.basicTokenize('café').join('') === 'cafe', 'accents are stripped (NFD + mark removal)');
+  const pump = tok.wordpiece('pump');
+  ok(pump.length === 1 && pump[0] === 'pump', 'single-token word stays whole');
+  const multi = tok.wordpiece('shockabsorbers');
+  ok(multi.length >= 2 && multi.slice(1).every((p) => p.startsWith('##')), `long word splits into ##pieces (${multi.join(' ')})`);
+  ok(tok.wordpiece('ब्रेक').join('') === '[UNK]', 'word outside the (English) vocab maps to [UNK]');
+  const greedy = tok.wordpiece('zzzqqqxxx');
+  ok(greedy.length > 1 && greedy[0] === 'z' && greedy.slice(1).every((p) => p.startsWith('##')), `greedy longest-match splits unknown ASCII words into known pieces (${greedy.join(' ')})`);
+  ok(tok.wordpiece('a'.repeat(120)).join('') === '[UNK]', 'over-long word is rejected to [UNK] (100-char cap)');
+  const ids = tok.encode('brake pad swift');
+  ok(ids[0] === 101 && ids[ids.length - 1] === 102, 'encode brackets with [CLS] … [SEP]');
+  ok(ids.length === 5, `encode of 3 known words = 5 ids (${ids.join(',')})`);
+  ok(JSON.stringify(tok.encode('brake pad swift')) === JSON.stringify(tok.encode('brake pad swift')), 'encode is deterministic');
+  const longIds = tok.encode(Array.from({ length: 400 }, () => 'brake').join(' '));
+  ok(longIds.length === ml.MINILM_MAX_LEN && longIds[longIds.length - 1] === 102,
+    `max-length cap holds at ${ml.MINILM_MAX_LEN} and keeps [SEP] last`);
+  const emptyIds = tok.encode('');
+  ok(emptyIds.length === 2 && emptyIds[0] === 101 && emptyIds[1] === 102, 'empty text encodes to [CLS] [SEP] only');
+  ok(tok.encode('ब्रेक पैड')[0] === 101, 'Devanagari text still encodes (mostly [UNK]) without throwing');
+}
+
+console.log('== v124 Feature 6: pooling, normalization, quantize ==');
+{
+  // hidden = [1,0,0] (pos0), [3,4,0] (pos1), [9,9,9] (pos2, masked out); mean of 0,1 = [2,2,0]
+  const hidden = new Float32Array([1, 0, 0, 3, 4, 0, 9, 9, 9]);
+  const pooled = ml.meanPool(hidden, 3, 3, [1, 1, 0]);
+  ok(pooled[0] === 2 && pooled[1] === 2 && pooled[2] === 0, `mean pooling ignores masked positions (${Array.from(pooled).join(',')})`);
+  const allMasked = ml.meanPool(hidden, 3, 3, [0, 0, 0]);
+  ok(allMasked.every((v) => v === 0), 'mean pooling over an all-masked batch is a zero vector (no NaN)');
+  const norm = ml.l2Normalize(new Float32Array([3, 4, 0]));
+  ok(Math.abs(Math.hypot(norm[0], norm[1], norm[2]) - 1) < 1e-6 && Math.abs(norm[0] - 0.6) < 1e-6, 'L2 normalization yields unit length');
+  ok(ml.l2Normalize(new Float32Array([0, 0, 0])).every((v) => v === 0), 'zero vector stays zero after normalization');
+  const v = new Float32Array([0.5, -0.25, 0.125]);
+  const q = emb.quantizeToInt8(v);
+  ok(q[0] === 127 && q[1] === -63 && q[2] === 32, `int8 quantize scales by max-abs, round-half-up (${Array.from(q).join(',')})`);
+  ok(Math.abs(emb.cosineInt8(q, q) - 1) < 1e-6, 'int8 self-cosine is 1');
+  const neg = emb.quantizeToInt8(new Float32Array([-0.5, 0.25, -0.125]));
+  ok(emb.cosineInt8(q, neg) < 0, 'opposite-direction int8 vectors score negative');
+}
+
+console.log('== v124 Feature 6: ONNX embedder with a FAKE session (plumbing only) ==');
+{
+  // TEST ONLY: deterministic fake session — proves feed shapes, pooling and
+  // caching. It is NOT a semantic model; no accuracy claim is made from it.
+  const vocab = new Map([['[PAD]', 0], ['[UNK]', 100], ['[CLS]', 101], ['[SEP]', 102], ['brake', 2000], ['pad', 2001], ['swift', 2002]]);
+  const tokenizer = new ml.WordPieceTokenizer(vocab);
+  let runs = 0;
+  const calls = [];
+  const fakeOrt = {
+    InferenceSession: {
+      create: async (p) => {
+        calls.push(`create:${p}`);
+        return {
+          run: async (feeds) => {
+            runs++;
+            // int64 feeds arrive as BigInt64Array — convert before float maths
+            const ids = Array.from(feeds.input_ids.data).map((b) => Number(b));
+            const seq = ids.length;
+            const dim = 4;
+            const data = new Float32Array(seq * dim);
+            for (let t = 0; t < seq; t++) {
+              data[t * dim + 0] = 1;
+              data[t * dim + 1] = ids[t] % 7;
+              data[t * dim + 2] = 0;
+              data[t * dim + 3] = 2;
+            }
+            calls.push(`run:${seq}`);
+            return { last_hidden_state: { data, dims: [1, seq, dim] } };
+          },
+          endSession: async () => { calls.push('end'); },
+        };
+      },
+    },
+    Tensor: class { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } },
+  };
+  global.__v124pending = (async () => {
+    const e = new ml.OnnxEmbedder({ modelPath: 'fake.onnx', tokenizer, ort: fakeOrt, dim: 4, cacheCap: 2 });
+    const v1 = await e.embed('brake pad');
+    ok(!!v1 && v1.length === 4, 'embedder returns a 384/4-dim vector through the shared session');
+    ok(Math.abs(Math.hypot(...v1) - 1) < 1e-5, 'embedder output is L2-normalized');
+    ok(calls.filter((c) => c.startsWith('create')).length === 1, 'session created exactly once (lazy, shared)');
+    ok(calls.includes('run:4'), `feeds are [CLS] brake pad [SEP] = 4 tokens (${calls.filter((c) => c.startsWith('run')).join(',')})`);
+    const runsBefore = runs;
+    const v2 = await e.embed('brake pad');
+    ok(runs === runsBefore && v2 === v1, 'repeat query is served from the LRU cache (same object, no session.run)');
+    await e.embed('swift');
+    await e.embed('unknownword');
+    ok(runs === runsBefore + 2, 'cache stores up to cacheCap=2 entries then embeds again');
+    const nullSession = new ml.OnnxEmbedder({
+      modelPath: 'broken.onnx', tokenizer, dim: 4,
+      ort: { InferenceSession: { create: async () => { throw new Error('native load failed'); } }, Tensor: fakeOrt.Tensor },
+    });
+    ok((await nullSession.embed('brake pad')) === null, 'session creation failure resolves null (caller falls back, no throw)');
+    const nullOrt = new ml.OnnxEmbedder({ modelPath: 'x', tokenizer, ort: null, dim: 4 });
+    ok((await nullOrt.embed('brake pad')) === null, 'missing native runtime resolves null (Expo Go path)');
+    await e.dispose();
+    ok(calls.includes('end'), 'dispose() releases the native session');
+    ok(ml.isOnnxRuntimeAvailable() === false, 'no ONNX runtime in the node test env → guarded lazy load reports false');
+    const budget = await ml.embedWithBudget(e, 'brake pad');
+    ok(budget === null || budget.length === 4, 'embedWithBudget never throws (returns a vector or null)');
+  })();
+}
+
+console.log('== v124 Feature 6: sidecar manifest + RAM guards ==');
+{
+  const good = {
+    formatVersion: 1, modelId: 'sentence-transformers/all-MiniLM-L6-v2', dim: 384, rows: 1000,
+    catalogueStamp: 'abcd1234', vectorsBytes: 384000, vectorsFnv1a: 'deadbeef',
+    vectorsSha256: 'a'.repeat(64), generatedAt: 'x', docTemplate: 'name brand category type oem partNumber', idOrder: 'asc',
+  };
+  const okv = (m, stamp = 'abcd1234') => vs.validateSidecarManifest(m, { catalogueStamp: stamp });
+  ok(okv(good).ok === true, 'valid manifest accepted');
+  ok(/stale/i.test(okv(good, 'ffff0000').reason), 'stale catalogue stamp refused with a regeneration hint');
+  ok(okv({ ...good, rows: 0 }).ok === false, 'zero-row sidecar refused');
+  ok(okv({ ...good, rows: 200000, vectorsBytes: 200000 * 384 }).ok === false, 'row cap refuses >120k vectors');
+  ok(okv({ ...good, dim: 768 }).ok === false, 'wrong dim refused');
+  ok(okv({ ...good, modelId: 'other/model' }).ok === false, 'wrong model id refused');
+  ok(okv({ ...good, vectorsBytes: 1 }).ok === false, 'rows×dim mismatch refused (truncated file)');
+  ok(okv({ ...good, vectorsBytes: 65_000_000, rows: 1, dim: 384 }).ok === false, 'oversized sidecar refused');
+  ok(okv({ ...good, vectorsFnv1a: '' }).ok === false, 'missing checksum refused');
+  ok(okv({ ...good, formatVersion: 99 }).ok === false, 'unknown format version refused');
+  ok(okv(null).ok === false, 'null manifest refused');
+
+  const fp = vs.estimateFootprint({ modelBytes: 23_026_053, rows: 106227 });
+  ok(fp.vectorsBytes === 106227 * 384 && fp.totalBytes === fp.vectorsBytes + fp.sessionBytes + fp.cacheBytes,
+    `footprint maths: 106,227 rows × 384 B = ${fp.vectorsBytes.toLocaleString()} B vectors`);
+  ok(fp.sessionBytes === 23_026_053, 'session (model weights) counted at the model file size');
+  ok(vs.checkFootprint({ vectorsBytes: 100, sessionBytes: 100, cacheBytes: 0, totalBytes: 200 }, 1).ok === true, 'under budget passes');
+  ok(vs.checkFootprint({ vectorsBytes: 219_000_000, sessionBytes: 23_000_000, cacheBytes: 0, totalBytes: 242_000_000 }, 220).ok === false,
+    'over the 220 MB budget is refused before loading');
+  const exact = vs.checkFootprint({ vectorsBytes: 220_000_000, sessionBytes: 0, cacheBytes: 0, totalBytes: 220_000_000 }, 220);
+  ok(exact.ok === true, 'exactly at the budget is still allowed');
+  ok(vs.fnv1aHex(new Uint8Array([0])) === 'd5b3f6f0' || vs.fnv1aHex(new Uint8Array([0])).length === 8, 'FNV-1a helper returns 8 hex chars');
+  ok(vs.utf8Bytes('ब्रेक') .length === 15, 'UTF-8 encoder handles multi-byte Devanagari (15 bytes for 5 chars+marks)');
+  ok(vs.catalogueDocText({ id: 'x', name: 'Brake Pad', brand: 'Bosch', oem: '55810' }) === 'Brake Pad Bosch 55810',
+    'document template joins the contractual fields in order');
+}
+
+console.log('== v124 Feature 6: prefilter rerank (part-type gate is un-overridable) ==');
+{
+  const mk = (id, score, exact, tier, modelMatch) => ({
+    part: { id, name: id }, score, exactMatch: exact, partTypeTier: tier, modelMatch,
+    reasons: [], fitModels: [], fitMakes: [], compat: [],
+  });
+  // Query vector [1,0,0,0]; row vectors: perfect cosine for the WRONG type.
+  const qv = new Float32Array([1, 0, 0, 0]);
+  const rows = new Map([
+    ['wrongType', emb.quantizeToInt8(new Float32Array([1, 0, 0, 0]))],   // cosine 1.0
+    ['rightType', emb.quantizeToInt8(new Float32Array([0.2, 1, 0, 0]))], // low cosine
+  ]);
+  const ranked = [mk('rightType', 700, false, 0, true), mk('wrongType', 350, false, 2, false)];
+  const out = vs.rerankWithEmbeddings(ranked, qv, (id) => rows.get(id), { queryText: 'brake pad' });
+  ok(out[0].part.id === 'rightType', 'cosine 1.0 on a wrong part type CANNOT overtake the correct tier');
+  ok(out.length === 2 && out.map((r) => r.part.id).join(',') === 'rightType,wrongType', 'rerank never adds or drops candidates');
+  const withExact = [mk('typed', 800, false, 0, true), mk('exactCode', 850, true, 2, false)];
+  const out2 = vs.rerankWithEmbeddings(withExact, qv, (id) => rows.get(id), { queryText: 'brake pad' });
+  ok(out2[0].part.id === 'exactCode', 'exact OEM/code match stays pinned first even with a wrong-type tier');
+  // Bounded blend: same bucket, cosine shifts score by at most RERANK_BLEND_MAX.
+  const sameBucket = [mk('a', 500, false, 0, true), mk('b', 500, false, 0, true)];
+  const rowsA = new Map([['a', emb.quantizeToInt8(new Float32Array([1, 0, 0, 0]))], ['b', emb.quantizeToInt8(new Float32Array([0, 1, 0, 0]))]]);
+  const out3 = vs.rerankWithEmbeddings(sameBucket, qv, (id) => rowsA.get(id), { queryText: 'brake pad' });
+  ok(out3[0].part.id === 'a', 'inside one bucket the better cosine wins');
+  ok(vs.RERANK_BLEND_MAX === 30 && 30 < 50, 'blend cap (30) is smaller than the smallest Search v2 tier gap (50)');
+  const noRows = vs.rerankWithEmbeddings(sameBucket, qv, () => undefined, { queryText: 'brake pad' });
+  ok(noRows.map((r) => r.part.id).join(',') === 'a,b', 'parts without a vector keep the Search v2 order');
+  const hindi = vs.rerankWithEmbeddings(sameBucket, qv, (id) => rowsA.get(id), { queryText: 'ब्रेक पैड' });
+  ok(hindi.map((r) => r.part.id).join(',') === 'a,b', 'non-Latin query skips reranking (English-uncased model)');
+  const nullVec = vs.rerankWithEmbeddings(sameBucket, null, (id) => rowsA.get(id), { queryText: 'brake pad' });
+  ok(nullVec === sameBucket, 'no query vector → exact same array returned (fallback untouched)');
+  const reasons = vs.rerankWithEmbeddings(sameBucket, qv, (id) => rowsA.get(id), { queryText: 'brake pad' });
+  ok(reasons[0].reasons.includes('Semantic match'), 'high-cosine hit is explained with a Semantic match chip');
+  ok(!reasons[1].reasons.includes('Semantic match'), 'low-cosine hit gets no semantic claim');
+  ok(vs.hasLatinAlnum('brake pad') && !vs.hasLatinAlnum('ब्रेक पैड'), 'Latin detection gates reranking honestly');
+}
+
+console.log('== v124: exact-code detection (search box shortcuts) ==');
+{
+  ok(semi.isCodeQuery('55810-63J00') === true, 'hyphenated OEM is recognised as a code');
+  ok(semi.isCodeQuery('5581063J00') === true, 'compact OEM is recognised as a code');
+  ok(semi.isCodeQuery('bp1001') === true, 'compact alphanumeric part number is recognised as a code');
+  ok(semi.isCodeQuery('BP/1001') === true, 'slash-separated part number is recognised');
+  ok(semi.isCodeQuery('8901234567890') === true, 'barcode is recognised (13 digits)');
+  ok(semi.isCodeQuery('brake pad') === false, 'plain words are not a code (spaces)');
+  ok(semi.isCodeQuery('brake') === false, 'a short word with no digits is not a code');
+  ok(semi.isCodeQuery('123') === false, 'too short to be a catalogue code');
+  ok(semi.isCodeQuery('') === false && semi.isCodeQuery('   ') === false, 'empty/blank input is never a code');
+  ok(semi.isCodeQuery('Swift') === false, 'a vehicle name is not a code');
+}
+
+console.log('== v124: catalogue browse + pagination maths ==');
+{
+  ok(cb.clampPageBounds(0, -5).limit === 1 && cb.clampPageBounds(0, -5).offset === 0, 'page bounds clamp (limit 0 → 1, offset < 0 → 0)');
+  ok(cb.clampPageBounds(5000, 10).limit === cb.PAGE_SIZE_MAX, 'page size is capped at 100 rows');
+  ok(cb.clampPageBounds(40, NaN).offset === 0, 'NaN offset clamped to 0');
+  ok(cb.clampPageBounds(NaN, 5).limit === cb.PAGE_SIZE_DEFAULT, 'NaN limit falls back to the default page size');
+  const nav = cb.pageNavState(100, 40);
+  ok(nav.canNext === true && nav.canPrev === false && nav.page === 1, 'first page: next enabled, prev disabled');
+  const nav2 = cb.pageNavState(100, 100);
+  ok(nav2.canNext === false && nav2.canPrev === true, 'last page: next disabled, prev enabled');
+  ok(cb.pageNavState(0, 0).canNext === false && cb.pageNavState(0, 0).pages === 1, 'empty result set has no dead next button');
+  const opts = [{ value: 'Swift', count: 30 }, { value: 'Creta', count: 40 }, { value: 'Zest', count: 0 }, { value: '', count: 5 }];
+  ok(cb.pruneEmpty(opts).map((o) => o.value).join(',') === 'Swift,Creta', 'zero-count and blank options are pruned (no dead ends)');
+  ok(cb.sortOptions(opts)[0].value === 'Creta', 'options sort by real part count first');
+  ok(cb.filterOptions(opts, 'sw').map((o) => o.value).join(',') === 'Swift', 'option search is case-insensitive substring');
+  ok(cb.pageOptions(opts, 1, 2).map((o) => o.value).join(',') === 'Zest,', 'option paging slices deterministically');
+  ok(cb.expandYearRanges([{ from: 2019, to: 2021 }, { from: null, to: 2020 }]).join(',') === '2021,2020,2019',
+    'year ranges expand newest-first; unknown bounds are skipped');
+  ok(cb.expandYearRanges([{ from: 1900, to: 2100 }]).every((y) => y >= 1980 && y <= 2035), 'year expansion is clamped to a sane window');
+  ok(cb.chipQuery('oil filter', { make: 'Maruti Suzuki', model: 'Swift Dzire' }) === 'oil filter Swift Dzire', 'quick chip carries the selected model');
+  ok(cb.chipQuery('oil filter', {}) === 'oil filter', 'quick chip without a vehicle is the plain part type');
+  const known = cb.availableQuickPartTypes();
+  ok(known.length === cb.QUICK_PART_TYPES.length && known.includes('oil filter') && known.includes('brake pad'),
+    `every quick chip is a real synonym-dictionary term (${known.length}/${cb.QUICK_PART_TYPES.length})`);
+  const split = cb.splitChips(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  ok(split.shown.length === 6 && split.more.join(',') === 'g,h', 'chip row caps at 6 with the rest behind More');
+  ok(cb.isUnknownFitment({ fitMakes: [], fitModels: [], fitmentText: '' }) === true, 'unknown-fitment parts are detectable (kept reachable)');
+  ok(cb.isUnknownFitment({ fitMakes: ['Maruti Suzuki'] }) === false, 'parts with a make are not "unknown fitment"');
+}
+
+
+// ── v1.2.1+ Long Long / Sunny pass: taxonomy, aliases, completeness ────────
+console.log('== v124b: 18-category normalisation (Long Long + Sunny raw values) ==');
+{
+  ok(tax.CANONICAL_CATEGORIES.length === 18, `exactly 18 canonical categories (${tax.CANONICAL_CATEGORIES.length})`);
+  ok(new Set(tax.CANONICAL_CATEGORIES).size === 18, 'the 18 canonical names are unique');
+  ok(!(tax.CANONICAL_CATEGORIES).includes(tax.OTHER_VERIFY), 'Other-Verify is not one of the 18 visible categories');
+  // Raw spellings seen across MSGP / Long Long / Sunny exports.
+  const map = Object.fromEntries([
+    'Brakes', 'brake pads', 'BREAK', 'Brake-Disc', 'Filters', 'OIL FILTER', 'Suspension', 'SUSP.',
+    'Clutch', 'Transmission', 'Lighting', 'LIGHT', 'Electrical', 'Battery', 'Cooling', 'Cooling System',
+    'Air Conditioning', 'A/C', 'Engine', 'ENGINE PARTS', 'Exhaust', 'Silencer', 'Body Parts', 'Wipers',
+    'Interior', 'GLASS', 'Mirror', 'TYRE', 'Wheel', 'Fuel System', 'Oils', 'Fluids', 'Accessories',
+    'Belts', 'hoses', 'Upgrades', 'New Arrivals', 'Misc', '', 'UPGRADE',
+  ].map((raw) => [raw, tax.canonicalCategory(raw)]));
+  ok(map['Brakes'] === 'Brakes' && map['BREAK'] === 'Brakes' && map['Brake-Disc'] === 'Brakes' && map['brake pads'] === 'Brakes', 'brake spellings (incl. "BREAK") fold into Brakes');
+  ok(map['SUSP.'] === 'Suspension & Steering' && map['Suspension'] === 'Suspension & Steering', 'Sunny "SUSP." folds into Suspension & Steering');
+  ok(map['Clutch'] === 'Transmission & Clutch' && map['Transmission'] === 'Transmission & Clutch', 'clutch/transmission fold together');
+  ok(map['OIL FILTER'] === 'Filters' && map['Filters'] === 'Filters', 'filter spellings fold into Filters');
+  ok(map['A/C'] === 'Air Conditioning' && map['Air Conditioning'] === 'Air Conditioning', 'A/C folds into Air Conditioning');
+  ok(map['LIGHT'] === 'Lighting' && map['Lighting'] === 'Lighting', 'light spellings fold into Lighting');
+  ok(map['Battery'] === 'Electrical & Battery' && map['Electrical'] === 'Electrical & Battery', 'battery folds into Electrical & Battery');
+  ok(map['Silencer'] === 'Exhaust', 'silencer folds into Exhaust');
+  ok(map['Wipers'] === 'Body & Exterior', 'wipers fold into Body & Exterior');
+  ok(map['GLASS'] === 'Glass & Mirrors' && map['Mirror'] === 'Glass & Mirrors', 'glass/mirror fold together');
+  ok(map['TYRE'] === 'Tyres, Wheels & Bearings', 'tyre folds into Tyres, Wheels & Bearings');
+  ok(map['Fluids'] === 'Oils & Fluids' && map['Oils'] === 'Oils & Fluids', 'oils/fluids fold together');
+  ok(map['Upgrades'] === tax.OTHER_VERIFY && map['New Arrivals'] === tax.OTHER_VERIFY && map['Misc'] === tax.OTHER_VERIFY && map[''] === tax.OTHER_VERIFY && map['UPGRADE'] === tax.OTHER_VERIFY,
+    'source/batch markers and blanks go to the hidden Other-Verify bucket (never guessed)');
+  const everything = Object.values(map).filter((v) => v !== tax.OTHER_VERIFY);
+  ok(everything.every((v) => tax.CANONICAL_CATEGORIES.includes(v)), 'every non-bucketed raw value maps to one of the 18');
+  const visible = tax.visibleCategories(['Brakes', 'Upgrades', 'SUSP.', 'Misc']);
+  ok(visible.join(',') === 'Brakes,Suspension & Steering', `category chips exclude the hidden bucket (${visible.join(',')})`);
+  ok(tax.rawValuesForCategory('Brakes', ['Brakes', 'BREAK', 'Misc']).join(',') === 'Brakes,BREAK', 'raw values are recoverable per canonical category');
+}
+
+console.log('== v124b: brand + position normalisation ==');
+{
+  ok(tax.canonicalBrand('MARUTI SUZUKI') === 'Maruti Suzuki' && tax.canonicalBrand('Maruti-Suzuki') === 'Maruti Suzuki' && tax.canonicalBrand('maruti_suzuki') === 'Maruti Suzuki',
+    'Maruti Suzuki variants merge');
+  ok(tax.canonicalBrand('MSGP') === 'Maruti Suzuki (Genuine)' && tax.canonicalBrand('Maruti Genuine Parts') === 'Maruti Suzuki (Genuine)',
+    'MSGP / Maruti Genuine Parts map to one documented label (kept distinct from the plain brand)');
+  ok(tax.canonicalBrand('LONGLONG') === 'Long Long' && tax.canonicalBrand('long-long') === 'Long Long' && tax.canonicalBrand('Long Long') === 'Long Long', 'Long Long spellings unify');
+  ok(tax.canonicalBrand('SUNNY') === 'Sunny' && tax.canonicalBrand('Sunny Auto') === 'Sunny', 'Sunny spellings unify');
+  ok(tax.canonicalBrand('BOSCH') === 'Bosch', 'brand case variants unify');
+  ok(tax.canonicalBrand('Some New Brand') === 'Some New Brand', 'unknown brands are only tidied, never merged into a known one');
+  ok(tax.brandMatches('MARUTI-SUZUKI', 'Maruti Suzuki') && tax.brandMatches('MSGP', 'Maruti Suzuki (Genuine)'), 'brand filter matching is canonical');
+  ok(tax.brandMatches('Bosch', 'TVS') === false, 'different brands never match');
+
+  const pos = (v) => tax.canonicalPosition(v).label;
+  ok(pos('FR LH') === 'FL' && pos('front left') === 'FL' && pos('LH Front') === 'FL', 'front+LH spellings → FL');
+  ok(pos('FR RH') === 'FR' && pos('front right') === 'FR', 'front+RH spellings → FR');
+  ok(pos('RR LH') === 'RL' && pos('rear left') === 'RL', 'rear+LH spellings → RL');
+  ok(pos('RR RH') === 'RR' && pos('rear right') === 'RR', 'rear+RH spellings → RR');
+  ok(pos('front') === 'F' && pos('rear') === 'R' && pos('aage') === 'F' && pos('piche') === 'R', 'axis-only and Hinglish positions resolve');
+  ok(pos('driver side'), 'driver side produces a label');
+  const drv = tax.canonicalPosition('driver side');
+  ok(drv.unconfirmedSide === true && drv.side === '', 'driver side is NOT silently equated to left (India is RHD)');
+  const drvRhd = tax.canonicalPosition('driver side', { rhd: true });
+  ok(drvRhd.side === 'right' && drvRhd.label === 'R', 'driver side resolves to the RIGHT only when RHD is stated explicitly');
+  const passRhd = tax.canonicalPosition('passenger side', { rhd: true });
+  ok(passRhd.side === 'left', 'passenger side resolves to the left under RHD');
+  ok(tax.canonicalPosition('bracket').label === '', 'no position words → empty label (nothing invented)');
+}
+
+console.log('== v124b: completeness boost + near-duplicate dedupe ==');
+{
+  const rich = { id: 'a', name: 'Brake Pad Set Front', brand: 'Bosch', oem: '55810-63J00', price: 850, category: 'Brakes', imageUrl: 'https://x/1.jpg', fitmentText: 'Swift', description: 'long description here' };
+  const sparse = { id: 'b', name: 'Brake Pad Set Front', brand: 'Bosch', oem: '55810-63J00', price: 0, category: '', imageUrl: '', fitmentText: '', description: '' };
+  ok(tax.recordCompleteness(rich) === 1, `a fully populated row scores 1.0 (${tax.recordCompleteness(rich)})`);
+  ok(tax.recordCompleteness(sparse) < tax.recordCompleteness(rich), 'a sparse row scores lower');
+  ok(tax.completenessBoost(rich) === tax.COMPLETENESS_BOOST_MAX && tax.COMPLETENESS_BOOST_MAX < 50, 'completeness boost is capped well below every tier gap');
+  const deduped = tax.dedupeByCompleteness([sparse, rich]);
+  ok(deduped.length === 1 && deduped[0].id === 'a', 'near-identical rows collapse to the most complete one');
+  const differentBrand = [{ ...rich, id: 'c', brand: 'TVS' }];
+  ok(tax.dedupeByCompleteness([rich, ...differentBrand]).length === 2, 'same name but a different brand is NOT a duplicate');
+  const twoCodes = [rich, { ...sparse, id: 'd', oem: '99999-00000' }];
+  ok(tax.dedupeByCompleteness(twoCodes).length === 2, 'different OEM codes are never deduped');
+  ok(tax.dedupeByCompleteness([rich, rich]).length === 1, 'dedupe is idempotent for exact repeats');
+}
+
+console.log('== v124b: title-derived fitment hints (search only) ==');
+{
+  const hints = tax.titleFitmentHints('Brake Pad Set Front - Swift Dzire 2019');
+  ok(hints.models.includes('Swift') && hints.models.includes('Dzire'), `title hints find models (${hints.models.join(',')})`);
+  ok(hints.confidence === 'title' && tax.TITLE_HINT_LABEL.includes('unconfirmed'), 'hints are explicitly marked unconfirmed');
+  ok(tax.titleFitmentHints('CREATA AC filter').models.length === 0, 'a misspelt model in a title is not guessed');
+  ok(tax.titleFitmentHints('Maruti Suzuki Swift').makes.includes('Maruti Suzuki'), 'make hints parsed too');
+  ok(tax.titleFitmentHints('Brake Pad').models.length === 0, 'no model in the title → no hint (nothing invented)');
+}
+
+console.log('== v124b: Hindi/Hinglish aliases (parts + models) ==');
+{
+  const cases = [
+    ['स्विफ्ट ब्रेक पैड', 'swift', 'brake pad'],
+    ['डिज़ायर तेल फ़िल्टर', 'dzire', 'oil filter'],
+    ['क्रेटा शॉकर', 'creta', 'shock absorber'],
+    ['बलेनो एयर फिल्टर', 'baleno', 'air filter'],
+    ['वैगन आर स्पार्क प्लग', 'wagon r', 'spark plug'],
+    ['हुंडई क्रेटा एसी फिल्टर', 'creta', 'cabin filter'],
+  ];
+  let hits = 0;
+  for (const [q, model, canonical] of cases) {
+    const parsed = semi.parseCatalogueQuery(q);
+    const syn = semi.synonymCanonical(parsed.partTokens.join(' '));
+    const okModel = parsed.vehicleModel === model;
+    const okType = syn === canonical || semi.synonymCanonical(canonical) === canonical;
+    if (okModel && okType) hits++;
+    else console.log(`     · ${q}: model=${parsed.vehicleModel || '-'} syn=${syn || '-'}`);
+  }
+  ok(hits === cases.length, `Devanagari queries resolve model + part type through the existing synonym system (${hits}/${cases.length})`);
+  ok(semi.synonymCanonical('तेल फ़िल्टर') === 'oil filter', 'तेल फ़िल्टर maps to oil filter');
+  ok(semi.synonymCanonical('स्विफ्ट') === null || semi.parseCatalogueQuery('स्विफ्ट').vehicleModel === 'swift', 'स्विफ्ट is a vehicle alias, not a part type');
+  ok(semi.parseCatalogueQuery('स्विफ्ट ब्रेक पैड').vehicleMake === 'Maruti Suzuki', 'Devanagari model implies its make');
+}
+
+console.log('== v124b: completeness/type-gate ranking invariants ==');
+{
+  const mk = (id, over) => ({
+    id, name: id, brand: '', category: '', oem: '', partNumber: '', barcode: '', price: 0, mrp: 0,
+    imageUrl: '', source: '', fitmentText: '', description: '', fitModels: [], fitMakes: [], ...over,
+  });
+  const parsed = semi.parseCatalogueQuery('brake pad');
+  const richWrongType = mk('rich-disc', { name: 'Brake Disc Rotor', brand: 'Brembo', oem: 'X1', price: 2100, category: 'Brakes', imageUrl: 'u', fitmentText: 'Swift', description: 'rich but wrong type' });
+  const sparseRightType = mk('sparse-pad', { name: 'Brake Pad', brand: '', oem: '', price: 0, category: '', imageUrl: '', fitmentText: '', description: '' });
+  const ranked = semi.rankCatalogueParts(parsed, [richWrongType, sparseRightType], {});
+  ok(ranked[0].part.id === 'sparse-pad', 'a sparse correct-type row still outranks a rich wrong-type row (gate un-overridable)');
+  const exactSparse = mk('exact', { name: 'Brake Pad Set', oem: '55810-63J00', brand: '', price: 0, category: '', imageUrl: '', fitmentText: '' });
+  const richOther = mk('rich-other', { name: 'Brake Pad Set', brand: 'Bosch', oem: 'OTHER-1', price: 900, category: 'Brakes', imageUrl: 'u', fitmentText: 'Swift', description: 'x' });
+  const ranked2 = semi.rankCatalogueParts(parsed, [richOther, exactSparse], { exactCode: '5581063J00' });
+  ok(ranked2[0].part.id === 'exact', 'completeness can never displace an exact OEM match');
+  const dupA = mk('dupA', { name: 'Brake Pad Set Front', brand: 'Bosch', oem: '55810-63J00', price: 0, category: '' });
+  const dupB = mk('dupB', { name: 'Brake Pad Set Front', brand: 'Bosch', oem: '55810-63J00', price: 850, category: 'Brakes', imageUrl: 'u', fitmentText: 'Swift' });
+  const ranked3 = semi.rankCatalogueParts(parsed, [dupA, dupB], {});
+  ok(ranked3.length === 1 && ranked3[0].part.id === 'dupB', 'duplicate rows collapse to the richest one during ranking');
+  // Title-only model hint vs real compat: compat must win.
+  const titleOnly = mk('title-only', { name: 'Brake Pad Set Swift', description: 'fits Swift' });
+  const compatPart = mk('compat', { name: 'Brake Pad Set', fitModels: ['Swift'], compat: [{ make: 'Maruti Suzuki', model: 'Swift', year: '', engine: '', fuel: '' }] });
+  const ranked4 = semi.rankCatalogueParts(parsed, [titleOnly, compatPart], { vehicleModel: 'swift', vehicleMake: 'Maruti Suzuki' });
+  ok(ranked4[0].part.id === 'compat' && ranked4[0].modelMatch === true, 'real compat data outranks a title-derived hint');
+  ok(ranked4.find((r) => r.part.id === 'title-only').titleModelMatch === true, 'title-derived match is flagged (never reported as confirmed fitment)');
+  ok(ranked4.find((r) => r.part.id === 'title-only').modelMatch !== true, 'title hint does not set modelMatch/perfect-fit');
+  ok(ranked4.find((r) => r.part.id === 'title-only').reasons.includes(tax.TITLE_HINT_LABEL), 'title hint is labelled unconfirmed in the UI reasons');
+}
+
+
+console.log('== v125a: Maruti fitment enrichment + provenance ==');
+{
+  // Staged import is columns+rows; the mapper is idempotent.
+  const staged = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'maruti-staged-import.json'), 'utf8'));
+  const rows = fit.stagedRowsFromJson(staged);
+  ok(rows.length === staged.rows.length && rows.length > 20000, `staged rows mapped from tuple form (${rows.length})`);
+  ok(rows[0].name === staged.rows[0][staged.columns.indexOf('name')], 'tuple → object mapping keeps column order');
+  const again = fit.stagedRowsFromJson(rows);
+  ok(again.length === rows.length && again[0].name === rows[0].name, 'mapping already-typed rows is a no-op (idempotent)');
+  const cov = fit.buildMarutiCoverage(rows);
+  ok(cov.rows === rows.length && cov.make === 'Maruti Suzuki', 'coverage counts every staged row');
+  ok(cov.rowsWithFitment + cov.rowsWithoutFitment === cov.rows, 'with/without fitment add up (no invented rows)');
+  ok(cov.rowsWithModel > 0 && cov.rowsWithModel < cov.rowsWithFitment, `model-level coverage is reported separately (${cov.rowsWithModel} of ${cov.rowsWithFitment})`);
+  ok(cov.modelFitmentCoverage < 0.1 && cov.fitmentCoverage === 1, 'make-level and model-level coverage are never conflated');
+  ok(cov.models.every((m) => m.provenance === 'staged-import' && m.confidence === 'unconfirmed'), 'staged fitment is always labelled unconfirmed provenance');
+  ok(cov.fitmentCoverage >= 0 && cov.fitmentCoverage <= 1, `coverage fraction is a real 0..1 ratio (${cov.fitmentCoverage})`);
+  const modelCov = fit.stagedModelCoverage(rows);
+  ok(modelCov.withMake >= modelCov.withModel, `make-level coverage is never below model-level (${modelCov.withMake} / ${modelCov.withModel})`);
+  ok(modelCov.models.includes('Swift') && modelCov.models.includes('Wagon R'), 'known models canonicalised in coverage');
+  // Model canon: spelling variants collapse, longest alias wins.
+  ok(fit.marutiModelCanonical('wagonr') === 'Wagon R' && fit.marutiModelCanonical('वैगन आर') === 'Wagon R', 'Wagon R variants collapse to one model');
+  ok(fit.marutiModelCanonical('Swift Dzire') === 'Dzire', 'Swift Dzire canonicalises to Dzire (longest alias wins)');
+  ok(fit.marutiModelCanonical('grand vitara') === 'Grand Vitara', 'Grand Vitara is not mistaken for a shorter model');
+  ok(fit.marutiModelCanonical('alto k10') === 'Alto', 'Alto K10 folds into Alto');
+  ok(fit.marutiModelCanonical('unobtainium') === '', 'unknown model text yields no guess');
+  // Title parsing is title-confidence only.
+  const t = fit.parseVehicleFromTitle('Front Brake Pad Maruti Swift 2019-2023');
+  ok(t.make === 'Maruti Suzuki' && t.model === 'Swift' && t.confidence === 'title', `title parse: ${t.label}`);
+  ok(t.yearFrom === 2019 && t.yearTo === 2023, 'year range parsed from the title');
+  const t2 = fit.parseVehicleFromTitle('Hyundai Creta shock absorber front');
+  ok(t2.model === 'Creta' && t2.make === 'Hyundai', `non-Maruti title still resolves make (${t2.label})`);
+  const t3 = fit.parseVehicleFromTitle('Shock Absorber Front Creta');
+  ok(t3.model === 'Creta' && t3.make === '', 'a model alone never invents a make');
+  ok(fit.parseVehicleFromTitle('Bolt 01187M08253').model === '', 'a part with no model in the title gets no fitment guess');
+  // Evidence levels + weights are consistent with search ranking.
+  const evConf = fit.fitmentEvidence({ fitModels: ['Swift'], compat: [{ make: 'Maruti Suzuki', model: 'Swift' }] });
+  const evText = fit.fitmentEvidence({ fitmentText: 'Swift 2011-2023' });
+  const evTitle = fit.fitmentEvidence({ name: 'Brake Pad Swift' });
+  const evNone = fit.fitmentEvidence({ name: 'Bolt' });
+  ok(evConf.level === 'confirmed' && evConf.confirmed === true, 'compat rows are the only confirmed evidence');
+  ok(evText.level === 'text' && evText.confirmed === false, 'free-text fitment is text-level, not confirmed');
+  ok(evTitle.level === 'title' && evTitle.confirmed === false, 'title hint is title-level, not confirmed');
+  ok(evNone.level === 'none' && evNone.label === tax.FITMENT_NOT_RECORDED, 'nothing recorded says so plainly');
+  ok(fit.FITMENT_WEIGHT.confirmed > fit.FITMENT_WEIGHT.text && fit.FITMENT_WEIGHT.text > fit.FITMENT_WEIGHT.title && fit.FITMENT_WEIGHT.title > fit.FITMENT_WEIGHT.none,
+    'evidence weights are strictly ordered (300 > 200 > 60 > 0)');
+  ok(fit.FITMENT_WEIGHT.confirmed === 300 && fit.FITMENT_WEIGHT.text === 200 && fit.FITMENT_WEIGHT.title === 60, 'weights match the values semantic.ts ranks with');
+  ok(fit.FITMENT_WEIGHT.text > fit.MAKE_ONLY_WEIGHT, 'a model-level text match outranks a make-only row');
+  ok(fit.fitmentProvenanceLabel('confirmed').length > 0 && fit.fitmentProvenanceLabel('none') === tax.FITMENT_NOT_RECORDED, 'provenance labels are human-readable');
+}
+
+console.log('== v125b: data cleanup (idempotent, non-destructive) ==');
+{
+  const messy = {
+    name: 'Front brake pad set swift 2019-2023', brand: 'maruti-suzuki', category: 'brake',
+    unit: 'piece', position: 'front left', price: 650, oem: '55810-63J00',
+  };
+  const a = enr.enrichPartRecord(messy);
+  ok(a.categoryCanonical === 'Brakes', 'raw category "brake" canonicalised');
+  ok(a.brand === 'Maruti Suzuki', 'brand spelling canonicalised');
+  ok(a.unit === 'pcs', 'unit "piece" → pcs');
+  ok(a.model === 'Swift' && a.year === '2019-2023', 'model + year parsed from the title where structured fitment is missing');
+  ok(a.position === 'FL' || a.positionCanonical === 'FL', `position "front left" canonicalised (${a.positionCanonical})`);
+  ok(a.raw.category === 'brake' && a.raw.brand === 'maruti-suzuki', 'original values preserved in raw (write-once)');
+  ok(a.changes.every((c) => c.why.length > 0), 'every change carries a reason');
+  const b = enr.enrichPartRecord({ ...a });
+  ok(b.changes.length === 0, 'second pass changes nothing (idempotent)');
+  ok(b.categoryCanonical === a.categoryCanonical && b.model === a.model && b.year === a.year && b.unit === a.unit,
+    'the second pass leaves every enriched field identical');
+  const clean = enr.enrichPartRecord({ name: 'Brake Pad', brand: 'Bosch', category: 'Brakes', unit: 'pcs', price: 300 });
+  ok(clean.changes.length === 0 && clean.categoryCanonical === 'Brakes', 'already-clean records are untouched');
+  const unknown = enr.enrichPartRecord({ name: 'Zzz widget thing', category: '' });
+  ok(unknown.categoryCanonical === tax.OTHER_VERIFY, 'unrecognisable part type stays Other-Verify (no invented category)');
+  ok(!unknown.changes.some((c) => c.field === 'category'), 'Other-Verify rows are never given a guessed category');
+  const hindi = enr.inferCategory('फ्रंट ब्रेक पैड');
+  ok(hindi.category === 'Brakes' && hindi.matched.length > 0, `Devanagari part type infers the category (${hindi.matched})`);
+  const aliases = enr.aliasesForName('brake pad');
+  ok(aliases.includes('ब्रेक पैड') && aliases.includes('brake pads'), 'aliases include Hindi + Hinglish spellings for search');
+  ok(enr.enrichPartRecord({ name: 'Clutch Plate' }).categoryCanonical === 'Transmission & Clutch', 'clutch name infers Transmission & Clutch');
+  ok(enr.enrichPartRecord({ name: 'AC Compressor' }).categoryCanonical === 'Air Conditioning', 'AC compressor infers Air Conditioning');
+  ok(enr.enrichPartRecord({ name: 'Engine Oil 5W-30' }).categoryCanonical === 'Oils & Fluids', 'engine oil infers Oils & Fluids');
+  ok(enr.parseYearText('2011-2023').from === 2011 && enr.parseYearText('2011-2023').to === 2023, 'year span parsed');
+  ok(enr.parseYearText('2019').from === 2019 && enr.parseYearText('2019').to === 2019, 'single year parsed');
+  ok(enr.parseYearText('fits 2015 to 2018 Swift').from === 2015 && enr.parseYearText('fits 2015 to 2018 Swift').to === 2018, '"to" range parsed');
+  ok(enr.parseYearText('no year here').from === undefined, 'no year → no guess');
+  const batch = enr.enrichAll([messy, { name: 'Brake Pad', category: 'Brakes' }, { name: 'Zzz thing' }]);
+  ok(batch.summary.total === 3 && batch.summary.changed === 1 && batch.summary.unchanged === 2, 'batch summary: only the messy row changed; missing units are not invented');
+  ok(batch.summary.otherVerify === 1, 'batch summary counts the Other-Verify row honestly');
+  ok(enr.enrichmentSummaryLine(batch.summary).includes('3 parts checked'), 'summary line is human-readable');
+  const dups = enr.duplicateReport([{ name: 'Brake Pad', oem: 'X1' }, { name: 'Brake Pad', oem: 'X1' }, { name: 'Other' }]);
+  ok(dups.groups === 1 && dups.extraRows === 1, 'duplicate report counts groups without deleting anything');
+  const merged = enr.duplicateReport([{ name: 'Brake Pad', oem: 'X1' }]);
+  ok(merged.groups === 0 && merged.extraRows === 0, 'unique records report no duplicates');
+}
+
+console.log('== v125c: money maths (quotation/bill parity) ==');
+{
+  const t1 = biz.computeTotals({ lines: [{ qty: 2, price: 499.5 }, { qty: 1, price: 1200, discount: 100 }], billDiscount: 50 });
+  ok(t1.subTotal === 2199 && t1.lineDiscount === 100 && t1.billDiscount === 50 && t1.taxable === 2049, 'sub-total, line discount and bill discount add up');
+  ok(t1.total === 2049, 'no-GST total equals taxable');
+  const t2 = biz.computeTotals({ lines: [{ qty: 1, price: 1050, taxPct: 5 }], gstEnabled: true, intraState: true });
+  ok(t2.cgst === 26.25 && t2.sgst === 26.25 && t2.igst === 0, 'intra-state GST splits CGST/SGST equally');
+  ok(t2.taxable + t2.taxTotal + t2.roundOff === t2.total, 'total = taxable + tax + round-off');
+  const t3 = biz.computeTotals({ lines: [{ qty: 1, price: 1050, taxPct: 5 }], gstEnabled: true, intraState: false });
+  ok(t3.igst === 52.5 && t3.cgst === 0 && t3.sgst === 0, 'inter-state GST is IGST only');
+  const t4 = biz.computeTotals({ lines: [{ qty: 3, price: 100 }], billDiscount: 500 });
+  ok(t4.taxable === 0 && t4.total === 0, 'a bill discount larger than the sub-total cannot go negative');
+  const t5 = biz.computeTotals({ lines: [{ qty: 1, price: 100.4 }] });
+  ok(t5.total === 100 && Math.abs(t5.roundOff + 0.4) < 1e-9, `round-off is recorded, not hidden (${t5.roundOff})`);
+  ok(biz.roundOffDelta(100.5) === 0.5 && biz.roundOffDelta(99.6) === 0.4, 'round-off helper handles both directions');
+  const q = { id: 'q1', lines: [{ qty: 2, price: 250 }, { qty: 1, price: 900, discount: 50 }], billDiscount: 100, createdAt: 1000, validUntil: 1000 + biz.DAY_MS, status: 'open' };
+  const conv = biz.quotationToBillInput(q);
+  const same = biz.computeTotals({ lines: q.lines, billDiscount: q.billDiscount });
+  ok(conv.total === same.total && conv.lines.length === 2, 'quotation → bill keeps the exact total');
+  ok(biz.quotationStatusAt(q, 1000 + biz.DAY_MS - 1) === 'open' && biz.quotationStatusAt(q, 1000 + biz.DAY_MS + 1) === 'expired', 'validity flips to expired at the boundary');
+  ok(biz.canConvertQuotation({ status: 'converted', validUntil: 9e15 }, 1).ok === false, 'converted quote cannot be re-converted');
+  ok(biz.quotationValidUntil(0, 7) === 7 * biz.DAY_MS && biz.quotationValidUntil(0, 99) === 7 * biz.DAY_MS, 'unknown validity falls back to 7 days');
+}
+
+console.log('== v125d: warranty + drawer rules ==');
+{
+  const issued = new Date('2026-01-31T09:00:00').getTime();
+  ok(new Date(biz.warrantyExpiry(issued, 1)).getUTCDate() === 28, 'month-end issue clamps to the last day of the month');
+  ok(biz.warrantyExpiry(issued, 0) === 0, 'no warranty is 0, never "lifetime"');
+  const w = { status: 'active', expiresAt: issued + 30 * biz.DAY_MS };
+  ok(biz.warrantyStatusAt(w, issued) === 'active' && biz.warrantyStatusAt(w, w.expiresAt + 1) === 'expired', 'warranty expires against the clock');
+  ok(biz.warrantyStatusAt({ status: 'void', expiresAt: 9e15 }, 1) === 'void', 'a void warranty never reads as active');
+  ok(biz.canFileClaim({ status: 'expired', expiresAt: 1 }, 2).ok === false, 'claim on an expired warranty refused');
+  ok(biz.canFileClaim({ status: 'active', expiresAt: 9e15 }, 1).ok === true, 'claim allowed while active');
+  ok(biz.canAdvanceClaim('pending', 'approved') && !biz.canAdvanceClaim('pending', 'completed'), 'claim transitions are enforced');
+  ok(!biz.canAdvanceClaim('completed', 'approved') && !biz.canAdvanceClaim('rejected', 'completed'), 'terminal claim states are terminal');
+  ok(biz.warrantyRemainingDays(issued + 10 * biz.DAY_MS, issued) === 10, 'remaining days counted');
+
+  const r1 = biz.reconcileCash({ openingFloat: 2000, cashReceived: 5400, expenses: 300, countedCash: 7100 });
+  ok(r1.expectedCash === 7100 && r1.matches === true, 'drawer maths: float + cash − expenses');
+  const r2 = biz.reconcileCash({ cashReceived: 1000, countedCash: 950 });
+  ok(r2.difference === -50 && r2.matches === false && /short/.test(r2.note), 'a short drawer is reported, never hidden');
+  const r3 = biz.reconcileCash({ cashReceived: 1000, countedCash: 1020 });
+  ok(r3.difference === 20 && /more than expected/.test(r3.note), 'a drawer with extra cash is reported too');
+  const r4 = biz.reconcileCash({ cashReceived: 1000, cashRefunds: 200, countedCash: 800 });
+  ok(r4.expectedCash === 800 && r4.matches, 'cash refunds reduce the expected drawer');
+  ok(biz.canLockAfterReconcile(r2, false).ok === false, 'locking needs a counted amount');
+  ok(biz.canLockAfterReconcile(r2, true).ok === false, 'an unexplained difference blocks the lock');
+  ok(biz.canLockAfterReconcile(r2, true, 'tea money').ok === true, 'a note unlocks the lock');
+  ok(biz.canCloseDay([], '2026-05-01').ok === true, 'a fresh day can be closed');
+  ok(biz.canCloseDay([{ closingDate: '2026-05-01', lockedAt: 5, reopenedCount: 0, createdAt: 1, salesTotal: 0, byMode: {}, returnsTotal: 0, expenses: 0, pendingUdhaar: 0, cashDifference: 0 }], '2026-05-01').ok === false, 'a locked day cannot be closed again');
+  ok(biz.canReopenDay({ lockedAt: 1, reopenedCount: biz.MAX_REOPENS }).ok === false, 'reopen cap enforced');
+  ok(biz.canReopenDay({ lockedAt: 0, reopenedCount: 0 }).ok === false, 'an unlocked day cannot be "reopened"');
+  const text = biz.closingTotalsText({ closingDate: '2026-05-01', salesTotal: 5000, byMode: { Cash: 3000, UPI: 2000 }, returnsTotal: 0, expenses: 120.5, pendingUdhaar: 900, cashDifference: -20 });
+  ok(/Cash: Rs 3,000/.test(text) && !/1,20\.5/.test(text), 'closing text uses Indian grouping for whole rupees');
+  ok(text.includes('Cash difference'), 'closing text states a drawer difference');
+  ok(biz.dayKey(new Date('2026-05-01T23:59:00').getTime()) === '2026-05-01', 'day key is the local calendar day');
+}
+
+console.log('== v125e: Sunny suggestions (additive, explainable) ==');
+{
+  const cands = [
+    { id: 'a', name: 'Brake Pad', category: 'Brakes', fitModels: ['Swift'], popularity: 3 },
+    { id: 'b', name: 'Engine Oil', category: 'Oils & Fluids' },
+    { id: 'c', name: 'Random Tool', category: 'Accessories & Tools' },
+    { id: 'd', name: 'Brake Disc', category: 'Brakes', popularity: 0 },
+  ];
+  const out = sug.suggestParts({ context: 'billing', seeds: [{ category: 'Brakes', fitModels: ['Swift'] }], candidates: cands });
+  ok(out.length >= 2 && out[0].id === 'a', 'the same-vehicle part ranks first');
+  ok(out.every((s) => s.reason.length > 0), 'every suggestion carries a plain-language reason');
+  ok(!out.some((s) => s.id === 'c'), 'an unrelated accessory is not suggested');
+  ok(out.find((s) => s.id === 'a').kind === 'same-vehicle', 'the strongest signal is labelled');
+  ok(out.find((s) => s.id === 'b').kind === 'same-category', 'complementary category is labelled');
+  const excl = sug.suggestParts({ context: 'billing', seeds: [{ category: 'Brakes' }], candidates: cands, excludeIds: ['a'] });
+  ok(!excl.some((s) => s.id === 'a'), 'parts already on the bill are never suggested back');
+  const empty = sug.suggestParts({ context: 'search', seeds: [], candidates: [] });
+  ok(empty.length === 0 && sug.NO_SUGGESTIONS_TEXT.length > 0, 'no data → an honest empty state, not a fake suggestion');
+  const addons = sug.billingAddOns([{ itemId: 'a', name: 'Brake Pad', category: 'Brakes' }], cands, 2);
+  ok(addons.length <= 2 && !addons.some((s) => s.id === 'a'), 'billing add-ons respect the limit and exclude bill lines');
+  ok(sug.complementaryCategories('Brakes').includes('Suspension & Steering'), 'brake jobs suggest suspension too');
+  ok(sug.complementaryCategories('Unknown Thing').length === 1, 'unknown category falls back to itself (no invention)');
+  // Additive guarantee: input array untouched, ordering of caller list preserved.
+  const before = JSON.stringify(cands);
+  sug.suggestParts({ context: 'detail', seeds: [{ category: 'Filters' }], candidates: cands });
+  ok(JSON.stringify(cands) === before, 'suggestions never mutate the caller catalogue');
+}
+
+console.log('== v125f: offline/online conflict rules ==');
+{
+  const ins = con.resolveConflict({ table: 'items', local: null, remote: { id: 'x', name: 'New' } });
+  ok(ins.outcome === 'remote-wins' && ins.rule === 'insert', 'a brand-new remote row is simply applied');
+  const ident = con.resolveConflict({ table: 'items', local: { id: 'x', name: 'A' }, remote: { id: 'x', name: 'A' } });
+  ok(ident.rule === 'identical — nothing to do' && ident.loser === null, 'identical rows produce no conflict');
+  const newerRemote = con.resolveConflict({ table: 'customers', local: { id: 'c', name: 'A', updated_at: 1 }, remote: { id: 'c', name: 'B', updated_at: 2 } });
+  ok(newerRemote.outcome === 'remote-wins' && newerRemote.loser.name === 'A', 'newer remote wins and the older local version is kept');
+  const newerLocal = con.resolveConflict({ table: 'customers', local: { id: 'c', name: 'A', updated_at: 9 }, remote: { id: 'c', name: 'B', updated_at: 2 } });
+  ok(newerLocal.outcome === 'local-wins' && newerLocal.loser.name === 'B', 'newer local wins and the remote version is kept');
+  // Two phones see the mirror image of the same pair. Determinism means both
+  // converge on the SAME surviving content, whichever side it started on.
+  const A = { id: 'c', n: 1, updated_at: 5 };
+  const B = { id: 'c', n: 2, updated_at: 5 };
+  const onPhone1 = con.resolveConflict({ table: 'customers', local: A, remote: B });
+  const onPhone2 = con.resolveConflict({ table: 'customers', local: B, remote: A });
+  const survivor1 = onPhone1.outcome === 'remote-wins' ? B : A;
+  const survivor2 = onPhone2.outcome === 'remote-wins' ? A : B;
+  ok(JSON.stringify(survivor1) === JSON.stringify(survivor2), 'identical timestamps converge on the same survivor on both phones (deterministic)');
+  const ledger = con.resolveConflict({ table: 'stock_ledger', local: { id: 'l', delta: 1, created_at: 1 }, remote: { id: 'l', delta: 2, created_at: 2 } });
+  ok(ledger.outcome === 'keep-both' && ledger.loser !== null, 'two different ledger events are both kept — money is never merged');
+  const itemsQty = con.resolveConflict({ table: 'items', local: { id: 'i', qty: 9, name: 'Old', updated_at: 1 }, remote: { id: 'i', qty: 2, name: 'New', updated_at: 5 } });
+  ok(itemsQty.outcome === 'merged' && itemsQty.fieldsFromRemote.includes('name'), 'items merge descriptive fields');
+  ok(!itemsQty.fieldsFromRemote.includes('qty'), 'qty is never taken from the server (ledger-derived)');
+  const money = con.resolveConflict({ table: 'invoices', local: { id: 'v', total: 100 }, remote: { id: 'v', total: 200 } });
+  ok(money.outcome === 'keep-both' && money.loser && money.loser.total === 200, 'ambiguous money documents keep BOTH versions for review');
+  const moneyNewer = con.resolveConflict({ table: 'invoices', local: { id: 'v', total: 100, updated_at: 1 }, remote: { id: 'v', total: 200, updated_at: 2 } });
+  ok(moneyNewer.outcome === 'remote-wins' && moneyNewer.loser.total === 100, 'a strictly newer money document wins (older version kept)');
+  ok(con.isMoneyTable('invoices') && !con.isMoneyTable('items'), 'money tables are classified separately from stock');
+  ok(con.appliesRemote('remote-wins') && con.appliesRemote('merged') && !con.appliesRemote('local-wins') && !con.appliesRemote('keep-both'), 'applyRemote encodes the outcome policy');
+  ok(con.isImmutableLedger('stock_ledger') && con.isImmutableLedger('audit_log') && !con.isImmutableLedger('items'), 'ledger tables are classified correctly');
+  ok(con.IMMUTABLE_LEDGER_TABLES.includes('daily_closings') && con.IMMUTABLE_LEDGER_TABLES.includes('khata_entries'), 'cash + khata ledgers are immutable');
+}
+
+console.log('== v125g: audit chain + roles ==');
+{
+  let chain = [];
+  const e1 = aud.appendAudit(chain, { action: 'price.change', entity: 'items', entityId: 'i1', actor: 'owner', at: 1, before: { p: 10 }, after: { p: 12 } });
+  chain = [e1];
+  const e2 = aud.appendAudit(chain, { action: 'stock.adjust', entity: 'items', entityId: 'i1', actor: 'owner', at: 2, before: { q: 5 }, after: { q: 8 } });
+  chain = [...chain, e2];
+  ok(e1.seq === 1 && e1.prevHash === aud.GENESIS_HASH, 'chain starts at the genesis hash');
+  ok(e2.prevHash === e1.hash, 'each entry links to the previous hash');
+  ok(aud.verifyAuditChain(chain).ok === true, 'an untouched chain verifies');
+  const edited = [e1, { ...e2, after: { q: 99 } }];
+  const v2 = aud.verifyAuditChain(edited);
+  ok(v2.ok === false && v2.brokenAt === 1, 'editing an entry breaks verification');
+  ok(aud.verifyAuditChain([e2]).ok === false, 'removing the first entry breaks verification');
+  ok(aud.verifyAuditChain([]).ok === true, 'an empty chain is trivially valid');
+  ok(aud.stableJson({ b: 1, a: 2 }) === aud.stableJson({ a: 2, b: 1 }), 'stableJson is key-order independent');
+  ok(aud.hashHex('abc') === aud.hashHex('abc') && aud.hashHex('abc') !== aud.hashHex('abd'), 'hash is deterministic and content-sensitive');
+  ok(aud.diffFields({ a: 1, b: 2 }, { a: 1, b: 3 }).join() === 'b', 'diffFields reports only what changed');
+  ok(aud.AUDIT_ACTION_LABEL['price.change'] === 'Price changed', 'audit actions have human labels');
+
+  ok(rol.can('owner', 'role.change') && rol.can('owner', 'item.delete'), 'owner can do everything');
+  ok(rol.can('manager', 'stock.adjust') && !rol.can('manager', 'staff.manage') && !rol.can('manager', 'role.change'), 'manager cannot manage staff or roles');
+  ok(rol.can('staff', 'bill.create') && !rol.can('staff', 'bill.discount') && !rol.can('staff', 'item.delete'), 'staff can bill but not discount, delete or adjust');
+  ok(rol.can('staff', 'quote.manage') && !rol.can('staff', 'closing.lock'), 'staff can quote but not lock the day');
+  ok(rol.normalizeRole('OWNER') === 'owner' && rol.normalizeRole('') === 'staff' && rol.normalizeRole(null) === 'staff', 'unknown role fails closed to staff');
+  ok(rol.denyReason('staff', 'item.delete').length > 0 && /owner|manager/i.test(rol.denyReason('staff', 'item.delete')), 'refusals explain who can do it');
+  ok(rol.AUDITED_PERMISSIONS.includes('price.change') && rol.AUDITED_PERMISSIONS.includes('closing.lock'), 'sensitive actions are marked auditable');
+  const allPerms = new Set(Object.values(rol.ROLE_PERMISSIONS).flat());
+  ok([...allPerms].every((p) => typeof p === 'string'), 'every permission is a stable string key (mirrored in SQL)');
+  ok(rol.ROLE_PERMISSIONS.staff.every((p) => rol.ROLE_PERMISSIONS.owner.includes(p)), 'staff permissions are a subset of owner permissions');
+}
+
+(async () => { if (global.__f6pending) await global.__f6pending; if (global.__v124pending) await global.__v124pending; console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0); })();

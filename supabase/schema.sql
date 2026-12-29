@@ -30,7 +30,7 @@ create table if not exists public.items (
   name            text, sku text, oem text, barcode text, brand text, category text,
   car_fitment     text,
   purchase_price  numeric default 0, selling_price numeric default 0,
-  gst_rate        numeric default 18, hsn text, warranty_months int default 0,
+  gst_rate        numeric default 0, hsn text, warranty_months int default 0,
   warehouse       text, rack text, shelf text, bin text,
   qty             int default 0,
   min_stock_level int default 5,

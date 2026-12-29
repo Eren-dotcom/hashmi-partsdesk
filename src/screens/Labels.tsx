@@ -78,7 +78,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
         out.push({
           name: item.name, sku: item.sku, brand: item.brand || 'HASHMI',
           // Printed shelf price = MRP when set, else selling price. The QR
-          // payload intentionally keeps the ex-GST selling price, which is
+          // payload intentionally keeps the plain selling price, which is
           // what scan-back (Add Part QR apply) is built around.
           price: item.mrp && item.mrp > 0 ? item.mrp : item.sellingPrice, location: locationPath(item) || 'Location not set',
           qr: qrById[item.id] || '',
@@ -137,7 +137,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
   }, [store, toggle]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="QR Labels"
         subtitle="Shelf labels staff can scan back instantly"
@@ -145,10 +145,9 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
         badge={<Sticker text={`${labelData.length} LABELS`} variant="lime" />}
         right={
           <Pressable onPress={scanAdd} style={{
-            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
             backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>⌗ SCAN</Text>
           </Pressable>
         }
@@ -161,7 +160,7 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
           return (
             <Pressable key={it.id} onPress={() => toggle(it)}>
               <View style={{
-                flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 3, borderColor: COLORS.black,
+                flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borderSoft,
                 borderRadius: 13, backgroundColor: isSel ? COLORS.lime : COLORS.white, padding: 10,
               }}>
                 <ItemPhoto item={it} size={50} />
@@ -182,9 +181,9 @@ export function LabelsScreen({ params }: { params: Record<string, any> }) {
               <NBCard key={item.id} style={{ padding: 12 }}>
                 <View style={{ flexDirection: 'row', gap: 12 }}>
                   {qrById[item.id] ? (
-                    <Image source={{ uri: qrById[item.id] }} style={{ width: 92, height: 92, borderWidth: 3, borderColor: COLORS.black, borderRadius: 10 }} />
+                    <Image source={{ uri: qrById[item.id] }} style={{ width: 92, height: 92, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10 }} />
                   ) : (
-                    <View style={{ width: 92, height: 92, borderWidth: 3, borderColor: COLORS.black, borderRadius: 10, backgroundColor: COLORS.bg, alignItems: 'center', justifyContent: 'center' }}>
+                    <View style={{ width: 92, height: 92, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10, backgroundColor: COLORS.bg, alignItems: 'center', justifyContent: 'center' }}>
                       <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted }}>QR…</Text>
                     </View>
                   )}

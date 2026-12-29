@@ -37,7 +37,7 @@ export function MovementsScreen() {
       <FlatList
         data={rows}
         keyExtractor={(r) => r.id}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 120, gap: 8 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 86, gap: 8 }}
         ListEmptyComponent={loaded ? (
           <EmptyState stickerText="NO MOVEMENTS" art="movements" title="Ledger is empty" message="Every stock IN/OUT, sale, return and transfer lands here automatically. Add a part to start the trail." />
         ) : <View style={{ paddingTop: 2 }}><View style={{ gap: 10, padding: 4 }}><Skeleton height={92} /><Skeleton height={92} /><Skeleton height={92} /></View></View>}
@@ -45,9 +45,8 @@ export function MovementsScreen() {
           <Pressable onPress={() => store.navigate('ItemDetail', { itemId: item.itemId })}>
             <View style={{
               flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: COLORS.white,
-              borderWidth: 3, borderColor: COLORS.black, borderRadius: 13, padding: 10,
-              shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-            }}>
+              borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 13, padding: 10,
+              }}>
               <Text style={{
                 fontFamily: F.bodyBlack, fontSize: 14, minWidth: 64,
                 color: item.delta >= 0 ? COLORS.purple : COLORS.red,

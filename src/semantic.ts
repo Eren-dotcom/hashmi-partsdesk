@@ -7,6 +7,13 @@
 // fuzzy > category/brand scoring. Every result carries why-matched reasons.
 // This is deterministic string matching — no AI/embeddings are claimed.
 
+import {
+  brandMatches, CANONICAL_CATEGORIES, canonicalCategory, canonicalPosition, canonicalPositionLabel,
+  COMPLETENESS_BOOST_MAX, FITMENT_NOT_RECORDED, isOtherVerify, OTHER_VERIFY, recordCompleteness,
+  TITLE_HINT_LABEL, titleFitmentHints,
+} from './catalogueTaxonomy';
+import { FITMENT_WEIGHT } from './fitment';
+
 export interface CompatRow {
   make: string;
   model: string;
@@ -66,6 +73,25 @@ export interface ScoredPart {
   reasons: string[];
   /** Human label when the part is also held in local inventory (never reorders). */
   inStockLabel: string | null;
+  /** Bug 14: explicit part-type match tier (0 = full phrase matched). */
+  partTypeTier?: number;
+  partTypeCoverage?: number;
+  /** True only when every explicit part-type phrase/token group matched. */
+  partTypeMatch?: boolean;
+  /** True only for a vehicle-model match (make-only does not count). */
+  modelMatch?: boolean;
+  /** True only when BOTH model and part type match the search context. */
+  perfectFit?: boolean;
+  matchedModel?: string;
+  exactMatch?: boolean;
+  /** v1.2.1+: 0..1 record completeness (tie-break/boost only). */
+  completeness?: number;
+  /** True when the model match came only from the TITLE (search hint, never
+   *  confirmed fitment — real compat rows always outrank it). */
+  titleModelMatch?: boolean;
+  /** Canonical category + position for display/filters (raw preserved). */
+  canonicalCategory?: string;
+  canonicalPosition?: string;
   /** SHOP PRICE OVERRIDE: when this catalogue part is also in local
    *  inventory, the inventory selling price (set by the shop) wins over the
    *  catalogue price everywhere the part is shown. */
@@ -82,20 +108,44 @@ export interface ParsedQuery {
   allTokens: string[];
   vehicleMake: string;
   vehicleModel: string;
-  position: 'front' | 'rear' | 'left' | 'right' | '';
+  position: 'front' | 'rear' | 'left' | 'right' | 'driver' | 'passenger' | '';
+  /** Canonical fuel from the query (Petrol/Diesel/CNG/Electric/Hybrid) or ''. */
+  fuel: string;
   isCodeLike: boolean;
   /** First year/range found in the raw text (2018, 2015-2018, 2015 onwards). */
   yearFrom?: number;
   yearTo?: number;
+  /** Symptom/intent label when the query describes a problem (e.g. 'Engine overheating'). */
+  intentLabel: string;
+  /** Canonical part types suggested by the symptom — a hint only, never a claim. */
+  intentParts: string[];
 }
 
 // ── Normalisation helpers ─────────────────────────────────────────────────────
 
 /** Lowercase alphanumeric tokenisation (letters/digits kept, incl. Devanagari-ish Latin). */
+/**
+ * True when the whole query is one part/OEM code for lookup purposes —
+ * including codes with separators ("55810-63J00", "BP/1001", "16510M65L10").
+ * parseCatalogueQuery only marks single-token input as code-like, so a
+ * hyphenated OEM typed into the search box used to fall through to the
+ * text ranker and get dropped. This is the shared, tested predicate.
+ */
+export function isCodeQuery(raw: string): boolean {
+  const q = (raw || '').trim();
+  if (q.length < 5 || q.length > 40) return false;
+  if (/\s/.test(q)) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9\-/._]*$/.test(q)) return false;
+  if (!/[0-9]/.test(q)) return false;
+  return /[0-9]{3,}/.test(normalizePartCode(q)) || q.length >= 8;
+}
+
 export function tokenizeText(s: string): string[] {
   return (s || '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}+]+/gu, ' ')
+    // \p{M} keeps combining marks (Devanagari vowel signs/virama) attached —
+    // without it Hindi words shatter into single letters and search breaks.
+    .replace(/[^\p{L}\p{M}\p{N}+]+/gu, ' ')
     .split(/\s+/)
     .filter(Boolean);
 }
@@ -105,62 +155,71 @@ export function normalizePartCode(s: string): string {
   return (s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+/** Known stock-photo placeholder URLs (e.g. a "picture coming soon" graphic
+ *  served instead of a real part photo) must render as the clean category
+ *  icon, never as a fake product photo. */
+export function isPlaceholderImageUrl(url: string | null | undefined): boolean {
+  const u = (url || '').trim().toLowerCase();
+  if (!u) return false;
+  return /minion|picture[-_+ ]?coming[-_+ ]?soon|coming[-_+ ]?soon|no[-_+ ]?image|image[-_+ ]?(not[-_+ ]?available|placeholder)|placeholder[-_+ ]?image|image[-_+ ]?not[-_+ ]?found/.test(u);
+}
+
 // ── Vehicle dictionary (common Indian cars; matching is alias-tolerant) ──────
 // canonical model (lowercase, spaced) -> { make, aliases (compact, no spaces) }
 interface ModelDef { make: string; aliases: string[] }
 const MODELS: Record<string, ModelDef> = {
-  'swift': { make: 'Maruti Suzuki', aliases: ['swift'] },
-  'baleno': { make: 'Maruti Suzuki', aliases: ['baleno'] },
-  'brezza': { make: 'Maruti Suzuki', aliases: ['brezza', 'vitara brezza', 'grandibrezza'] },
-  'grand vitara': { make: 'Maruti Suzuki', aliases: ['grandvitara'] },
-  'ignis': { make: 'Maruti Suzuki', aliases: ['ignis'] },
-  'wagon r': { make: 'Maruti Suzuki', aliases: ['wagonr', 'wagon'] },
-  'alto': { make: 'Maruti Suzuki', aliases: ['alto', 'altok10'] },
-  'celerio': { make: 'Maruti Suzuki', aliases: ['celerio'] },
-  'dzire': { make: 'Maruti Suzuki', aliases: ['dzire', 'swiftidzire'] },
+  'swift': { make: 'Maruti Suzuki', aliases: ['swift', 'स्विफ्ट'] },
+  'baleno': { make: 'Maruti Suzuki', aliases: ['baleno', 'बलेनो'] },
+  'brezza': { make: 'Maruti Suzuki', aliases: ['brezza', 'vitara brezza', 'grandibrezza', 'ब्रेज़ा', 'ब्रेजा'] },
+  'grand vitara': { make: 'Maruti Suzuki', aliases: ['grandvitara', 'ग्रैंड विटारा'] },
+  'ignis': { make: 'Maruti Suzuki', aliases: ['ignis', 'इग्निस'] },
+  'wagon r': { make: 'Maruti Suzuki', aliases: ['wagonr', 'wagon', 'वैगन आर', 'वैगनआर'] },
+  'alto': { make: 'Maruti Suzuki', aliases: ['alto', 'altok10', 'अल्टो'] },
+  'celerio': { make: 'Maruti Suzuki', aliases: ['celerio', 'सेलेरियो'] },
+  'dzire': { make: 'Maruti Suzuki', aliases: ['swift dzire', 'dzire', 'swiftidzire', 'desire', 'dizire', 'dezire', 'dzier', 'डिज़ायर', 'डिजायर'] },
   'aura': { make: 'Maruti', aliases: ['aura'] },
-  'ciaz': { make: 'Maruti Suzuki', aliases: ['ciaz'] },
-  'ertiga': { make: 'Maruti Suzuki', aliases: ['ertiga'] },
+  'ciaz': { make: 'Maruti Suzuki', aliases: ['ciaz', 'सियाज़'] },
+  'ertiga': { make: 'Maruti Suzuki', aliases: ['ertiga', 'अर्टिगा'] },
   'xl6': { make: 'Maruti Suzuki', aliases: ['xl6', 'xl6'] },
   's cross': { make: 'Maruti Suzuki', aliases: ['scross'] },
   'jimny': { make: 'Maruti Suzuki', aliases: ['jimny'] },
   'fronx': { make: 'Maruti Suzuki', aliases: ['fronx'] },
   'eeco': { make: 'Maruti Suzuki', aliases: ['eeco'] },
-  'creta': { make: 'Hyundai', aliases: ['creta'] },
-  'venue': { make: 'Hyundai', aliases: ['venue'] },
-  'verna': { make: 'Hyundai', aliases: ['verna'] },
-  'i20': { make: 'Hyundai', aliases: ['i20', 'elitei20'] },
+  'creta': { make: 'Hyundai', aliases: ['creta', 'क्रेटा'] },
+  'venue': { make: 'Hyundai', aliases: ['venue', 'वेन्यू'] },
+  'verna': { make: 'Hyundai', aliases: ['verna', 'वर्ना'] },
+  'i20': { make: 'Hyundai', aliases: ['i20', 'elitei20', 'आई20', 'आई 20'] },
   'grand i10': { make: 'Hyundai', aliases: ['grandi10', 'niosi10', 'nios'] },
   'alcazar': { make: 'Hyundai', aliases: ['alcazar'] },
   'tucson': { make: 'Hyundai', aliases: ['tucson'] },
   'santro': { make: 'Hyundai', aliases: ['santro'] },
-  'seltos': { make: 'Kia', aliases: ['seltos'] },
-  'sonet': { make: 'Kia', aliases: ['sonet'] },
+  'seltos': { make: 'Kia', aliases: ['seltos', 'सेल्टोस'] },
+  'sonet': { make: 'Kia', aliases: ['sonet', 'सोनेट'] },
   'carens': { make: 'Kia', aliases: ['carens'] },
   'carnival': { make: 'Kia', aliases: ['carnival'] },
-  'nexon': { make: 'Tata', aliases: ['nexon'] },
-  'punch': { make: 'Tata', aliases: ['punch'] },
+  'nexon': { make: 'Tata', aliases: ['nexon', 'नेक्सन'] },
+  'punch': { make: 'Tata', aliases: ['punch', 'पंच'] },
   'harrier': { make: 'Tata', aliases: ['harrier'] },
   'safari': { make: 'Tata', aliases: ['safari'] },
-  'altroz': { make: 'Tata', aliases: ['altroz'] },
-  'tiago': { make: 'Tata', aliases: ['tiago'] },
+  'altroz': { make: 'Tata', aliases: ['altroz', 'अल्ट्रोज़'] },
+  'tiago': { make: 'Tata', aliases: ['tiago', 'टियागो'] },
   'tigor': { make: 'Tata', aliases: ['tigor'] },
-  'scorpio': { make: 'Mahindra', aliases: ['scorpio', 'scorpion'] },
-  'xuv700': { make: 'Mahindra', aliases: ['xuv700', 'xuv7o0'] },
+  'scorpio': { make: 'Mahindra', aliases: ['scorpio', 'scorpion', 'स्कॉर्पियो'] },
+  'xuv700': { make: 'Mahindra', aliases: ['xuv700', 'xuv7o0', 'एक्सयूवी700'] },
   'xuv500': { make: 'Mahindra', aliases: ['xuv500'] },
   'xuv300': { make: 'Mahindra', aliases: ['xuv300', '3xo'] },
   'thar': { make: 'Mahindra', aliases: ['thar'] },
-  'bolero': { make: 'Mahindra', aliases: ['bolero'] },
+  'bolero': { make: 'Mahindra', aliases: ['bolero', 'बोलेरो'] },
   'marazzo': { make: 'Mahindra', aliases: ['marazzo'] },
   'kuv100': { make: 'Mahindra', aliases: ['kuv100'] },
-  'innova': { make: 'Toyota', aliases: ['innova', 'crysta', 'innovacrysta'] },
-  'fortuner': { make: 'Toyota', aliases: ['fortuner'] },
-  'glanza': { make: 'Toyota', aliases: ['glanza'] },
+  'innova': { make: 'Toyota', aliases: ['innova', 'crysta', 'innovacrysta', 'इनोवा'] },
+  'fortuner': { make: 'Toyota', aliases: ['fortuner', 'फॉर्च्यूनर'] },
+  'glanza': { make: 'Toyota', aliases: ['glanza', 'ग्लैंज़ा'] },
   'urban cruiser': { make: 'Toyota', aliases: ['urbancruiser', 'hyryder'] },
   'camry': { make: 'Toyota', aliases: ['camry'] },
   'hilux': { make: 'Toyota', aliases: ['hilux'] },
-  'city': { make: 'Honda', aliases: ['city'] },
-  'amaze': { make: 'Honda', aliases: ['amaze'] },
+  'city': { make: 'Honda', aliases: ['city', 'सिटी'] },
+  'amaze': { make: 'Honda', aliases: ['amaze', 'अमेज़'] },
   'elevate': { make: 'Honda', aliases: ['elevate'] },
   'jazz': { make: 'Honda', aliases: ['jazz'] },
   'wrv': { make: 'Honda', aliases: ['wrv'] },
@@ -180,8 +239,8 @@ const MODELS: Record<string, ModelDef> = {
   'astor': { make: 'MG', aliases: ['astor'] },
   'zs': { make: 'MG', aliases: ['zs'] },
   'comet': { make: 'MG', aliases: ['comet'] },
-  'duster': { make: 'Renault', aliases: ['duster'] },
-  'kwid': { make: 'Renault', aliases: ['kwid'] },
+  'duster': { make: 'Renault', aliases: ['duster', 'डस्टर'] },
+  'kwid': { make: 'Renault', aliases: ['kwid', 'क्विड'] },
   'triber': { make: 'Renault', aliases: ['triber'] },
   'kiger': { make: 'Renault', aliases: ['kiger'] },
   'magnite': { make: 'Nissan', aliases: ['magnite'] },
@@ -197,15 +256,15 @@ const MODELS: Record<string, ModelDef> = {
   'gurkha': { make: 'Force', aliases: ['gurkha'] },
 };
 const MAKE_SYNONYMS: Array<[string, string[]]> = [
-  ['Maruti Suzuki', ['maruti', 'suzuki', 'maruti suzuki']],
-  ['Hyundai', ['hyundai']],
-  ['Kia', ['kia']],
-  ['Tata', ['tata']],
-  ['Mahindra', ['mahindra']],
-  ['Toyota', ['toyota']],
-  ['Honda', ['honda']],
+  ['Maruti Suzuki', ['maruti', 'suzuki', 'maruti suzuki', 'मारुति', 'सुजुकी', 'मारुति सुजुकी']],
+  ['Hyundai', ['hyundai', 'हुंडई']],
+  ['Kia', ['kia', 'किया']],
+  ['Tata', ['tata', 'टाटा']],
+  ['Mahindra', ['mahindra', 'महिंद्रा']],
+  ['Toyota', ['toyota', 'टोयोटा']],
+  ['Honda', ['honda', 'होंडा']],
   ['Volkswagen', ['volkswagen', 'vw']],
-  ['Skoda', ['skoda']],
+  ['Skoda', ['skoda', 'श्कोडा']],
   ['MG', ['mg']],
   ['Renault', ['renault']],
   ['Nissan', ['nissan']],
@@ -226,11 +285,52 @@ const POSITION_WORDS: Record<string, ParsedQuery['position']> = {
   rear: 'rear', back: 'rear', peeche: 'rear', pichla: 'rear', pichle: 'rear', peechla: 'rear', pichhla: 'rear',
   left: 'left', baayein: 'left', baein: 'left', bayein: 'left', baaye: 'left',
   right: 'right', daayein: 'right', daein: 'right', dayein: 'right',
+  driver: 'driver', passenger: 'passenger',
+  'आगे': 'front', 'पीछे': 'rear', 'बाएँ': 'left', 'बाएं': 'left', 'दाएँ': 'right', 'दाएं': 'right',
 };
+
+/** Common exact misspellings normalized before vehicle parsing (explicit
+ *  aliases only — no fuzzy guessing at unrelated words). */
+const MODEL_TOKEN_ALIASES: Record<string, string> = {
+  desire: 'dzire', dizire: 'dzire', dezire: 'dzire', dzier: 'dzire', dzre: 'dzire',
+  breeza: 'brezza', breza: 'brezza', balleno: 'baleno', balenio: 'baleno',
+  kreta: 'creta', swft: 'swift', altto: 'alto', wagonr: 'wagonr',
+};
+
+// ── Symptom intents (Feature 6 honest fallback) ──────────────────────────────
+// Shops describe problems, not part names ("gaadi thandi nahi ho rahi").
+// These Hinglish/English/Hindi symptom phrases map to the part types usually
+// checked for that complaint. This is a labelled HINT (+40, below every
+// explicit match tier): it tips ordering among same-tier parts and can never
+// outrank an exact code, a vehicle fitment, or an explicitly typed part type.
+const INTENT_GROUPS: Array<{ label: string; triggers: string[]; parts: string[] }> = [
+  // AC-specific first: "ac thandi nahi" must not fall through to overheating.
+  { label: 'AC not cooling', triggers: ['ac thandi', 'ac cooling nahi', 'thandi hawa nahi', 'ac garam', 'ac chal nahi'], parts: ['compressor', 'condenser', 'evaporator coil', 'cooling fan'] },
+  { label: 'Engine overheating', triggers: ['thandi nahi', 'thanda nahi', 'engine garam', 'garam ho raha', 'garam ho rahi', 'overheating', 'temperature badh'], parts: ['radiator', 'thermostat', 'cooling fan', 'water pump'] },
+  { label: 'Brake noise', triggers: ['brake awaz', 'brake awaaj', 'brake squeak', 'brake shor', 'brake se awaz'], parts: ['brake pad', 'brake disc'] },
+  { label: 'Clutch problem', triggers: ['clutch hard', 'clutch slip', 'gear nahi lag', 'gear attak'], parts: ['clutch plate'] },
+  { label: 'Battery/start problem', triggers: ['battery dead', 'battery khatam', 'self nahi', 'start nahi ho', 'cranking nahi'], parts: ['battery', 'starter motor', 'alternator'] },
+  { label: 'Vibration', triggers: ['vibration', 'kamp raha', 'kamp rahi', 'hil rahi hai'], parts: ['engine mount'] },
+];
+
+/** Detect a symptom intent from the raw token sequence. Returns the first
+ *  (most specific) match plus the trigger token set to consume from part
+ *  tokens so symptom words don't pollute part-type analysis. */
+export function detectIntent(tokens: string[]): { label: string; parts: string[]; consumed: Set<string> } {
+  const joined = ` ${tokens.join(' ')} `;
+  for (const g of INTENT_GROUPS) {
+    for (const trig of g.triggers) {
+      if (joined.includes(` ${trig} `) || joined.includes(` ${trig}`)) {
+        return { label: g.label, parts: g.parts, consumed: new Set(trig.split(' ')) };
+      }
+    }
+  }
+  return { label: '', parts: [], consumed: new Set<string>() };
+}
 
 export function parseCatalogueQuery(rawInput: string): ParsedQuery {
   const raw = (rawInput || '').trim();
-  const tokens = tokenizeText(raw);
+  const tokens = tokenizeText(raw).map((t) => MODEL_TOKEN_ALIASES[t] || t);
   const compact = tokens.join('');
   const allTokens = tokens;
 
@@ -263,12 +363,25 @@ export function parseCatalogueQuery(rawInput: string): ParsedQuery {
     }
   }
 
+  // Fuel class: first fuel token wins (canonical form). The token stays in
+  // partTokens so phrase groups like "diesel filter" still match; ranking
+  // uses the class to boost compatible-fuel parts and downrank other fuels.
+  let fuel = '';
+  for (const t of tokens) {
+    const f = canonicalFuelToken(t);
+    if (f) { fuel = f; break; }
+  }
+
   // Position: first position word wins.
   let position: ParsedQuery['position'] = '';
   for (const t of tokens) {
     const p = POSITION_WORDS[t];
     if (p) { position = p; break; }
   }
+
+  // Symptom intent ("gaadi thandi nahi ho rahi"): consume its trigger tokens
+  // so they don't pollute part-type groups; the intent surfaces as a hint.
+  const intent = detectIntent(tokens);
 
   // Part tokens: drop stopwords, position words and vehicle tokens.
   const vehicleTokens = new Set<string>();
@@ -277,8 +390,12 @@ export function parseCatalogueQuery(rawInput: string): ParsedQuery {
   for (const [make, aliases] of MAKE_SYNONYMS) {
     if (make === vehicleMake) aliases.forEach((a) => a.split(/\s+/).forEach((t) => vehicleTokens.add(t)));
   }
+  // "Swift Dzire" is one model: when Dzire wins, a correctly-typed 'swift'
+  // token is part of the vehicle name, never a leftover part token.
+  if (vehicleModel === 'dzire') vehicleTokens.add('swift');
+  for (const a of MODELS[vehicleModel]?.aliases || []) tokenizeText(a).forEach((t) => vehicleTokens.add(t));
   const partTokens = tokens.filter(
-    (t) => !STOPWORDS.has(t) && !vehicleTokens.has(t) && !POSITION_WORDS[t] && !isYearToken(t),
+    (t) => !STOPWORDS.has(t) && !vehicleTokens.has(t) && !POSITION_WORDS[t] && !isYearToken(t) && !intent.consumed.has(t),
   );
 
   const isCodeLike =
@@ -286,33 +403,34 @@ export function parseCatalogueQuery(rawInput: string): ParsedQuery {
 
   const yr = extractYearRangesFromText(raw)[0];
   return {
-    raw, partTokens, allTokens, vehicleMake, vehicleModel, position, isCodeLike,
+    raw, partTokens, allTokens, vehicleMake, vehicleModel, position, fuel, isCodeLike,
     yearFrom: yr ? yr.yearFrom : undefined,
     yearTo: yr ? yr.yearTo : undefined,
+    intentLabel: intent.label, intentParts: intent.parts,
   };
 }
 
 // ── Synonym dictionary (canonical -> aliases; matching is bidirectional) ──────
 const SYNONYM_GROUPS: Array<[string, string[]]> = [
-  ['shock absorber', ['shocker', 'shockers', 'damper', 'strut', 'absorber', 'shock', 'shocks']],
-  ['brake pad', ['disc pad', 'discpad', 'brake pads', 'brakepads']],
-  ['brake disc', ['disc brake', 'brake rotor', 'brakedisc', 'rotor', 'disc']],
-  ['clutch plate', ['clutchplate', 'clutch set', 'clutches']],
+  ['shock absorber', ['shocker', 'shockers', 'damper', 'strut', 'absorber', 'shock', 'shocks', 'शॉकर', 'शॉक एब्जॉर्बर']],
+  ['brake pad', ['disc pad', 'discpad', 'brake pads', 'brakepads', 'ब्रेक पैड', 'brek pad', 'brek pads', 'break pad', 'break pads']],
+  ['brake disc', ['disc brake', 'brake rotor', 'brakedisc', 'rotor', 'disc', 'ब्रेक डिस्क']],
+  ['clutch plate', ['clutchplate', 'clutch set', 'clutches', 'क्लच प्लेट', 'क्लच']],
   ['pressure plate', ['pressureplate']],
-  ['air filter', ['aircleaner', 'air cleaner', 'hawa filter', 'hawafilter']],
-  ['oil filter', ['oilfilter', 'tel filter']],
-  ['fuel filter', ['fuelfilter', 'petrol filter', 'diesel filter']],
+  ['air filter', ['aircleaner', 'air cleaner', 'hawa filter', 'hawafilter', 'एयर फ़िल्टर', 'एयर फिल्टर']],
+  ['oil filter', ['oilfilter', 'tel filter', 'ऑयल फ़िल्टर', 'ऑयल फिल्टर', 'तेल फ़िल्टर', 'तेल फिल्टर']],
+  ['fuel filter', ['fuelfilter', 'petrol filter', 'diesel filter', 'फ्यूल फिल्टर', 'डीजल फिल्टर']],
   ['cabin filter', ['ac filter', 'pollen filter', 'acfilter']],
-  ['headlight', ['headlamp', 'head lamp', 'headlight assembly']],
-  ['tail light', ['taillight', 'tail lamp', 'backlight', 'back light']],
+  ['headlight', ['headlamp', 'head lamp', 'headlight assembly', 'हेडलाइट']],
+  ['tail light', ['taillight', 'tail lamp', 'backlight', 'back light', 'टेल लाइट']],
   ['fog lamp', ['foglight', 'fog lamp']],
-  ['radiator', ['radiator core', 'radiatorfan']],
+  ['radiator', ['radiator core', 'radiatorfan', 'radiater', 'रेडिएटर']],
   ['condenser', ['ac condenser']],
-  ['compressor', ['ac compressor']],
-  ['alternator', ['dyno']],
+  ['compressor', ['ac compressor', 'compresser']],
+  ['alternator', ['dyno', 'alternater', 'dynamo']],
   ['starter motor', ['starter', 'self motor', 'self', 'selfmotor']],
-  ['battery', ['cell']],
-  ['spark plug', ['sparkplug']],
+  ['battery', ['cell', 'बैटरी']],
+  ['spark plug', ['sparkplug', 'स्पार्क प्लग']],
   ['ignition coil', ['coil', 'ignition']],
   ['fuel pump', ['petrol pump', 'diesel pump', 'fuelpump']],
   ['water pump', ['waterpump', 'coolant pump']],
@@ -320,11 +438,11 @@ const SYNONYM_GROUPS: Array<[string, string[]]> = [
   ['fan belt', ['fanbelt', 'serpentine belt', 'drive belt']],
   ['belt', ['v belt', 'vbelt']],
   ['horn', ['horn pair']],
-  ['wiper', ['wiper blade', 'wiper blades', 'wiperblade']],
-  ['side mirror', ['orvm', 'mirror', 'door mirror']],
+  ['wiper', ['wiper blade', 'wiper blades', 'wiperblade', 'वाइपर']],
+  ['side mirror', ['orvm', 'mirror', 'door mirror', 'साइड मिरर']],
   ['bonnet', ['hood', 'engine hood']],
   ['dickey', ['dickey lid', 'trunk', 'boot lid', 'bootlid', 'diggi', 'deggi']],
-  ['silencer', ['muffler', 'exhaust', 'exhaust pipe']],
+  ['silencer', ['muffler', 'exhaust', 'exhaust pipe', 'साइलेंसर']],
   ['catalytic converter', ['catcon', 'converter']],
   ['axle', ['axle shaft', 'driveshaft', 'drive shaft']],
   ['cv joint', ['cvjoint']],
@@ -342,7 +460,7 @@ const SYNONYM_GROUPS: Array<[string, string[]]> = [
   ['gearbox', ['transmission', 'gear box', 'gearbox mount']],
   ['flywheel', ['fly wheel']],
   ['thrust bearing', ['release bearing', 'clutch bearing']],
-  ['tyre', ['tire', 'taayar', 'chakka', 'pahiya']],
+  ['tyre', ['tire', 'taayar', 'chakka', 'pahiya', 'tyer']],
   ['wheel rim', ['rim', 'steel rim', 'alloy wheel', 'alloywheel']],
   ['wheel', ['steel wheel']],
   ['hub', ['wheel hub']],
@@ -386,6 +504,9 @@ const SYNONYM_GROUPS: Array<[string, string[]]> = [
   ['efi system', ['efi']],
   ['carburetor', ['carb']],
   ['dashpot', ['dash pot']],
+  ['evaporator coil', ['cooling coil', 'ac coil']],
+  ['windshield', ['wind screen', 'windshield glass']],
+  ['fender', ['mudguard']],
 ];
 
 /** token/phrase -> "canonical|alias" group index for expansion + labelling. */
@@ -396,6 +517,12 @@ for (const [canonical, aliases] of SYNONYM_GROUPS) {
 }
 
 /** Canonical form of a token/phrase when it belongs to a synonym group. */
+/** Canonical names of every synonym group (single source of truth for the
+ *  quick-chip list — chips run through the same Search v2 pipeline). */
+export function synonymCanonicalTerms(): string[] {
+  return SYNONYM_GROUPS.map(([canonical]) => canonical);
+}
+
 export function synonymCanonical(term: string): string | null {
   const g = SYN_INDEX.get((term || '').toLowerCase().trim());
   return g ? g.canonical : null;
@@ -653,7 +780,9 @@ export function partYearRanges(part: CataloguePart): YearRange[] {
 export function partMatchesYearFilter(part: CataloguePart, filterRange: YearRange): boolean {
   if (filterRange.yearFrom === undefined && filterRange.yearTo === undefined) return true;
   const ranges = partYearRanges(part);
-  if (!ranges.length) return false;
+  // No year data at all = unknown, not a mismatch (honest: it is labelled in
+  // the UI rather than silently dropped or invented).
+  if (!ranges.length) return true;
   return ranges.some((r) => yearRangeOverlaps(r, filterRange));
 }
 
@@ -806,22 +935,37 @@ function phraseMatches(candidate: string, filterPhrase: string): boolean {
   return need.length > 0 && need.every((t) => cand.has(t));
 }
 
-export function partMatchesFilters(part: CataloguePart, input?: CatalogueFilterInput | null): boolean {
+export function partMatchesFilters(
+  part: CataloguePart,
+  input?: CatalogueFilterInput | null,
+  opts: { allowUnknownFitment?: boolean } = {},
+): boolean {
   const f = normalizeCatalogueFilters(input);
   if (f.type) {
     const cands = [part.category, part.type, part.subcategory].filter(Boolean) as string[];
-    if (!cands.some((c) => phraseMatches(c, f.type as string))) return false;
+    // Canonical categories (the 18) match through the taxonomy table so every
+    // raw spelling from Long Long / Sunny / MSGP lands in one bucket.
+    const canonicalHit = CANONICAL_CATEGORIES.includes(f.type as never)
+      && cands.some((c) => canonicalCategory(c) === f.type);
+    if (!canonicalHit && !cands.some((c) => phraseMatches(c, f.type as string))) return false;
   }
   if (f.partBrand) {
-    if (!phraseMatches(part.brand || '', f.partBrand)) return false;
+    if (!brandMatches(part.brand || '', f.partBrand) && !phraseMatches(part.brand || '', f.partBrand)) return false;
   }
+  // Unknown fitment is NOT a mismatch: a vehicle selection narrows/boosts but
+  // never hides rows whose fitment was never recorded (they stay reachable and
+  // are labelled "Fitment not recorded"). Opt-in so browse paths can stay strict.
+  const unknownFitment = !(part.fitModels || []).length && !(part.compat || []).length
+    && !(part.fitmentText || '').trim();
   if (f.vehicleBrand) {
     const vb = f.vehicleBrand;
     const cands = [
       ...(part.fitMakes || []),
       ...((part.compat || []).map((c) => c.make)),
     ].filter(Boolean);
-    if (!cands.some((c) => phraseMatches(c, vb)) && !phraseMatches(part.fitmentText || '', vb)) return false;
+    if (!cands.some((c) => phraseMatches(c, vb)) && !phraseMatches(part.fitmentText || '', vb)) {
+      if (!(opts.allowUnknownFitment && unknownFitment)) return false;
+    }
   }
   if (f.model) {
     const mdl = f.model;
@@ -829,7 +973,9 @@ export function partMatchesFilters(part: CataloguePart, input?: CatalogueFilterI
       ...(part.fitModels || []),
       ...((part.compat || []).map((c) => c.model)),
     ].filter(Boolean);
-    if (!cands.some((c) => phraseMatches(c, mdl)) && !phraseMatches(part.fitmentText || '', mdl)) return false;
+    if (!cands.some((c) => phraseMatches(c, mdl)) && !phraseMatches(part.fitmentText || '', mdl)) {
+      if (!(opts.allowUnknownFitment && unknownFitment)) return false;
+    }
   }
   if (f.fuel) {
     // Fuel data is sparse (~3.6k rows on parts): a part with NO recorded fuel
@@ -955,6 +1101,7 @@ export function extractCatalogueTextFilters(
   }
   const vehicleWords = new Set<string>();
   if (parsed.vehicleModel) parsed.vehicleModel.split(/\s+/).forEach((t) => vehicleWords.add(t));
+  if (parsed.vehicleModel === 'dzire') vehicleWords.add('swift');
   if (parsed.vehicleMake) {
     parsed.vehicleMake.toLowerCase().split(/\s+/).forEach((t) => vehicleWords.add(t));
     for (const [make, aliases] of MAKE_SYNONYMS) {
@@ -1024,15 +1171,211 @@ export function extractCatalogueTextFilters(
 
 // ── Ranking with why-matched reasons ──────────────────────────────────────────
 
+export interface QuerySuggestion {
+  label: string;
+  query: string;
+  kind: 'model' | 'part';
+}
+
+/**
+ * Search Protocol v2 zero-result help: "did you mean" alternatives derived
+ * from bounded edit distance WITHIN a token class (model words vs model
+ * words, part words vs part dictionary words) — never across classes, so a
+ * typo can never turn "filter" into a vehicle or vice versa.
+ */
+export function suggestQueryAlternatives(rawInput: string): QuerySuggestion[] {
+  const raw = (rawInput || '').trim();
+  if (!raw) return [];
+  const tokens = tokenizeText(raw);
+  const out: QuerySuggestion[] = [];
+  const seen = new Set<string>();
+  const push = (label: string, query: string, kind: QuerySuggestion['kind']) => {
+    const q = query.trim();
+    if (!q || q === tokens.join(' ') || seen.has(q) || out.length >= 3) return;
+    seen.add(q);
+    out.push({ label, query: q, kind });
+  };
+  const replaceToken = (idx: number, repl: string) =>
+    tokens.map((t, i) => (i === idx ? repl : t)).join(' ');
+  const bounded = (tok: string, word: string): boolean => {
+    if (tok === word) return false;
+    const d = editDistance(tok, word, 2);
+    return d <= 1 || (d <= 2 && tok.length >= 5);
+  };
+  // Model-word suggestions.
+  const modelWords: Array<{ word: string; label: string }> = [];
+  for (const [model, def] of Object.entries(MODELS)) {
+    const label = titleCase(model);
+    for (const a of def.aliases) tokenizeText(a).forEach((w) => modelWords.push({ word: w, label }));
+    tokenizeText(model).forEach((w) => modelWords.push({ word: w, label }));
+  }
+  tokens.forEach((tok, i) => {
+    if (tok.length < 4 || SYN_INDEX.has(tok) || STOPWORDS.has(tok) || POSITION_WORDS[tok] || canonicalFuelToken(tok)) return;
+    let best: { word: string; label: string } | null = null;
+    let bestD = 3;
+    for (const mw of modelWords) {
+      if (!bounded(tok, mw.word)) continue;
+      const d = editDistance(tok, mw.word, 2);
+      if (d < bestD) { bestD = d; best = mw; }
+    }
+    if (best) push(`${best.label} ${tokens.filter((_, j) => j !== i).join(' ')}`.trim(), replaceToken(i, best.word), 'model');
+  });
+  // Part-word suggestions (same class: part dictionary words only).
+  const partWordSet = new Set<string>();
+  for (const g of SYN_INDEX.values()) {
+    partWordSet.add(g.canonical);
+    g.members.forEach((m) => tokenizeText(m).forEach((w) => partWordSet.add(w)));
+  }
+  const modelWordSet = new Set(modelWords.map((m) => m.word));
+  tokens.forEach((tok, i) => {
+    if (tok.length < 4 || SYN_INDEX.has(tok) || STOPWORDS.has(tok) || POSITION_WORDS[tok] || canonicalFuelToken(tok) || modelWordSet.has(tok)) return;
+    let bestWord = '';
+    let bestD = 3;
+    for (const w of partWordSet) {
+      if (w.length < 4 || !bounded(tok, w)) continue;
+      const d = editDistance(tok, w, 2);
+      if (d < bestD) { bestD = d; bestWord = w; }
+    }
+    if (bestWord) push(`${titleCase(bestWord)} · ${tokens.map((t, j) => (j === i ? bestWord : t)).join(' ')}`, replaceToken(i, bestWord), 'part');
+  });
+  return out;
+}
+
 export interface RankOptions {
   /** Normalised exact code being searched ('' = none). */
   exactCode?: string;
   /** Normalised codes held in local inventory (label only, no score change). */
   inStockKeys?: Set<string>;
+  /** Explicit vehicle context (shared filters) used for model-match metadata. */
+  vehicleModel?: string;
+  vehicleMake?: string;
 }
 
 function titleTokensOf(part: CataloguePart): string[] {
   return tokenizeText(`${part.name} ${part.description || ''}`);
+}
+
+export interface PartTypeMatchInfo {
+  /** 0 = every explicit part-type phrase matched, 1 = partial, 2 = none. */
+  tier: number;
+  matchedGroups: number;
+  totalGroups: number;
+  coverage: number;
+  phraseMatch: boolean;
+  groups: string[];
+}
+
+interface PartTypeGroup { label: string; members: string[]; isPhrase: boolean }
+
+function stemmedPhrase(s: string): string[] {
+  return tokenizeText(s).map(stemToken);
+}
+function tokenSequenceIn(needle: string[], haystack: string[]): boolean {
+  if (!needle.length || needle.length > haystack.length) return false;
+  for (let i = 0; i + needle.length <= haystack.length; i++) {
+    if (needle.every((t, j) => haystack[i + j] === t)) return true;
+  }
+  return false;
+}
+function partTypeGroups(parsed: ParsedQuery): PartTypeGroup[] {
+  const toks = parsed.partTokens.map(stemToken);
+  const groups: PartTypeGroup[] = [];
+  const used = new Set<number>();
+  const seen = new Set<string>();
+  const add = (label: string, members: string[], isPhrase: boolean) => {
+    const key = label.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    groups.push({ label, members, isPhrase });
+  };
+  // Known multiword part phrases first ("oil filter", "brake pad", ...).
+  for (const [canonical, aliases] of SYNONYM_GROUPS) {
+    const members = [canonical, ...aliases];
+    const canonicalToks = stemmedPhrase(canonical);
+    if (canonicalToks.length < 2) continue;
+    const memberHit = members.some((m) => {
+      const mt = stemmedPhrase(m);
+      return mt.length > 1 && (tokenSequenceIn(mt, toks) || mt.every((t) => toks.includes(t)));
+    });
+    if (!memberHit) continue;
+    add(canonical, members, true);
+    const memberToks = new Set(members.flatMap((m) => stemmedPhrase(m)));
+    toks.forEach((t, i) => { if (memberToks.has(t)) used.add(i); });
+  }
+  // Single-token synonym aliases ("shocker" -> shock absorber), then leftovers.
+  for (let i = 0; i < toks.length; i++) {
+    if (used.has(i)) continue;
+    const g = SYN_INDEX.get(parsed.partTokens[i]);
+    if (g && stemmedPhrase(g.canonical).length > 1) {
+      add(g.canonical, g.members, true);
+    } else {
+      add(parsed.partTokens[i], [parsed.partTokens[i]], false);
+    }
+    used.add(i);
+  }
+  return groups;
+}
+function partTypeGroupMatches(group: PartTypeGroup, hayTokens: string[], hayJoined: string): boolean {
+  const haySet = new Set(hayTokens);
+  return group.members.some((member) => {
+    const mt = stemmedPhrase(member);
+    if (!mt.length) return false;
+    if (mt.length === 1) return haySet.has(mt[0]);
+    return hayJoined.includes(mt.join(' ')) || mt.every((t) => haySet.has(t));
+  });
+}
+
+/**
+ * Mandatory part-type analysis for a parsed query against any part text.
+ * Known phrases are hard requirements for top ranking: tier 0 means every
+ * explicit phrase matched, tier 1 partial, tier 2 no phrase matched.
+ */
+export function analysePartTypeMatch(parsed: ParsedQuery, text: string): PartTypeMatchInfo {
+  const groups = partTypeGroups(parsed);
+  const hayTokens = stemmedPhrase(text || '');
+  const hayJoined = hayTokens.join(' ');
+  const matcher = (g: PartTypeGroup) => partTypeGroupMatches(g, hayTokens, hayJoined);
+  const matchedGroups = groups.filter(matcher).length;
+  const phraseGroups = groups.filter((g) => g.isPhrase);
+  const matchedPhraseGroups = phraseGroups.filter(matcher).length;
+  let tier: number;
+  let phraseMatch: boolean;
+  if (!groups.length) {
+    tier = 2; phraseMatch = false;
+  } else if (phraseGroups.length) {
+    phraseMatch = matchedPhraseGroups === phraseGroups.length;
+    tier = phraseMatch ? 0 : matchedPhraseGroups > 0 ? 1 : 2;
+  } else {
+    phraseMatch = matchedGroups === groups.length;
+    tier = phraseMatch ? 0 : matchedGroups > 0 ? 1 : 2;
+  }
+  return {
+    tier,
+    matchedGroups,
+    totalGroups: groups.length,
+    coverage: groups.length ? matchedGroups / groups.length : 0,
+    phraseMatch,
+    groups: groups.map((g) => g.label),
+  };
+}
+
+/** True when free text names the vehicle model (all model tokens present). */
+export function textMatchesVehicleModel(text: string, model: string): boolean {
+  const mt = tokenizeText(model || '');
+  if (!mt.length) return false;
+  const tt = new Set(tokenizeText(text || ''));
+  if (mt.length === 1) return tt.has(mt[0]);
+  return mt.every((t) => tt.has(t)) || normalizePartCode(text || '').includes(normalizePartCode(model || ''));
+}
+
+export function cataloguePartMatchesModel(part: CataloguePart, model: string): boolean {
+  if (!model) return false;
+  const vals = [
+    ...((part.fitModels || [])),
+    ...((part.compat || []).map((c) => `${c.make} ${c.model}`)),
+    part.fitmentText || '',
+  ];
+  return vals.some((v) => textMatchesVehicleModel(v, model));
 }
 
 export function rankCatalogueParts(
@@ -1042,39 +1385,108 @@ export function rankCatalogueParts(
 ): ScoredPart[] {
   const exact = (opts.exactCode || '').toUpperCase();
   const partTokenSet = new Set(parsed.partTokens);
+  const contextModel = (opts.vehicleModel || parsed.vehicleModel || '').trim();
+  const contextMake = opts.vehicleMake || parsed.vehicleMake;
   const scored: ScoredPart[] = [];
 
   for (const part of parts) {
     let score = 0;
     const reasons: string[] = [];
+    let exactMatch = false;
+    let modelMatch = false;
+    let matchedModel = '';
 
     // Exact code identity beats everything.
     if (exact) {
       const oemN = normalizePartCode(part.oem);
       const pnN = normalizePartCode(part.partNumber);
       const bcN = normalizePartCode(part.barcode);
-      if (oemN && oemN === exact) { score += 1000; reasons.push('Exact OEM'); }
-      else if (pnN && pnN === exact) { score += 900; reasons.push('Exact part no.'); }
-      else if (bcN && bcN === exact) { score += 850; reasons.push('Exact barcode'); }
+      if (oemN && oemN === exact) { score += 1000; reasons.push('Exact OEM'); exactMatch = true; }
+      else if (pnN && pnN === exact) { score += 900; reasons.push('Exact part no.'); exactMatch = true; }
+      else if (bcN && bcN === exact) { score += 850; reasons.push('Exact barcode'); exactMatch = true; }
     }
 
     // Vehicle fitment (compat data first, then free-text fitment).
-    if (parsed.vehicleModel) {
-      const modelHit = part.fitModels.some(
-        (m) => normalizePartCode(m) === normalizePartCode(parsed.vehicleModel) || tokenizeText(m).includes(parsed.vehicleModel),
-      );
-      if (modelHit) { score += 300; reasons.push(`Fits ${titleCase(parsed.vehicleModel)}`); }
-      else if (tokenizeText(part.fitmentText).includes(parsed.vehicleModel) || normalizePartCode(part.fitmentText).includes(normalizePartCode(parsed.vehicleModel))) {
-        score += 200; reasons.push(`Fits ${titleCase(parsed.vehicleModel)}`);
+    if (contextModel) {
+      const hitModel = (part.fitModels || []).find((m) => textMatchesVehicleModel(m, contextModel));
+      if (hitModel) {
+        score += FITMENT_WEIGHT.confirmed; modelMatch = true; matchedModel = hitModel;
+        reasons.push(`Fits ${titleCase(contextModel)}`);
+      } else if (textMatchesVehicleModel(part.fitmentText || '', contextModel)) {
+        score += FITMENT_WEIGHT.text; modelMatch = true; matchedModel = contextModel;
+        reasons.push(`Fits ${titleCase(contextModel)}`);
       }
     }
-    if (score < 1000 && parsed.vehicleMake && !reasons.some((r) => r.startsWith('Fits'))) {
-      const makeHit = part.fitMakes.some((m) => normalizePartCode(m).includes(normalizePartCode(parsed.vehicleMake)));
-      if (makeHit) { score += 150; reasons.push(`Fits ${parsed.vehicleMake}`); }
+    // Title-derived model hint: SEARCH MATCHING ONLY. Structured compat data
+    // above always outranks this, and the reason is labelled unconfirmed —
+    // it is never displayed as fitment and never written back to the catalogue.
+    let titleModelMatch = false;
+    if (contextModel && !modelMatch) {
+      const hints = titleFitmentHints(`${part.name || ''} ${part.description || ''}`);
+      const hintHit = hints.models.find((m) => m.toLowerCase() === contextModel.toLowerCase()
+        || textMatchesVehicleModel(m, contextModel));
+      if (hintHit) {
+        score += FITMENT_WEIGHT.title;
+        titleModelMatch = true;
+        reasons.push(TITLE_HINT_LABEL);
+      }
+    }
+    if (score < 1000 && contextMake && !modelMatch) {
+      const makeHit = part.fitMakes.some((m) => normalizePartCode(m).includes(normalizePartCode(contextMake)));
+      if (makeHit) { score += 150; reasons.push(`Fits ${contextMake}`); }
     }
 
     const tTokens = titleTokensOf(part);
     const tSet = new Set(tTokens);
+
+    // Bug 14: explicit part-type tokens are mandatory for top ranking.
+    const partTypeInfo = analysePartTypeMatch(parsed, [
+      part.name, part.description, part.category, part.type, part.subcategory, part.hindiAlias, part.brand,
+    ].filter(Boolean).join(' '));
+    const partTypeMatch = partTypeInfo.phraseMatch;
+    if (partTypeInfo.tier === 0) score += 250;
+    else if (partTypeInfo.tier === 1) score += 75;
+    // Score-explanation chip: the explicit part-type phrase that matched.
+    if (partTypeInfo.tier === 0 && partTypeInfo.groups.length) {
+      reasons.push(`${titleCase(partTypeInfo.groups[0])} match`);
+    }
+
+    // Symptom hint (Feature 6): parts matching the inferred complaint get a
+    // small boost below every explicit-signal tier, labelled as a hint.
+    if (parsed.intentParts?.length && partTypeInfo.tier !== 0) {
+      const hit = parsed.intentParts.find((canonical) => {
+        const g = SYN_INDEX.get(canonical);
+        if (!g) return tSet.has(canonical) || (part.name || '').toLowerCase().includes(canonical);
+        return partTypeGroupMatches({ label: canonical, members: g.members, isPhrase: true }, tTokens, tTokens.join(' '));
+      });
+      if (hit) { score += 40; reasons.push(`Symptom hint (${parsed.intentLabel}): ${titleCase(hit)}`); }
+    }
+
+    // Fuel fitment (Search Protocol v2): known-fuel mismatch is hard-downranked
+    // (within its part-type tier); a match is a clear boost + explanation.
+    if (parsed.fuel) {
+      const partFuel = canonicalFuelToken(part.fuel || '');
+      if (partFuel) {
+        if (partFuel === parsed.fuel) { score += 120; reasons.push(`${parsed.fuel} fit`); }
+        else score -= 120;
+      }
+    }
+
+    // Year fitment: parsed query year vs the part's own compat/fitment years.
+    if (parsed.yearFrom !== undefined) {
+      const ranges = partYearRanges(part);
+      if (ranges.length) {
+        const qFrom = parsed.yearFrom;
+        const qTo = parsed.yearTo !== undefined ? parsed.yearTo : qFrom;
+        const overlaps = ranges.some((r) => {
+          const rFrom = r.yearFrom !== undefined ? r.yearFrom : -Infinity;
+          const rTo = r.yearTo !== undefined ? r.yearTo : Infinity;
+          return qFrom <= rTo && rFrom <= qTo;
+        });
+        if (overlaps) { score += 100; reasons.push(`Fits ${qFrom}`); }
+        else score -= 200;
+      }
+    }
 
     // Position word present in title.
     if (parsed.position && tSet.has(parsed.position)) {
@@ -1154,6 +1566,12 @@ export function rankCatalogueParts(
       if (!reasons.includes('Category match')) reasons.push('Category match');
     }
 
+    // Completeness: a tie-break/boost only (max +15, far below the ≥50 tier
+    // gaps), so a sparse duplicate can never outrank an exact code or a
+    // wrong-type row. Never surfaces a zero-relevance row.
+    const completeness = completenessOf(part);
+    if (score > 0) score += Math.round(completeness * COMPLETENESS_BOOST_MAX);
+
     if (score <= 0) continue;
 
     let inStockLabel: string | null = null;
@@ -1162,28 +1580,92 @@ export function rankCatalogueParts(
       if (keys.some((k) => opts.inStockKeys!.has(k))) inStockLabel = 'In stock';
     }
 
-    scored.push({ part, score, reasons, inStockLabel });
+    scored.push({
+      part, score, reasons, inStockLabel, exactMatch, partTypeTier: partTypeInfo.tier,
+      partTypeCoverage: partTypeInfo.coverage, partTypeMatch, modelMatch,
+      matchedModel: matchedModel || undefined, perfectFit: modelMatch && partTypeMatch,
+      completeness,
+      titleModelMatch,
+      canonicalCategory: canonicalCategory(part.category || part.type || ''),
+      canonicalPosition: canonicalPositionLabelOf(part),
+    });
   }
 
-  scored.sort((a, b) => b.score - a.score || a.part.name.localeCompare(b.part.name));
-  return scored;
+  // Bug 14 ordering: exact code, then mandatory part-type tier, then model,
+  // then score. Alphabetical order is only the final tie-break, so a
+  // model-only AC part can never sit above a part-type match.
+  scored.sort((a, b) =>
+    Number(b.exactMatch || false) - Number(a.exactMatch || false)
+    || (a.partTypeTier ?? 2) - (b.partTypeTier ?? 2)
+    || Number(b.modelMatch || false) - Number(a.modelMatch || false)
+    || b.score - a.score
+    || (b.partTypeCoverage || 0) - (a.partTypeCoverage || 0)
+    || (b.completeness || 0) - (a.completeness || 0)
+    || a.part.name.localeCompare(b.part.name));
+  return dedupeScoredParts(scored);
+}
+
+/** Local helpers so the ranker stays dependency-free at module load. */
+function completenessOf(part: CataloguePart): number {
+  return recordCompleteness({
+    oem: part.oem, partNumber: part.partNumber, brand: part.brand, price: part.price,
+    category: part.category, imageUrl: part.imageUrl, fitmentText: part.fitmentText,
+    fitModels: part.fitModels, name: part.name,
+  });
+}
+
+function canonicalPositionLabelOf(part: CataloguePart): string {
+  return canonicalPositionLabel(`${part.name || ''} ${part.subcategory || ''} ${part.type || ''}`);
+}
+
+/**
+ * Dedupe near-identical rows (same name + brand + code) keeping the most
+ * complete one. Order is otherwise preserved, so ranking decisions above are
+ * untouched — a removed duplicate never promotes a different part type.
+ */
+export function dedupeScoredParts(items: ScoredPart[]): ScoredPart[] {
+  const kept = new Map<string, ScoredPart>();
+  const order: string[] = [];
+  items.forEach((it, idx) => {
+    const code = (it.part.oem || '').trim() || (it.part.partNumber || '').trim();
+    const key = `${normalizePartCode(it.part.name)}|${normalizePartCode(it.part.brand)}|${normalizePartCode(code)}`;
+    if (!key.trim() || key === '||') {
+      const k = `__${idx}`;
+      kept.set(k, it); order.push(k); return;
+    }
+    const existing = kept.get(key);
+    if (!existing) { kept.set(key, it); order.push(key); return; }
+    const a = existing.completeness || 0;
+    const b = it.completeness || 0;
+    if (b > a || (b === a && it.score > existing.score)) kept.set(key, it);
+  });
+  return order.map((k) => kept.get(k)).filter((v): v is ScoredPart => !!v);
 }
 
 export function titleCase(s: string): string {
   return (s || '').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-/** Compat summary line for fitment fields/notes, e.g. "Swift (2011–2023) · Baleno". */
-export function compatSummary(part: CataloguePart): string {
+/** Compat summary line for fitment fields/notes, e.g. "Swift (2011–2023) · Baleno".
+ * With a preferred model (the current search context) only that model's own
+ * compat rows are summarised — a Dzire search never surfaces a Ford row
+ * just because the same part also fits other cars. */
+export function compatSummary(part: CataloguePart, preferredModel?: string): string {
   if (part.compat && part.compat.length) {
     const models = new Map<string, CompatRow>();
     for (const c of part.compat) {
       const key = `${c.make}|${c.model}`;
       if (!models.has(key)) models.set(key, c);
     }
-    const list = [...models.values()].slice(0, 4).map((c) => {
+    const all = [...models.values()];
+    const pref = preferredModel
+      ? all.filter((c) => textMatchesVehicleModel(`${c.make} ${c.model}`, preferredModel) || textMatchesVehicleModel(c.model, preferredModel))
+      : [];
+    const rows = pref.length ? pref : all;
+    const list = rows.slice(0, 4).map((c) => {
       const yr = c.year ? ` ${c.year}` : '';
-      return `${titleCase(c.model)}${yr}`;
+      const makePrefix = pref.length && c.make ? `${c.make} ` : '';
+      return `${makePrefix}${titleCase(c.model)}${yr}`;
     });
     return list.join(' · ');
   }
@@ -1216,15 +1698,18 @@ export function generateSku(
   return `HS-${(h >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-6)}`;
 }
 
-export function cataloguePartToDraft(part: CataloguePart, scannedCode?: string): {
+export function cataloguePartToDraft(part: CataloguePart, scannedCode?: string, preferredModel?: string): {
   name: string; brand: string; category: string; fitment: string;
   oem: string; sku: string; barcode: string; price?: number; mrp?: number;
   imageUrl?: string; notes: string;
   subCategory: string; hsn: string; unit: string;
   make: string; model: string; year: string;
 } {
-  const fit = compatSummary(part);
-  const firstCompat = (part.compat || [])[0];
+  const fit = compatSummary(part, preferredModel);
+  const compatRows = part.compat || [];
+  const firstCompat = (preferredModel
+    ? compatRows.find((c) => textMatchesVehicleModel(`${c.make} ${c.model}`, preferredModel) || textMatchesVehicleModel(c.model, preferredModel))
+    : undefined) || compatRows[0];
   const compatRange: YearRange = {
     yearFrom: intYear(firstCompat?.yearFrom),
     yearTo: intYear(firstCompat?.yearTo),
@@ -1255,7 +1740,7 @@ export function cataloguePartToDraft(part: CataloguePart, scannedCode?: string):
     barcode: part.barcode || '',
     price: part.price > 0 ? part.price : undefined,
     mrp: part.mrp > 0 ? part.mrp : undefined,
-    imageUrl: part.imageUrl || undefined,
+    imageUrl: part.imageUrl && !isPlaceholderImageUrl(part.imageUrl) ? part.imageUrl : undefined,
     notes,
     subCategory: part.subcategory || part.type || '',
     hsn: part.hsn || '',
@@ -1264,4 +1749,18 @@ export function cataloguePartToDraft(part: CataloguePart, scannedCode?: string):
     model: firstCompat?.model || (part.fitModels || [])[0] || '',
     year: yearText,
   };
+}
+
+// ── Lookup candidate dedupe (Bug 7) ───────────────────────────────────
+/** Suppress the nameless "Scanned code" (code-only) candidate when a named
+ *  catalogue candidate for the same scan already exists — showing both is
+ *  the duplicate-card bug. The code-only card is KEPT when there is no
+ *  named catalogue/catalog match (nothing better to show), and kept
+ *  whenever the scanned payload itself carries a name. */
+export function dedupeLookupCandidates<T extends { name?: string; source?: string }>(list: T[]): T[] {
+  const hasCatalogueNamed = list.some(
+    (c) => !!c.name && (c.source === 'Offline Catalogue' || c.source === 'Catalog'),
+  );
+  if (!hasCatalogueNamed) return list;
+  return list.filter((c) => !(c.source === 'Scanned code' && !c.name));
 }

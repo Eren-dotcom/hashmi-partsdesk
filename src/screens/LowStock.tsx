@@ -146,7 +146,7 @@ export function LowStockScreen() {
   }, [store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Low Stock"
         subtitle="DON'T LOSE SALES"
@@ -154,10 +154,9 @@ export function LowStockScreen() {
         badge={<Sticker text={`${counts.ALL} ITEMS`} variant="purple" />}
         right={
           <Pressable onPress={scanFind} style={{
-            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
             backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>⌗ SCAN</Text>
           </Pressable>
         }
@@ -165,9 +164,8 @@ export function LowStockScreen() {
 
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{
-          backgroundColor: COLORS.purple, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 14,
-          shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-        }}>
+          backgroundColor: COLORS.purple, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, padding: 14,
+          }}>
           <Text style={{ fontFamily: F.black, fontSize: 18, color: COLORS.white }}>
             ⚠ {counts.ALL} part{counts.ALL === 1 ? '' : 's'} running low!
           </Text>
@@ -253,9 +251,8 @@ export function LowStockScreen() {
 
         {filtered.length > 0 ? (
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, backgroundColor: COLORS.white, padding: 14,
-            shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-          }}>
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, backgroundColor: COLORS.white, padding: 14,
+            }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
               <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.muted }}>
                 {num(filtered.length)} items to reorder
@@ -317,7 +314,7 @@ export function LowStockScreen() {
               onChangeText={setWaMessage}
               multiline
               style={{
-                borderWidth: 1.5, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white,
+                borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white,
                 paddingHorizontal: 14, paddingVertical: 11, minHeight: 130,
                 fontFamily: F.bodyBold, fontSize: 14, color: COLORS.black,
               }}

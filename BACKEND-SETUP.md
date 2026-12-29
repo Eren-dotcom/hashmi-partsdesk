@@ -48,6 +48,35 @@ In the dashboard open **SQL Editor → New query**, paste, and click **Run**:
 After Run, check the **Table Editor**: you should see `items`,
 `invoices`, `khata_entries`, `part_catalog`, `profiles`, etc.
 
+**Step 3c — v1.2.1 business tables + roles + audit (run once, after schema.sql):**
+
+Paste **`supabase/business-audit-roles-migration.sql`** in the SQL Editor and
+Run. Safe to re-run. It adds:
+
+- `quotations`, `warranty_records`, `warranty_events`, `vehicle_records`,
+  `expenses`, `audit_log`, `sync_conflicts` (same columns as the phone, so sync
+  stays 1:1) and the day-end drawer columns on `daily_closings`
+  (`opening_float`, `counted_cash`, `cash_difference`, `expenses_total`,
+  `refunds_total`, `by_mode_json`, `locked_at`, `locked_by`, `reopened_count`,
+  `close_note`).
+- RLS on every new table using the same shared-shop predicate as `schema.sql`.
+- `public.role_can(role, action)`, `public.can_do(action)`, `public.shop_role(shop)`.
+  These mirror `src/roles.ts` exactly — the test suite `tests/pg-verify.cjs`
+  compares both for every action × role, so the app can never offer something
+  the server refuses.
+- `audit_log` is append-only in **both** layers: `authenticated` gets only
+  SELECT + INSERT, and there is no UPDATE/DELETE policy. Inserts additionally
+  require the `audit.view` capability (owner/manager).
+- `profiles_role_guard` trigger (defence in depth under the existing
+  owner-only profile policy) and the `uq_closing_day` unique index
+  (one closing per shop per day). If duplicates already exist the migration
+  prints a NOTICE instead of deleting business rows.
+
+**What still needs doing on a live project (not verifiable offline):** actually
+running the two SQL files, creating the owner login, and (optionally) adding
+manager/staff profiles rows:
+`insert into profiles(id, shop_id, role) values ('<staff-uid>', '<owner-uid>', 'manager');`
+
 **Step 3b — profiles RLS check (existing installs):** if Table Editor shows
 `profiles` with **RLS disabled**, run **`supabase/profiles-rls-fix.sql`** once
 (SQL Editor → Run). It enables RLS on `profiles` and installs the three

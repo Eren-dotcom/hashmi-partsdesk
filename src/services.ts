@@ -5,6 +5,8 @@
 // are thrown/returned honestly, never replaced with invented data.
 
 import { Directory, File, Paths } from 'expo-file-system';
+import * as ImageManipulator from 'expo-image-manipulator';
+import { assessPhotoQuality, base64ToBytes, computeImageFeatures, decodePngRgba, type ImageFeatures, type PhotoQuality } from './photoId';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import * as Print from 'expo-print';
@@ -110,7 +112,11 @@ function guessMime(uri: string): string {
 }
 
 // ── Pickers ────────────────────────────────────────────────────────────────────
-export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | null> {
+export interface PickedPhotoInfo { uri: string; width: number; height: number }
+
+/** Like pickPhoto but also returns the ORIGINAL pixel dimensions (used by the
+ *  photo-quality 'too-small' check; the analysis copy itself is downscaled). */
+export async function pickPhotoWithInfo(source: 'camera' | 'gallery'): Promise<PickedPhotoInfo | null> {
   if (source === 'camera') {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
@@ -123,7 +129,8 @@ export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | 
       mediaTypes: 'images', quality: 0.7, allowsEditing: false,
     });
     if (res.canceled || !res.assets?.length) return null;
-    return res.assets[0].uri;
+    const a0 = res.assets[0];
+    return { uri: a0.uri, width: a0.width || 0, height: a0.height || 0 };
   }
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) {
@@ -135,7 +142,40 @@ export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | 
     mediaTypes: 'images', quality: 0.7, allowsEditing: false,
   });
   if (res.canceled || !res.assets?.length) return null;
-  return res.assets[0].uri;
+  const a0 = res.assets[0];
+  return { uri: a0.uri, width: a0.width || 0, height: a0.height || 0 };
+}
+
+export async function pickPhoto(source: 'camera' | 'gallery'): Promise<string | null> {
+  const info = await pickPhotoWithInfo(source);
+  return info ? info.uri : null;
+}
+
+/**
+ * Feature 2: on-device photo quality + image features from a ≤96px PNG
+ * analysis copy. Best-effort by design — any failure returns null and the
+ * OCR flow continues exactly as before (quality simply stays 'unknown').
+ * The photo itself never leaves the device here.
+ */
+export async function analyseCapturePhoto(
+  uri: string,
+  origDims?: { width: number; height: number } | null,
+): Promise<{ quality: PhotoQuality; features: ImageFeatures } | null> {
+  // On-device only: remote (https) catalogue images are never fetched or
+  // hashed — analysis runs solely on local photos (capture + saved stock).
+  if (!uri.startsWith('file://')) return null;
+  try {
+    const out = await ImageManipulator.manipulateAsync(
+      uri,
+      [{ resize: { width: 96 } }],
+      { format: ImageManipulator.SaveFormat.PNG, base64: true },
+    );
+    if (!out?.base64) return null;
+    const img = decodePngRgba(base64ToBytes(out.base64));
+    return { quality: assessPhotoQuality(img, origDims || null), features: computeImageFeatures(img) };
+  } catch {
+    return null;
+  }
 }
 
 /** ML Kit document scanner (expo-camera) — best for supplier invoices. */
@@ -315,6 +355,8 @@ export async function searchInternet(code: string): Promise<InternetSearchResult
   const results: InternetSuggestion[] = [];
   if (/^\d{8,14}$/.test(q)) {
     try {
+      // UPCitemdb FREE plan endpoint — keyless, configured in lookup.ts
+      // FREE_BARCODE_APIS (keep in sync; the paid /prod/v1 is never used).
       const j = await fetchJson(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(q)}`);
       const item = j?.items?.[0];
       if (item) {
@@ -392,33 +434,59 @@ export interface OcrResult {
  * yields nothing usable — and the result is labelled with its true source.
  * Callers MUST show the editable review screen; nothing here saves anything.
  */
+/** ML Kit's on-device decoder rejects some gallery formats (e.g. HEIC);
+ *  normalize to JPEG so recognition actually runs instead of failing
+ *  silently. Falls back to the original URI on any transcode problem. */
+async function ensureOcrJpeg(uri: string): Promise<string> {
+  try {
+    const out = await ImageManipulator.manipulateAsync(uri, [], { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG });
+    return out?.uri || uri;
+  } catch { return uri; }
+}
+
 export async function ocrImageSmart(
   uri: string,
   apiKey: string,
-  opts: { script?: 'Latin' | 'Devanagari' } = {},
+  opts: { script?: 'Latin' | 'Devanagari' | 'Auto' } = {},
 ): Promise<OcrResult> {
-  const [{ recognizeOnDevice }, { chooseOcrSource, ocrTextUsable }] = await Promise.all([
+  const [{ recognizeOnDevice, getLastMlkitError }, { chooseOcrSource, ocrTextUsable }] = await Promise.all([
     import('./mlkit'),
     import('./features'),
   ]);
-  const order: Array<'Latin' | 'Devanagari'> = opts.script === 'Devanagari' ? ['Devanagari', 'Latin'] : ['Latin'];
+  // 'Auto' (smart OCR default): try Latin, and if that reads nothing usable
+  // (typical for a Hindi/Devanagari label) try the Devanagari recognizer on
+  // the same image before any cloud call is even considered.
+  const order: Array<'Latin' | 'Devanagari'> = opts.script === 'Devanagari'
+    ? ['Devanagari', 'Latin']
+    : opts.script === 'Auto' ? ['Latin', 'Devanagari'] : ['Latin'];
   let mlkitText: string | null = null;
   let mlkitSource: 'mlkit-latin' | 'mlkit-devanagari' | null = null;
-  for (const sc of order) {
-    const r = await recognizeOnDevice(uri, sc).catch(() => null);
-    if (r) {
-      mlkitText = r.text;
-      mlkitSource = r.source;
-      if (ocrTextUsable(r.text)) break;
+  const tryMlkit = async (u: string) => {
+    for (const sc of order) {
+      const r = await recognizeOnDevice(u, sc).catch(() => null);
+      if (r) {
+        mlkitText = r.text;
+        mlkitSource = r.source;
+        if (ocrTextUsable(r.text)) break;
+      }
     }
+  };
+  await tryMlkit(uri);
+  let ocrUri = uri;
+  if (!mlkitText) {
+    // Bug 10: first attempt read nothing — retry once on a JPEG-normalized
+    // copy (HEIC/odd gallery formats decode-fail silently in ML Kit).
+    ocrUri = await ensureOcrJpeg(uri);
+    if (ocrUri !== uri) await tryMlkit(ocrUri);
   }
+  const mlkitError = getLastMlkitError();
   let cloudText: string | null = null;
   let cloudAttempted = false;
   let cloudError = '';
   if (!mlkitText || !ocrTextUsable(mlkitText)) {
     cloudAttempted = true;
     try {
-      const c = await ocrImageFile(uri, apiKey);
+      const c = await ocrImageFile(ocrUri, apiKey);
       cloudText = c.rawText;
     } catch (e: any) {
       cloudError = e?.message || 'Cloud OCR unavailable';
@@ -426,11 +494,12 @@ export async function ocrImageSmart(
   }
   const choice = chooseOcrSource({ mlkitText, mlkitSource, cloudText, cloudAttempted });
   if (choice.source === 'none') {
-    throw new Error(
-      cloudError
-        ? `On-device OCR read nothing usable, and the cloud fallback failed (${cloudError}). Retake in daylight, or type the text manually below.`
-        : 'On-device OCR read no text from this image. Retake in daylight, or type the text manually below.',
-    );
+    // Bug 10: say WHICH engine failed and why — never a silent nothing.
+    const parts: string[] = [];
+    parts.push(mlkitError ? `ML Kit on-device OCR failed (${mlkitError})` : 'ML Kit on-device OCR read no text from this image');
+    if (cloudError) parts.push(`OCR.space fallback also failed (${cloudError})`);
+    parts.push('Retake the photo in daylight, or type the text manually below.');
+    throw new Error(parts.join(' '));
   }
   return {
     lines: parseOcrLines(choice.text),
@@ -564,56 +633,49 @@ export interface InvoicePdfOpts {
 export function invoiceHtml(
   shop: ShopSettings, invoice: Invoice, lines: InvoiceLine[], opts: InvoicePdfOpts,
 ): string {
+  // Plain invoice: Amount = Rate × Qty (less any discount share already in
+  // line.amount). No tax columns or breakup are printed.
   const lineRows = lines.map((l, i) => `
     <tr>
       <td>${i + 1}</td>
       <td><b>${esc(l.name)}</b><br/><span class="dim">${esc(l.sku)}</span></td>
       <td class="r">${l.qty}</td>
       <td class="r">${inr(l.price)}</td>
-      <td class="r">${inr(l.taxable)}</td>
-      <td class="r">${l.gstRate}%<br/><span class="dim">${inr(l.cgst + l.sgst + l.igst)}</span></td>
       <td class="r"><b>${inr(l.amount)}</b></td>
     </tr>`).join('');
-  const gstRows = invoice.intraState
-    ? `<tr><td>CGST</td><td class="r">${inr(invoice.cgst)}</td></tr><tr><td>SGST</td><td class="r">${inr(invoice.sgst)}</td></tr>`
-    : `<tr><td>IGST</td><td class="r">${inr(invoice.igst)}</td></tr>`;
   return `<!doctype html><html><head><meta charset="utf-8"/>
   <style>
-    *{font-family:Arial,Helvetica,sans-serif;color:#0A0A0A}
+    *{font-family:Arial,Helvetica,sans-serif;color:#111111}
     body{margin:24px;background:#fff}
-    .head{border:3px solid #0A0A0A;padding:16px;background:#C8FF00}
+    .head{border:1px solid #E7E7E2;border-radius:16px;padding:16px;background:#fff}
     h1{margin:0;font-size:30px;letter-spacing:1px}
-    .shop{font-size:12px;margin-top:4px}
-    .meta{display:flex;justify-content:space-between;border:3px solid #0A0A0A;border-top:0;padding:10px 16px;font-size:12px}
+    .shop{font-size:12px;margin-top:4px;color:#6F6F6F}
+    .meta{display:flex;justify-content:space-between;border:1px solid #E7E7E2;border-radius:16px;margin-top:10px;padding:10px 16px;font-size:12px}
     table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12px}
-    th,td{border:2px solid #0A0A0A;padding:7px 8px;text-align:left}
-    th{background:#0A0A0A;color:#C8FF00}
-    .r{text-align:right}.dim{color:#555;font-size:10px}
-    .tot{border:3px solid #0A0A0A;margin-top:14px;padding:12px 16px;background:#F2F2ED;font-size:13px}
+    th,td{border:1px solid #E7E7E2;padding:7px 8px;text-align:left}
+    th{background:#111111;color:#FFFFFF}
+    .r{text-align:right}.dim{color:#6F6F6F;font-size:10px}
+    .tot{border:1px solid #E7E7E2;border-radius:16px;margin-top:14px;padding:12px 16px;background:#F5F5F3;font-size:13px}
     .tot table{margin:0}.tot td{border:0;padding:2px 0}
-    .grand{background:#0A0A0A;color:#C8FF00;font-weight:bold;font-size:18px;padding:8px 10px;margin-top:8px}
+    .grand{background:#C8F542;color:#111111;font-weight:bold;font-size:18px;padding:10px 12px;margin-top:8px;border-radius:16px}
     .words{font-size:12px;margin-top:10px;font-style:italic}
-    .foot{font-size:11px;color:#555;margin-top:18px;border-top:2px dashed #0A0A0A;padding-top:8px}
+    .foot{font-size:11px;color:#6F6F6F;margin-top:18px;border-top:1px solid #E7E7E2;padding-top:8px}
     .qr{margin-top:14px;text-align:center}
-    .qr img{width:170px;height:170px;border:3px solid #0A0A0A}
+    .qr img{width:170px;height:170px;border:1px solid #E7E7E2;border-radius:16px}
   </style></head><body>
   <div class="head"><h1>${esc(shop.shopName || 'HASHMI')}</h1>
-    <div class="shop">${esc(shop.address)} ${esc(shop.city)} ${esc(shop.state)} &nbsp; ${esc(shop.phone)}
-    ${shop.gstin ? `<br/>GSTIN: ${esc(shop.gstin)}` : ''}</div></div>
+    <div class="shop">${esc(shop.address)} ${esc(shop.city)} ${esc(shop.state)} &nbsp; ${esc(shop.phone)}</div></div>
   <div class="meta">
-    <div><b>${opts.isEstimate ? 'ESTIMATE' : 'TAX INVOICE'}</b><br/>${esc(invoice.invoiceNo)}</div>
+    <div><b>${opts.isEstimate ? 'ESTIMATE' : 'INVOICE'}</b><br/>${esc(invoice.invoiceNo)}</div>
     <div>Date: ${new Date(invoice.createdAt).toLocaleDateString('en-IN')}<br/>Mode: ${esc(invoice.paymentMode || '—')}</div>
-    <div>Customer: <b>${esc(invoice.customerName)}</b><br/>${esc(invoice.customerPhone)}${invoice.customerGstin ? `<br/>GSTIN: ${esc(invoice.customerGstin)}` : ''}</div>
+    <div>Customer: <b>${esc(invoice.customerName)}</b><br/>${esc(invoice.customerPhone)}</div>
     <div>Status: <b>${esc(invoice.status)}</b><br/>Paid ${inr(invoice.paidAmount)} / ${inr(invoice.total)}</div>
   </div>
-  <table><tr><th>#</th><th>Part</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Taxable</th><th class="r">GST</th><th class="r">Amount</th></tr>
+  <table><tr><th>#</th><th>Part</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr>
   ${lineRows}</table>
   <div class="tot"><table>
     <tr><td>Subtotal</td><td class="r">${inr(invoice.subtotal)}</td></tr>
     <tr><td>Discount</td><td class="r">− ${inr(invoice.discount)}</td></tr>
-    <tr><td>Taxable value</td><td class="r">${inr(invoice.taxable)}</td></tr>
-    ${gstRows}
-    <tr><td>GST total</td><td class="r">${inr(invoice.gstTotal)}</td></tr>
   </table><div class="grand">TOTAL &nbsp; ${inr(invoice.total)}</div>
   <div class="words">Amount in words: ${esc(opts.amountWords)}</div></div>
   ${invoice.total - invoice.paidAmount > 0 && opts.upiQr ? `<div class="qr"><div><b>Scan to pay due ${inr(invoice.total - invoice.paidAmount)} via UPI</b></div><img src="${opts.upiQr}"/></div>` : ''}
@@ -652,14 +714,14 @@ export function labelsHtml(labels: LabelData[]): string {
     *{font-family:Arial,sans-serif;color:#0A0A0A}
     body{margin:12px}
     .grid{display:flex;flex-wrap:wrap;gap:10px}
-    .label{width:230px;border:3px solid #0A0A0A;padding:10px;text-align:center;page-break-inside:avoid}
+    .label{width:230px;border:1px solid #E7E7E2;border-radius:16px;padding:10px;text-align:center;page-break-inside:avoid}
     .brand{font-weight:bold;font-size:11px;letter-spacing:2px;text-transform:uppercase}
     .name{font-weight:bold;font-size:15px;margin-top:2px}
     .sku{font-size:12px;margin:2px 0 6px}
     .label img{width:104px;height:104px}
     .bars{margin:6px 0;min-height:30px}
     .loc{font-size:10px;color:#444}
-    .price{font-size:18px;font-weight:bold;background:#C8FF00;border:2px solid #0A0A0A;display:inline-block;padding:2px 10px;margin-top:6px}
+    .price{font-size:18px;font-weight:bold;background:#C8F542;border:1px solid #111111;border-radius:16px;display:inline-block;padding:2px 10px;margin-top:6px}
   </style></head><body><div class="grid">${cells}</div></body></html>`;
 }
 
@@ -668,11 +730,11 @@ export function simpleTableHtml(title: string, subtitle: string, headers: string
   const trs = rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
   return `<!doctype html><html><head><meta charset="utf-8"/><style>
     *{font-family:Arial,sans-serif;color:#0A0A0A} body{margin:24px}
-    .head{border:3px solid #0A0A0A;background:#C8FF00;padding:14px}
+    .head{border:1px solid #E7E7E2;border-radius:16px;background:#C8F542;padding:14px}
     h1{margin:0;font-size:24px} .sub{font-size:12px;margin-top:4px}
     table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}
-    th,td{border:2px solid #0A0A0A;padding:6px 8px;text-align:left}
-    th{background:#7B2FFF;color:#fff}
+    th,td{border:1px solid #E7E7E2;padding:6px 8px;text-align:left}
+    th{background:#111111;color:#fff}
   </style></head><body>
   <div class="head"><h1>${esc(title)}</h1><div class="sub">${esc(subtitle)}</div></div>
   <table><tr>${th}</tr>${trs}</table></body></html>`;

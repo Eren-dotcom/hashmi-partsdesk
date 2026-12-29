@@ -109,7 +109,7 @@ export function GarageScreen() {
 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }}
-      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 140 }}>
+      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Vehicle Garage" subtitle="Customer vehicles · one tap to fitting parts" onBack={store.goBack} badge={<Sticker text={`${vehicles.length}`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         {loaded && vehicles.length === 0 ? (

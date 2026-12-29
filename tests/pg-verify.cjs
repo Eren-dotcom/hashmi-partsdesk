@@ -127,6 +127,90 @@ const ok = (c, m) => { console.log((c ? '  ok: ' : '  FAIL: ') + m); c ? pass++ 
   ok((await objCount(O, `${S}/items/old.jpg`)) === 0, 'A2 staff-uid legacy folder stays private to that staff user (documented migration residual)');
   ok((await objCount(X, `${S}/items/old.jpg`)) === 0, 'A2 outsider cannot SELECT anyones legacy folder');
 
+
+  // ── v1.2.1: business flows + roles + audit migration ───────────────────────
+  console.log('== v1.2.1 business/roles/audit migration ==');
+  await db.exec(fs.readFileSync('supabase/business-audit-roles-migration.sql', 'utf8'));
+  ok(true, 'business-audit-roles-migration.sql executed without error');
+  await db.exec(fs.readFileSync('supabase/business-audit-roles-migration.sql', 'utf8'));
+  ok(true, 'migration re-run is idempotent');
+  const tables2 = (await db.query(`select tablename from pg_tables where schemaname='public'`)).rows.map(r=>r.tablename);
+  for (const t of ['quotations','warranty_records','warranty_events','vehicle_records','expenses','audit_log','sync_conflicts'])
+    ok(tables2.includes(t), `table ${t} created`);
+  const rls2 = (await db.query(`select c.relname, c.relrowsecurity from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r'`)).rows;
+  for (const t of ['quotations','warranty_records','vehicle_records','expenses','audit_log','sync_conflicts'])
+    ok(rls2.find(r=>r.relname===t)?.relrowsecurity === true, `RLS enabled on ${t}`);
+  const cols = (await db.query(`select column_name from information_schema.columns where table_name='daily_closings'`)).rows.map(r=>r.column_name);
+  for (const c of ['opening_float','counted_cash','cash_difference','expenses_total','by_mode_json','locked_at','locked_by','reopened_count','close_note'])
+    ok(cols.includes(c), `daily_closings.${c} added`);
+
+  // role_can() must agree with src/roles.ts for every action, for every role.
+  const rolesSrc = fs.readFileSync('src/roles.ts','utf8');
+  const roleList = (role) => { const m = rolesSrc.match(new RegExp(`${role}: \\[([\\s\\S]*?)\\]`)); return m ? [...m[1].matchAll(/'([a-z.]+)'/g)].map(x=>x[1]) : []; };
+  const allActions = [...new Set([...roleList('owner'), ...roleList('manager'), ...roleList('staff')])];
+  let mismatches = 0;
+  for (const action of allActions) {
+    for (const role of ['owner','manager','staff']) {
+      const want = role === 'owner' ? true : roleList(role).includes(action);
+      const got = (await db.query(`select public.role_can('${role}','${action}') as v`)).rows[0].v;
+      if (!!got !== want) { mismatches++; console.log(`     · ${role}/${action}: sql=${got} ts=${want}`); }
+    }
+  }
+  ok(mismatches === 0, `role_can() matches src/roles.ts for all ${allActions.length} actions × 3 roles`);
+  ok((await db.query(`select public.role_can('unknown','bill.create') as v`)).rows[0].v === false, 'unknown role fails closed in SQL');
+
+  // Shared-shop partition still applies to the new tables.
+  let qThrew = false;
+  try { await asUser(X, `insert into public.quotations(id, shop_id, total) values('q-x','${O}',100)`); } catch(e){ qThrew = true; }
+  ok(qThrew, 'an outsider cannot insert a quotation into another shop');
+  let okIns = true;
+  try { await asUser(S, `insert into public.quotations(id, shop_id, total, status) values('q-1','${O}',500,'open')`); } catch(e){ okIns = false; console.log('   staff quote insert err:', e.message); }
+  ok(okIns, 'staff CAN create a quotation in their shop');
+  const qSeen = await asUser(S, `select count(*)::int c from public.quotations where shop_id='${O}'`);
+  ok(qSeen.rows[0].c === 1, 'staff reads back the shop quotation');
+  const qHidden = await asUser(X, `select count(*)::int c from public.quotations`);
+  ok(qHidden.rows[0].c === 0, 'outsider sees no quotations (RLS)');
+
+  // audit_log: append-only for members with the audit capability.
+  let staffAuditIns = false;
+  try { await asUser(S, `insert into public.audit_log(seq,id,action,actor,at,shop_id) values(1,'a-s','price.change','${S}',1,'${O}')`); }
+  catch(e){ staffAuditIns = true; }
+  ok(staffAuditIns, 'staff cannot write an audit entry (capability required)');
+  let ownerAuditIns = true;
+  try { await asUser(O, `insert into public.audit_log(seq,id,action,actor,at,shop_id) values(1,'a-o','price.change','${O}',1,'${O}')`); }
+  catch(e){ ownerAuditIns = false; console.log('   owner audit insert err:', e.message); }
+  ok(ownerAuditIns, 'owner CAN write an audit entry');
+  let auditUpdThrew = false;
+  try { const r = await asUser(O, `update public.audit_log set actor='hacked' where id='a-o' returning id`); auditUpdThrew = (r.rows||[]).length === 0; }
+  catch(e){ auditUpdThrew = true; }
+  ok(auditUpdThrew, 'audit entries cannot be edited (no update policy)');
+  let auditDelThrew = false;
+  try { const r = await asUser(O, `delete from public.audit_log where id='a-o' returning id`); auditDelThrew = (r.rows||[]).length === 0; }
+  catch(e){ auditDelThrew = true; }
+  ok(auditDelThrew, 'audit entries cannot be deleted (no delete policy)');
+
+  // Role escalation guard on profiles: RLS admits only the owner partition, and
+  // the profiles_role_guard trigger backs it up for any future policy change.
+  let selfPromoteRows = -1, roleThrew = false;
+  try { const r = await asUser(S, `update public.profiles set role='owner' where id='${S}' returning id`); selfPromoteRows = (r.rows||[]).length; }
+  catch(e){ roleThrew = true; }
+  const stillStaff = (await asUser(O, `select role from public.profiles where id='${S}'`)).rows[0].role;
+  ok(roleThrew || selfPromoteRows === 0, 'a staff user cannot promote themselves to owner (0 rows updated)');
+  ok(stillStaff === 'staff', `the staff role is unchanged in the table (${stillStaff})`);
+  ok((await db.query(`select count(*)::int c from pg_trigger where tgname='profiles_role_guard'`)).rows[0].c === 1, 'profiles_role_guard trigger is installed as defence in depth');
+  let ownerRoleOk = true;
+  try { await asUser(O, `update public.profiles set role='manager' where id='${S}'`); } catch(e){ ownerRoleOk = false; console.log('   owner role change err:', e.message); }
+  ok(ownerRoleOk, 'the owner can still change a role');
+
+  // One closing per shop per day.
+  await asUser(O, `insert into public.daily_closings(id, shop_id, closing_date) values('c-1','${O}','2026-05-01')`);
+  let dupThrew = false;
+  try { await asUser(O, `insert into public.daily_closings(id, shop_id, closing_date) values('c-2','${O}','2026-05-01')`); } catch(e){ dupThrew = true; }
+  ok(dupThrew, 'a second closing for the same day is rejected by the unique index');
+  let otherShopOk = true;
+  try { await asUser(X, `insert into public.daily_closings(id, shop_id, closing_date) values('c-3','${X}','2026-05-01')`); } catch(e){ otherShopOk = false; }
+  ok(otherShopOk, 'another shop can close its own same day (index is per shop)');
+
   console.log(`\nPGVERIFY TOTAL: ${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })().catch(e=>{ console.error('PGVERIFY HARNESS ERROR:', e.message); process.exit(2); });

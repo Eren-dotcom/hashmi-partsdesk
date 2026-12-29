@@ -166,7 +166,7 @@ export function KhataScreen() {
   }, [store, customers, selectCustomer]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title="Udhaar Ledger"
         subtitle="HISAB CLEAR = BUSINESS CLEAR"
@@ -174,10 +174,9 @@ export function KhataScreen() {
         badge={<Sticker text={`${dueCount} DUE`} variant="purple" />}
         right={
           <Pressable onPress={scanKhata} style={{
-            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 3, borderColor: COLORS.black,
+            minHeight: 44, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: COLORS.borderSoft,
             backgroundColor: COLORS.lime, alignItems: 'center', justifyContent: 'center',
-            shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-          }}>
+            }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>⌗ QR</Text>
           </Pressable>
         }
@@ -185,9 +184,8 @@ export function KhataScreen() {
 
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{
-          backgroundColor: COLORS.black, borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, padding: 16,
-          shadowColor: COLORS.purple, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-        }}>
+          backgroundColor: COLORS.black, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, padding: 16,
+          }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime, letterSpacing: 1 }}>TOTAL UDHAAR</Text>
           <Text style={{ fontFamily: F.black, fontSize: 36, color: COLORS.lime }}>{inr(totalUdhaar)}</Text>
           <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.white }}>
@@ -227,7 +225,7 @@ export function KhataScreen() {
                 </View>
               </View>
               {khataQr ? (
-                <Image source={{ uri: khataQr }} style={{ width: 74, height: 74, borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 10 }} />
+                <Image source={{ uri: khataQr }} style={{ width: 74, height: 74, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10 }} />
               ) : null}
             </View>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 4 }}>
@@ -253,7 +251,7 @@ export function KhataScreen() {
                   </Text>
                 </View>
               ))}
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 2.5, borderTopColor: COLORS.black, paddingTop: 6 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1.5, borderTopColor: COLORS.black, paddingTop: 6 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>Balance due</Text>
                 <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.purple }}>{inr(hisab.due)}</Text>
               </View>
@@ -308,9 +306,8 @@ export function KhataScreen() {
           <Pressable key={c.id} onPress={() => void selectCustomer(c.id)}>
             <View style={{
               flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: COLORS.white,
-              borderWidth: 3, borderColor: selectedId === c.id ? COLORS.purple : COLORS.black, borderRadius: 16, padding: 12,
-              shadowColor: COLORS.black, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-            }}>
+              borderWidth: 1, borderColor: selectedId === c.id ? COLORS.purple : COLORS.black, borderRadius: 16, padding: 12,
+              }}>
               <AvatarTile name={c.name} color={c.dueBalance > 0 ? COLORS.purple : COLORS.lime} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.black }} numberOfLines={1}>{c.name}</Text>

@@ -11,25 +11,26 @@ interface Tile { route: RouteName; icon: string; title: string; sub: string; bg:
 
 const TILES: Tile[] = [
   { route: 'Invoices', icon: '▤', title: 'Invoices', sub: 'HSH bills · PDF · WhatsApp', bg: COLORS.white },
-  { route: 'LowStock', icon: '⚠', title: 'Low Stock', sub: 'Reorder fast · Generate PO', bg: COLORS.purple, fg: COLORS.white },
-  { route: 'Khata', icon: '₹', title: 'Udhaar Khata', sub: 'Hisab clear = business clear', bg: COLORS.black, fg: COLORS.lime },
+  { route: 'LowStock', icon: '⚠', title: 'Low Stock', sub: 'Reorder fast · Generate PO', bg: COLORS.white },
+  { route: 'Khata', icon: '₹', title: 'Udhaar Khata', sub: 'Hisab clear = business clear', bg: COLORS.black, fg: COLORS.white },
   { route: 'Suppliers', icon: '🚚', title: 'Suppliers & PO', sub: 'Orders · receiving · scan PO', bg: COLORS.white },
-  { route: 'SupplierOcr', icon: '📄', title: 'Supplier OCR', sub: 'Bill photo → stock in', bg: COLORS.lime },
+  { route: 'SupplierOcr', icon: '📄', title: 'Supplier OCR', sub: 'Bill photo → stock in', bg: COLORS.white },
   { route: 'Returns', icon: '↩', title: 'Returns / Warranty', sub: 'Refund · exchange · expiry', bg: COLORS.white },
   { route: 'Locations', icon: '⌖', title: 'Locations', sub: 'Warehouse › Rack › Shelf › Bin', bg: COLORS.white },
-  { route: 'Transfer', icon: '⇄', title: 'Stock Transfer', sub: 'Shop ⇄ godown moves', bg: COLORS.lime },
+  { route: 'Transfer', icon: '⇄', title: 'Stock Transfer', sub: 'Shop ⇄ godown moves', bg: COLORS.white },
   { route: 'BulkScan', icon: '▤', title: 'Bulk Scan', sub: 'Stack of boxes in seconds', bg: COLORS.white },
   { route: 'Labels', icon: '▦', title: 'QR Labels', sub: 'Print shelf labels + PDF', bg: COLORS.white },
   { route: 'Catalog', icon: '📚', title: 'Catalog', sub: 'Seed + imported parts · offline knowledge', bg: COLORS.white },
-  { route: 'Catalogue', icon: '📚', title: 'Offline Catalogue', sub: '89,084 parts · search offline', bg: COLORS.lime },
+  { route: 'Catalogue', icon: '⌕', title: 'Search Catalogue', sub: 'Find the right part · works offline', bg: COLORS.limeSoft },
   { route: 'Movements', icon: '≡', title: 'Stock Ledger', sub: 'Every IN / OUT recorded', bg: COLORS.white },
   { route: 'PhotoSearch', icon: '📷', title: 'Photo Search', sub: 'Label photo → catalogue match', bg: COLORS.white },
   { route: 'Garage', icon: '🚗', title: 'Vehicle Garage', sub: 'Customer cars · fitting parts', bg: COLORS.white },
-  { route: 'DailyClosing', icon: '₹', title: 'Daily Closing', sub: 'Profit · cash · UPI · udhaar · PDF', bg: COLORS.black, fg: COLORS.lime },
-  { route: 'DeadStock', icon: '♻', title: 'Dead Stock', sub: '90-day no-sale · clear smart', bg: COLORS.purple, fg: COLORS.white },
-  { route: 'Earnings', icon: '▲', title: 'Earnings', sub: 'Profit · GST · daily closing', bg: COLORS.lime, ownerOnly: true },
+  { route: 'DailyClosing', icon: '₹', title: 'Daily Closing', sub: 'Profit · cash · UPI · udhaar · PDF', bg: COLORS.black, fg: COLORS.white },
+  { route: 'Business', icon: '📋', title: 'Business', sub: 'Quotations · warranty · vehicles · audit', bg: COLORS.white, fg: COLORS.black },
+  { route: 'DeadStock', icon: '♻', title: 'Dead Stock', sub: '90-day no-sale · clear smart', bg: COLORS.white },
+  { route: 'Earnings', icon: '▲', title: 'Earnings', sub: 'Profit · daily closing', bg: COLORS.limeSoft, ownerOnly: true },
   { route: 'Staff', icon: '🔐', title: 'Staff & PINs', sub: 'Roles hide purchase prices', bg: COLORS.white, ownerOnly: true },
-  { route: 'Settings', icon: '⚙', title: 'Settings', sub: 'GSTIN · UPI · backend · backup', bg: COLORS.white },
+  { route: 'Settings', icon: '⚙', title: 'Settings', sub: 'UPI · backend · backup', bg: COLORS.white },
 ];
 
 export function MoreScreen() {
@@ -45,7 +46,7 @@ export function MoreScreen() {
     : 'pending';
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="More" subtitle={`${store.user?.name || ''} · ${store.isOwner ? 'Owner' : 'Staff'} role`} badge={<Sticker text="MENU" variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -68,7 +69,7 @@ export function MoreScreen() {
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
             {store.syncStatus.state === 'synced' ? '✓ Connected — backup is on'
               : store.syncStatus.state === 'syncing' ? 'Syncing now…'
-              : store.syncStatus.state === 'error' ? `Sync error — ${store.syncStatus.message || 'open Settings to check the connection'}`
+              : store.syncStatus.state === 'error' ? `Sync error — ${store.syncStatus.message || store.syncStatus.lastError || 'open Settings to check the connection'}`
               : store.syncStatus.state === 'auth-required' ? 'Backend set up — sign in to turn on backup'
               : 'Not connected — everything is saved on this phone only'}
           </Text>
@@ -79,6 +80,9 @@ export function MoreScreen() {
             {store.syncStatus.lastSyncAt ? ` Last sync ${timeFmt(store.syncStatus.lastSyncAt)}.` : ' No sync yet.'}
             {' '}Tap Open to connect, sign in, or sync now.
           </Text>
+          {store.syncStatus.state === 'error' ? (
+            <NBButton title="⟳ Retry sync" variant="black" onPress={() => void store.runSync(false, true).then((r) => store.toast(r?.message || 'Sync checked'))} />
+          ) : null}
         </NBCard>
 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
@@ -93,9 +97,8 @@ export function MoreScreen() {
                 store.navigate(t.route, {});
               }}
               style={{
-                flexBasis: '48%', flexGrow: 1, minWidth: 0, minHeight: 98, borderWidth: 1.5, borderColor: COLORS.borderSoft, borderRadius: 20,
+                flexBasis: '48%', flexGrow: 1, minWidth: 0, minHeight: 98, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16,
                 backgroundColor: t.bg, padding: 14, justifyContent: 'space-between',
-                shadowColor: COLORS.black, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.10, shadowRadius: 8, elevation: 2,
               }}
             >
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>

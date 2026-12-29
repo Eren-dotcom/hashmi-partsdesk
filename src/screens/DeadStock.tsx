@@ -35,20 +35,20 @@ export function DeadStockScreen() {
 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }}
-      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 140 }}
+      contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[COLORS.black]} tintColor={COLORS.black} progressBackgroundColor={COLORS.lime} />}>
       <ScreenHeader title="Dead Stock" subtitle="No sale in 90+ days · clear it smart" onBack={store.goBack}
         badge={<Sticker text={rows ? `${rows.length}` : '…'} variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{
-          backgroundColor: COLORS.purple, borderRadius: 24, padding: 18, gap: 4,
+          backgroundColor: COLORS.black, borderRadius: 16, padding: 18, gap: 4,
           shadowColor: COLORS.black, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 10, elevation: 3,
         }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.lime, letterSpacing: 1 }}>CASH LOCKED IN DEAD STOCK</Text>
           <Text style={{ fontFamily: F.black, fontSize: 32, color: COLORS.white }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
             {inr(locked)}
           </Text>
-          <Text style={{ fontFamily: F.body, fontSize: 12, color: '#E4DEFF' }}>
+          <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.white }}>
             {rows ? `${num(rows.length)} part${rows.length === 1 ? '' : 's'} sitting unsold — suggestions below never go under your purchase cost.` : 'Checking the shelf…'}
           </Text>
         </View>

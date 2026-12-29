@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Chip, F, ModalSheet, NBButton, NBInput, ScreenHeader, Sticker } from '../components';
-import { COLORS, GST_RATES, POPULAR_CARS } from '../constants';
+import { COLORS, POPULAR_CARS } from '../constants';
 import { useStore } from '../store';
 import {
   addCustomBrand,
@@ -28,7 +28,7 @@ interface FormState {
   name: string; sku: string; barcode: string; oem: string; brand: string; category: string;
   subCategory: string; unit: string; mrp: string; supplierId: string;
   make: string; model: string; year: string; variantEngine: string;
-  purchase: string; selling: string; gstRate: number; hsn: string; warranty: string;
+  purchase: string; selling: string; hsn: string; warranty: string;
   warehouse: string; rack: string; shelf: string; bin: string;
   minLevel: string; notes: string; photoUri: string;
 }
@@ -40,7 +40,7 @@ const EMPTY: FormState = {
   subCategory: '', unit: 'pcs', mrp: '', supplierId: '',
   make: '', model: '', year: '', variantEngine: '',
   purchase: '', selling: '',
-  gstRate: 18, hsn: '', warranty: '', warehouse: '', rack: '', shelf: '', bin: '',
+  hsn: '', warranty: '', warehouse: '', rack: '', shelf: '', bin: '',
   minLevel: '5', notes: '', photoUri: '',
 };
 
@@ -83,7 +83,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             mrp: item.mrp ? String(item.mrp) : '', supplierId: item.supplierId || '',
             make: item.make || '', model: item.model || '', year: item.year || '', variantEngine: item.variantEngine || '',
             purchase: String(item.purchasePrice || ''), selling: String(item.sellingPrice || ''),
-            gstRate: item.gstRate, hsn: item.hsn, warranty: item.warrantyMonths ? String(item.warrantyMonths) : '',
+            hsn: item.hsn, warranty: item.warrantyMonths ? String(item.warrantyMonths) : '',
             warehouse: item.warehouse, rack: item.rack, shelf: item.shelf, bin: item.bin,
             minLevel: String(item.minStockLevel), notes: item.notes, photoUri: item.photoUri,
           });
@@ -319,7 +319,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
       if (isEdit) {
         const patch: Partial<Item> = {
           name: f.name.trim(), sku: f.sku.trim() || generateSku({ oem: f.oem, barcode: f.barcode, name: f.name }, params.lookupCode as string | undefined), oem: f.oem.trim(), brand: f.brand, category: f.category,
-          sellingPrice: selling, gstRate: f.gstRate, hsn: f.hsn.trim(),
+          sellingPrice: selling, gstRate: 0, hsn: f.hsn.trim(),
           warrantyMonths: parseQty(f.warranty), warehouse: f.warehouse.trim(), rack: f.rack.trim(),
           shelf: f.shelf.trim(), bin: f.bin.trim(), minStockLevel: Math.max(0, parseQty(f.minLevel) || 5),
           notes: f.notes.trim(), photoUri: f.photoUri, carFitment,
@@ -346,7 +346,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         const item = await addItem({
           name: f.name.trim(), sku: f.sku.trim() || generateSku({ oem: f.oem, barcode: f.barcode, name: f.name }, params.lookupCode as string | undefined), oem: f.oem.trim(), barcode: f.barcode.trim() || f.sku.trim() || generateSku({ oem: f.oem, name: f.name }),
           brand: f.brand, category: f.category, carFitment,
-          purchasePrice: purchase, sellingPrice: selling, gstRate: f.gstRate, hsn: f.hsn.trim(),
+          purchasePrice: purchase, sellingPrice: selling, gstRate: 0, hsn: f.hsn.trim(),
           warrantyMonths: parseQty(f.warranty), warehouse: f.warehouse.trim(), rack: f.rack.trim(),
           shelf: f.shelf.trim(), bin: f.bin.trim(), minStockLevel: Math.max(0, parseQty(f.minLevel) || 5),
           photoUri: f.photoUri, notes: f.notes.trim(),
@@ -377,7 +377,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
   }, [f, fitments, openingQty, isEdit, isOwner, params.itemId, store]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader
         title={isEdit ? 'Edit Part' : 'Add New Part'}
         onBack={store.goBack}
@@ -387,10 +387,9 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
       <View style={{ paddingHorizontal: 16, gap: 14 }}>
         {/* Photo */}
         <Pressable onPress={onPhotoTap} style={{
-          borderWidth: 3, borderColor: COLORS.black, borderRadius: 16, borderStyle: 'dashed',
+          borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 16, borderStyle: 'dashed',
           backgroundColor: COLORS.white, minHeight: 150, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 14,
-          shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-        }}>
+          }}>
           {f.photoUri ? (
             <Image source={{ uri: f.photoUri }} style={{ width: '100%', height: 170, borderRadius: 12 }} resizeMode="cover" />
           ) : (
@@ -504,7 +503,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
               <View style={{ gap: 4 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>PURCHASE PRICE ₹</Text>
                 <View style={{
-                  borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.bg,
+                  borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.bg,
                   padding: 12, minHeight: 50, justifyContent: 'center',
                 }}>
                   <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.muted }}>🔒 Owner only</Text>
@@ -513,7 +512,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             )}
           </View>
           <View style={{ flex: 1 }}>
-            <NBInput label="Selling price ₹ (ex-GST)" value={f.selling} onChangeText={(v) => set({ selling: v })} placeholder="e.g. 1,299" keyboardType="decimal-pad" boxStyle={{}} />
+            <NBInput label="Selling price ₹" value={f.selling} onChangeText={(v) => set({ selling: v })} placeholder="e.g. 1,299" keyboardType="decimal-pad" boxStyle={{}} />
           </View>
         </View>
         {f.selling && isOwner && parseMoney(f.purchase) > 0 ? (
@@ -534,17 +533,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
           </View>
         </View>
 
-        <NBInput label="MRP ₹ (printed price, optional)" value={f.mrp} onChangeText={(v) => set({ mrp: v })} placeholder="e.g. 1,899" keyboardType="decimal-pad" hint="Shown on labels & part detail. Selling price stays the ex-GST bill rate." />
-
-        {/* GST */}
-        <View style={{ gap: 8 }}>
-          <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6 }}>GST RATE</Text>
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-            {GST_RATES.map((r) => (
-              <Chip key={r} label={`${r}%`} selected={f.gstRate === r} onPress={() => set({ gstRate: r })} />
-            ))}
-          </View>
-        </View>
+        <NBInput label="MRP ₹ (printed price, optional)" value={f.mrp} onChangeText={(v) => set({ mrp: v })} placeholder="e.g. 1,899" keyboardType="decimal-pad" hint="Shown on labels & part detail. Selling price is the plain bill rate — MRP is only a printed reference." />
 
         {/* Opening qty / current qty */}
         {!isEdit ? (
@@ -557,7 +546,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
           />
         ) : (
           <View style={{
-            borderWidth: 3, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.lime, padding: 12,
+            borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.lime, padding: 12,
           }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
               Current stock: {currentQty ?? '—'} pcs (change it from Part Detail → Stock IN/OUT so the ledger stays honest)
@@ -569,7 +558,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
         <View style={{ gap: 8 }}>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.6 }}>STOCK LOCATION · WAREHOUSE › RACK › SHELF › BIN</Text>
           {locationSuggestion ? (
-            <View style={{ borderWidth: 2, borderColor: COLORS.black, borderRadius: 10, backgroundColor: '#FFF3C4', padding: 8, paddingHorizontal: 10 }}>
+            <View style={{ borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 10, backgroundColor: COLORS.limeSoft, padding: 8, paddingHorizontal: 10 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black }}>💡 Suggested spot: {locationSuggestion} — editable below</Text>
             </View>
           ) : null}
@@ -648,9 +637,8 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             {webResults.map((s, i) => (
               <Pressable key={i} onPress={() => applySuggestion(s)} style={{ marginBottom: 10 }}>
                 <View style={{
-                  borderWidth: 3, borderColor: COLORS.black, borderRadius: 14, backgroundColor: COLORS.white, padding: 12,
-                  shadowColor: COLORS.black, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-                }}>
+                  borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 14, backgroundColor: COLORS.white, padding: 12,
+                  }}>
                   <Sticker text={s.source.toUpperCase()} variant="purple" />
                   <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.black, marginTop: 8 }}>{s.title}</Text>
                   <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>

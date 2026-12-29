@@ -1,22 +1,28 @@
-// Design lock — GEN-Z neo-brutalism reference boards.
-// Lime / Black / White / Electric Purple on off-white. Light theme only.
+// Design lock — Option C "Minimal Premium" board.
+// White background, black type, lime #C8F542 accent, calm greys, 1px
+// dividers, 16px radius, list rows over heavy cards. Inter everywhere.
+// `purple` is retained as a legacy token name for older call-sites but is
+// remapped to ink black so no electric-purple surfaces remain.
 
 export const COLORS = {
-  lime: '#C8FF00',
-  black: '#0D0D0F', // Deep Black (board HM-2024-V2)
+  lime: '#C8F542',
+  black: '#111111',
   white: '#FFFFFF',
-  purple: '#7C3AED',
-  purpleDark: '#5E1FD6',
-  bg: '#FAFAF7', // Off-White (board HM-2024-V2)
-  red: '#E5484D',
-  muted: '#6F6F68',
-  borderSoft: '#E8E6DF',
-  limeSoft: '#F4FFD6',
-  // Loading/splash screen (dark premium frame around the approved logo).
-  splashBg: '#0D0D0F',
-  splashTrack: '#2B2B24',
-  splashMuted: '#9C9C90',
+  purple: '#111111',
+  purpleDark: '#000000',
+  bg: '#FFFFFF',
+  surface: '#F5F5F3',
+  red: '#D92D20',
+  muted: '#6F6F6F',
+  borderSoft: '#E7E7E2',
+  limeSoft: '#F1F9DF',
+  // Loading/splash screen (white Minimal Premium frame around the approved logo).
+  splashBg: '#FFFFFF',
+  splashTrack: '#E7E7E2',
+  splashMuted: '#6F6F6F',
 };
+
+export const RADIUS = { card: 16, button: 16, chip: 999, tile: 16, input: 16 } as const;
 
 export const APP_TAGLINE = 'Stock • Scan • Sell • Sorted';
 export const APP_NAME = 'Hashmi';
@@ -105,15 +111,13 @@ export const POPULAR_CARS: string[] = [
   'Magnite',
 ];
 
-export const GST_RATES: number[] = [0, 5, 12, 18, 28];
-
 export const CUSTOMER_TYPES: string[] = ['Retail', 'Garage', 'Trade', 'Fleet'];
 
 export const RETURN_TYPES: string[] = ['Sales Return', 'Warranty Claim', 'Exchange', 'Damaged'];
 
 export const PAYMENT_MODES: string[] = ['UPI', 'Cash', 'Card', 'Credit'];
 
-// Brand tile accent colours (text-only tiles, per reference board 02).
+// Brand tile accent colours (text-only brand labels).
 export const BRAND_ACCENTS: Record<string, string> = {
   'Maruti Suzuki': '#0B3D91',
   Hyundai: '#002C5F',

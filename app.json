@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hashmi",
     "slug": "hashmi-inventory",
-    "version": "1.2.1",
+    "version": "1.2.5",
     "orientation": "portrait",
     "icon": "./assets/hashmi-logo.png",
     "userInterfaceStyle": "light",
@@ -10,10 +10,10 @@
     "splash": {
       "image": "./assets/hashmi-logo.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0D0D0F"
+      "backgroundColor": "#FFFFFF"
     },
     "assetBundlePatterns": [
-      "**/*"
+      "assets/**/*"
     ],
     "ios": {
       "supportsTablet": false,
@@ -25,10 +25,10 @@
     },
     "android": {
       "package": "com.hashmi.inventory",
-      "versionCode": 6,
+      "versionCode": 9,
       "adaptiveIcon": {
         "foregroundImage": "./assets/hashmi-logo.png",
-        "backgroundColor": "#0D0D0F"
+        "backgroundColor": "#FFFFFF"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -56,7 +56,7 @@
         {
           "image": "./assets/hashmi-logo.png",
           "resizeMode": "contain",
-          "backgroundColor": "#0D0D0F"
+          "backgroundColor": "#FFFFFF"
         }
       ],
       [
@@ -70,12 +70,39 @@
           }
         }
       ],
-      "./plugins/withArm64Only"
+      "./plugins/withArm64Only",
+      "expo-dev-client",
+      "onnxruntime-react-native"
     ],
     "extra": {
       "supabaseUrl": "https://gyiaffoigffcwsprhrrp.supabase.co",
       "supabaseAnonKey": "sb_publishable_6icDgo-6N_H8MmcFOVaYTA_vy8bxD4U",
-      "ocrSpaceApiKey": ""
+      "ocrSpaceApiKey": "",
+      "barcodeApis": {
+        "_comment": "Free barcode lookup APIs \u2014 app-configured, NO user key required. Waterfall: inventory/offline catalogue/cache first, online only on miss, every result cached + client-paced under each free limit. Open Products Facts: completely free/keyless (~15 reads/min/IP, ODbL). UPCitemdb: FREE plan at /prod/trial/lookup (path name is historical; docs describe it as the free plan) \u2014 100 requests/day per IP, burst 6/min, sustainable 1/10s; the paid /prod/v1 keyed endpoint is NOT used. If the free plan is ever withdrawn the step degrades to an honest error. OpenGTINDB public test id only (own query ids are donation/paid). DuckDuckGo Instant Answer: keyless summaries only, not a barcode database.",
+        "openProductsFacts": {
+          "endpoint": "https://world.openfoodfacts.org/api/v2/product/",
+          "keyRequired": false,
+          "limit": "~15 reads/min per IP"
+        },
+        "upcItemDb": {
+          "endpoint": "https://api.upcitemdb.com/prod/trial/lookup",
+          "keyRequired": false,
+          "limit": "100/day per IP, burst 6/min, sustainable 1 per 10s (free plan)"
+        },
+        "openGtin": {
+          "endpoint": "https://opengtindb.org/",
+          "testQueryId": "400000000",
+          "keyRequired": false,
+          "limit": "public test id, limited"
+        },
+        "duckDuckGo": {
+          "endpoint": "https://api.duckduckgo.com/",
+          "keyRequired": false
+        }
+      },
+      "embeddingsKillSwitch": false,
+      "_commentEmbeddings": "v1.2.1+ Feature 6: set embeddingsKillSwitch true to force the Search v2 fallback even when the MiniLM model + vector sidecar are bundled. See EMBEDDINGS.md."
     }
   }
 }

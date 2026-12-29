@@ -95,7 +95,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
   }, [item, qty, warehouse, rack, shelf, bin, note, store, load]);
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: 120 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
       <ScreenHeader title="Stock Transfer" subtitle="Shop ⇄ godown ⇄ rack" onBack={store.goBack} badge={<Sticker text="MOVE" variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -106,7 +106,7 @@ export function TransferScreen({ params }: { params: Record<string, any> }) {
         </View>
         {results.map((it) => (
           <Pressable key={it.id} onPress={() => pickItem(it)}>
-            <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 2.5, borderColor: COLORS.black, borderRadius: 12, backgroundColor: COLORS.white, padding: 9 }}>
+            <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.white, padding: 9 }}>
               <ItemPhoto item={it} size={46} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{it.name}</Text>
