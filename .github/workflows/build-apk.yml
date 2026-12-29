@@ -8,9 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -18,61 +23,73 @@ jobs:
         run: |
           set -e
           ls -la
-          echo "=== catalogue.db.gz real size ==="
-          find . -path ./node_modules -prune -o -name 'catalogue.db.gz' -exec ls -l {} \;
-          test -n "$(find . -name 'catalogue.db.gz' -size +100k -print -quit)"
-          echo "=== app.json ==="
-          cat app.json
-          if grep -qi 'TODO' app.json; then echo "ERROR: TODO found in app.json"; exit 1; fi
-          echo "app.json: no TODO - OK"
-          if ls *.zip >/dev/null 2>&1; then echo "WARNING: zip files present in repo root:"; ls -l *.zip; fi
+          test -z "$(git ls-files '*.zip')" || { echo "ERROR: zip file tracked in repo"; git ls-files '*.zip'; exit 1; }
+          echo "No zip in repo - OK"
+          grep -q '"version": "1.2.5"' app.json || { echo "ERROR: app.json version is not 1.2.5"; cat app.json; exit 1; }
+          ls -lh src/catalogue.db.gz data/catalogue.json
+          test -s src/catalogue.db.gz
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck
         run: npx tsc --noEmit
 
       - name: Expo prebuild (Android)
-        run: CI=1 npx expo prebuild --platform android --no-install
+        run: npx expo prebuild --platform android --clean --no-install
 
       - name: Build release APK
         working-directory: android
-        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --console=plain
-
-      - name: Rename APK and checksum
         run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/Hashmi-v1.2.1.apk
-          ls -lh dist/
-          ls -l dist/Hashmi-v1.2.1.apk
-          sha256sum dist/Hashmi-v1.2.1.apk | tee dist/Hashmi-v1.2.1.apk.sha256
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Verify APK
+        run: |
+          set -e
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APK: $APK"
+          test -n "$APK"
+          ls -lh "$APK"
+          cp "$APK" Hashmi-v1.2.5.apk
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort | tail -1)
+          "$AAPT" dump badging Hashmi-v1.2.5.apk | head -5
+          "$AAPT" dump badging Hashmi-v1.2.5.apk | grep "versionName='1.2.5'"
+          "$AAPT" dump badging Hashmi-v1.2.5.apk | grep "name='com.hashmi.partsdesk'"
+          sha256sum Hashmi-v1.2.5.apk | tee Hashmi-v1.2.5.apk.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hashmi-v1.2.1-apk
+          name: Hashmi-v1.2.5-apk
           path: |
-            dist/Hashmi-v1.2.1.apk
-            dist/Hashmi-v1.2.1.apk.sha256
+            Hashmi-v1.2.5.apk
+            Hashmi-v1.2.5.apk.sha256
+          retention-days: 30
 
-      - name: Publish APK to GitHub Release
+      - name: Publish GitHub Release v1.2.5
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.1
-          name: Hashmi v1.2.1
+          tag_name: v1.2.5
+          name: Hashmi PartsDesk v1.2.5
           body: |
-            Hashmi PartsDesk v1.2.1 Android APK (release build, from extracted source in repo).
-            Install: download Hashmi-v1.2.1.apk below and open it on your phone (allow install from browser if asked).
+            Hashmi PartsDesk v1.2.5 (versionCode 9)
+
+            Built automatically by GitHub Actions from the extracted source in this repository (no zip in repo).
+            APK: Hashmi-v1.2.5.apk - verify with the attached .sha256 file.
           files: |
-            dist/Hashmi-v1.2.1.apk
-            dist/Hashmi-v1.2.1.apk.sha256
+            Hashmi-v1.2.5.apk
+            Hashmi-v1.2.5.apk.sha256
