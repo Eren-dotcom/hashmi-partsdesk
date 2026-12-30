@@ -3,16 +3,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { F, HLogo, ItemPhoto, ModalSheet, NBButton, NBCard, Skeleton, Sticker, StatTile, SyncBadge } from '../components';
+import { Chip, F, HLogo, ItemPhoto, ModalSheet, NBButton, NBCard, Skeleton, Sticker, StatTile, SyncBadge } from '../components';
 import { BRAND_ACCENTS, COLORS } from '../constants';
 import { useStore } from '../store';
 import {
   getBrandCounts,
   getDashboardStats,
   getItemByCode,
+  getSetting,
+  searchItemsSimple,
   type DashboardStats,
 } from '../db';
-import { getCatalogueCount } from '../catalogue';
+import { getCatalogueCount, getBrowseCategories, searchCatalogueSemantic } from '../catalogue';
+import { buildHomeSearch, catalogueRowsFromSearch, homeSearchNote, shouldSearchHome, type HomeSearchView } from '../homeSearch';
+import { FAST_FIND_METHODS, availableMethods, buildSuggestions, looksLikeCode, unavailableText } from '../fastFind';
+import { getRecentSearches, recentSearchOrder } from '../recentSearches';
 import { inr, num, timeFmt } from '../format';
 import { BrandMark, CategoryArt } from '../art';
 import { Item } from '../types';
@@ -27,6 +32,13 @@ export function DashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [catalogCount, setCatalogCount] = useState<number | null>(null);
   const [photoChoiceOpen, setPhotoChoiceOpen] = useState(false);
+  // ── v1.2.7 Home combined search (inventory + catalogue) ──────────────────
+  const [homeView, setHomeView] = useState<HomeSearchView | null>(null);
+  const [homeBusy, setHomeBusy] = useState(false);
+  const [recentQueries, setRecentQueries] = useState<string[]>([]);
+  const [popularCats, setPopularCats] = useState<{ value: string; count: number }[]>([]);
+  const [voiceNote, setVoiceNote] = useState('');
+  const [savedCars, setSavedCars] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -43,6 +55,52 @@ export function DashboardScreen() {
   }, [store]);
 
   useEffect(() => { void load(); }, [load, store.version]);
+
+  // Recent/popular are read once per visit — cheap local reads, bounded.
+  useEffect(() => {
+    void getRecentSearches().then((list) => setRecentQueries(recentSearchOrder(list).slice(0, 5))).catch(() => undefined);
+    void getBrowseCategories({}).then((rows) => setPopularCats(rows.map((r) => ({ value: r.value, count: r.count })).slice(0, 8))).catch(() => undefined);
+    void getSetting('garage_vehicles_v1', '[]').then((raw) => {
+      try {
+        const arr = JSON.parse(raw || '[]');
+        if (Array.isArray(arr)) {
+          setSavedCars(arr.slice(0, 6).map((v: any) => [v?.make, v?.model].filter(Boolean).join(' ')).filter(Boolean));
+        }
+      } catch { /* nothing saved */ }
+    }).catch(() => undefined);
+  }, []);
+
+  /**
+   * ONE debounced query per pause, hitting BOTH sides with hard limits:
+   *   inventory ≤ 8 (local SQLite) · catalogue ≤ 8 (offline FTS)
+   * Nothing runs under 2 characters, and a superseded run is dropped.
+   */
+  useEffect(() => {
+    const q = search.trim();
+    if (!shouldSearchHome(q)) { setHomeView(null); setHomeBusy(false); return; }
+    let alive = true;
+    setHomeBusy(true);
+    const t = setTimeout(() => {
+      const ready = store.catalogueStatus.stage === 'ready';
+      void Promise.all([
+        searchItemsSimple(q, 8).catch(() => []),
+        ready ? searchCatalogueSemantic(q, { limit: 8, offset: 0 }).catch(() => null) : Promise.resolve(null),
+      ]).then(([inv, cat]) => {
+        if (!alive) return;
+        const view = buildHomeSearch({
+          query: q,
+          inventory: (inv || []).map((i) => ({ id: i.id, name: i.name, sku: i.sku, qty: Number(i.qty) || 0, price: Number(i.sellingPrice) || 0, rack: (i as any).rack || (i as any).location, codes: [i.sku, (i as any).oem, (i as any).partNumber, (i as any).barcode].filter(Boolean) as string[] })),
+          // Search returns {part} wrappers — unwrap them or Home shows
+          // “Unnamed part” and taps through with no part id. Ordering (in-stock
+          // first) is applied inside buildHomeSearch, where alsoInStock exists.
+          catalogue: cat ? catalogueRowsFromSearch(cat.items) : [],
+          catalogueReady: ready,
+        });
+        setHomeView(view);
+      }).catch(() => undefined).finally(() => { if (alive) setHomeBusy(false); });
+    }, 220);
+    return () => { alive = false; clearTimeout(t); };
+  }, [search, store.catalogueStatus.stage]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -207,6 +265,119 @@ export function DashboardScreen() {
             accessibilityLabel="Scan part to stock in"
           />
         </View>
+
+        {/* As-you-type suggestions (local, debounced) — 2 taps to the part. */}
+        {search.trim().length >= 1 && !homeView?.total ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+            {buildSuggestions({
+              typed: search,
+              recent: recentQueries,
+              vehicles: savedCars,
+              categories: popularCats,
+              limit: 6,
+            }).map((sg) => (
+              <Chip
+                key={`sg-${sg.kind}-${sg.value}`}
+                label={sg.hint ? `${sg.label} · ${sg.hint}` : sg.label}
+                small
+                onPress={() => {
+                  setSearch(sg.value);
+                  if (looksLikeCode(sg.value)) store.navigate('Inventory', { query: sg.value });
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
+
+        {/* ── v1.2.7 COMBINED RESULTS ─────────────────────────────────────
+            Inventory first (real stock), then catalogue (reference only).
+            Never blended, never fabricated, bounded to 8 + 8. */}
+        {homeBusy ? (
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 8 }}>Searching your stock and the catalogue…</Text>
+        ) : null}
+        {homeView && homeView.total > 0 ? (
+          <View style={{ marginTop: 10, gap: 10 }}>
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.black, letterSpacing: 0.7 }}>
+                {homeView.inventoryHeading.toUpperCase()}
+              </Text>
+              {homeView.inventory.map((hit) => (
+                <Pressable
+                  key={`hi-${hit.id}`}
+                  onPress={() => store.navigate('ItemDetail', { itemId: hit.id })}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 9 }}
+                >
+                  <Sticker text="YOUR STOCK" variant="lime" />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{hit.name || 'Unnamed item'}</Text>
+                    <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>{hit.line || 'no stock details recorded'}</Text>
+                  </View>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>→</Text>
+                </Pressable>
+              ))}
+              {!homeView.inventory.length ? (
+                <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{homeView.inventoryEmpty}</Text>
+              ) : null}
+            </View>
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.purple, letterSpacing: 0.7 }}>
+                {homeView.catalogueHeading.toUpperCase()}
+              </Text>
+              {homeView.catalogue.map((hit) => (
+                <Pressable
+                  key={`hc-${hit.id}`}
+                  onPress={() => store.navigate('CatalogueDetail', { partId: hit.id })}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 9 }}
+                >
+                  {hit.alsoInStock ? <Sticker text="IN STOCK" variant="lime" /> : <Sticker text="REFERENCE" variant="white" />}
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }} numberOfLines={1}>{hit.name || 'Unnamed part'}</Text>
+                    <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={1}>{hit.line}</Text>
+                  </View>
+                  <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.purple }}>→</Text>
+                </Pressable>
+              ))}
+              {!homeView.catalogue.length ? (
+                <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{homeView.catalogueEmpty}</Text>
+              ) : null}
+            </View>
+            <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>{homeSearchNote(homeView)}</Text>
+          </View>
+        ) : null}
+        {homeView && homeView.total === 0 ? (
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 8 }}>
+            {homeSearchNote(homeView)} Try the OEM/part number, or scan the box.
+          </Text>
+        ) : null}
+
+        {/* ── FASTEST WAY TO FIND (ranked, honest about missing hardware) ── */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+          {availableMethods(FAST_FIND_METHODS).slice(0, 7).map((m) => (
+            <Chip
+              key={`ff-${m.id}`}
+              label={`${m.taps}-tap · ${m.label.replace(' the ', ' ').replace(' your ', ' ')}`}
+              small
+              onPress={() => {
+                if (m.id === 'scan_barcode') openScanStock('IN');
+                else if (m.id === 'photo_label') setPhotoChoiceOpen(true);
+                else if (m.id === 'garage_part') store.navigate('Garage', {});
+                else if (m.id === 'category_grid') store.navigate('Catalog', {});
+                else if (m.id === 'popular') store.navigate('Catalogue', {});
+                else if (m.id === 'recent_search' && recentQueries[0]) { setSearch(recentQueries[0]); }
+                else store.navigate('Catalogue', { focus: true });
+              }}
+            />
+          ))}
+          {/* Voice: no speech module in this build — say so, offer the text path. */}
+          <Chip
+            label="Voice (not in this build)"
+            small
+            onPress={() => setVoiceNote(unavailableText(FAST_FIND_METHODS.find((m) => m.id === 'voice')!))}
+          />
+        </View>
+        {voiceNote ? (
+          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black, marginTop: 6 }}>{voiceNote}</Text>
+        ) : null}
       </View>
 
       {/* Bento tiles */}
@@ -276,7 +447,7 @@ export function DashboardScreen() {
           <View style={{ flex: 1 }}>
             <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>{catalogCount !== null ? `Catalogue ${num(catalogCount)} offline parts` : 'Catalogue … offline parts'}</Text>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-              Searchable offline — tap to open
+              Searchable offline · tap to search with the keyboard ready
             </Text>
           </View>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.purple }}>Open →</Text>
@@ -292,8 +463,7 @@ export function DashboardScreen() {
           <QuickAction label="▲ Stock OUT" onPress={() => openScanStock('OUT')} bg={COLORS.white} />
           <QuickAction label="⚡ Fast Bill" onPress={() => store.resetTo('Billing', {})} bg={COLORS.purple} fg={COLORS.white} />
           <QuickAction label="▤ Bulk Scan" onPress={() => store.navigate('BulkScan', {})} bg={COLORS.white} />
-          <QuickAction label="🔗 Import link" onPress={() => store.navigate('LinkImport', {})} bg={COLORS.white} />
-          <QuickAction label="▦ Catalog" onPress={() => store.navigate('Catalog', {})} bg={COLORS.white} />
+          <QuickAction label="▦ Part Catalog" onPress={() => store.navigate('Catalog', {})} bg={COLORS.white} />
           <QuickAction label="📷 Photo search" onPress={() => store.navigate('PhotoSearch', {})} bg={COLORS.white} />
           <QuickAction label="🚗 My garage" onPress={() => store.navigate('Garage', {})} bg={COLORS.white} />
           <QuickAction label="₹ Udhaar" onPress={() => store.navigate('Khata', {})} bg={COLORS.white} />

@@ -20,7 +20,7 @@ const TILES: Tile[] = [
   { route: 'Transfer', icon: '⇄', title: 'Stock Transfer', sub: 'Shop ⇄ godown moves', bg: COLORS.white },
   { route: 'BulkScan', icon: '▤', title: 'Bulk Scan', sub: 'Stack of boxes in seconds', bg: COLORS.white },
   { route: 'Labels', icon: '▦', title: 'QR Labels', sub: 'Print shelf labels + PDF', bg: COLORS.white },
-  { route: 'Catalog', icon: '📚', title: 'Catalog', sub: 'Seed + imported parts · offline knowledge', bg: COLORS.white },
+  { route: 'Catalog', icon: '📚', title: 'Part Catalog', sub: 'The real offline catalogue · same data as Search', bg: COLORS.white },
   { route: 'Catalogue', icon: '⌕', title: 'Search Catalogue', sub: 'Find the right part · works offline', bg: COLORS.limeSoft },
   { route: 'Movements', icon: '≡', title: 'Stock Ledger', sub: 'Every IN / OUT recorded', bg: COLORS.white },
   { route: 'PhotoSearch', icon: '📷', title: 'Photo Search', sub: 'Label photo → catalogue match', bg: COLORS.white },

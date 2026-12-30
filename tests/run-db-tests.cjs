@@ -1467,6 +1467,246 @@ function freshModules() {
     }
   }
 
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // v126: rich detail over the REAL catalogue shape (slim columns + the
+  // parts_master enrichment columns), replacements / compat paging / fit check,
+  // and the old-DB (no enrichment columns) compatibility path.
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log('== v126: rich catalogue detail — origin, replacements, compat paging, fit check ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const shim = require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const semi2 = require(path.join(buildDir, 'semantic.js'));
+
+    const richPath = path.join(buildDir, 'catalogue-rich.db');
+    try { fs.unlinkSync(richPath); } catch { /* fresh */ }
+    {
+      const db = new Database(richPath);
+      // Slim catalogue columns exactly as measured from the real zip, PLUS the
+      // 14 parts_master.csv enrichment columns the user will merge in.
+      db.exec(`CREATE TABLE parts (
+        id TEXT PRIMARY KEY, name TEXT, title TEXT, category TEXT, subcategory TEXT, brand TEXT,
+        part_number TEXT, oem TEXT, position TEXT, fitment TEXT, unit TEXT, hsn TEXT,
+        price REAL, mrp REAL, image_url TEXT, source TEXT, source_url TEXT, verified TEXT,
+        year_from INTEGER, year_to INTEGER, fuel TEXT, hindi_alias TEXT, verified_rank INTEGER,
+        brand_type_guess TEXT, part_number_type TEXT, replacement_interval_hint TEXT,
+        other_source_price_inr REAL, other_source_url TEXT, manufacturer_verified TEXT,
+        crosscheck_source TEXT, crosscheck_status TEXT, verification_status TEXT, notes TEXT,
+        compatible_model_count INTEGER, source_category_raw TEXT, fuel_applicability TEXT,
+        year_applicability_raw TEXT
+      );`);
+      db.exec(`CREATE TABLE vehicles (id INTEGER PRIMARY KEY, make TEXT, model TEXT, year_from INTEGER, year_to INTEGER);`);
+      db.exec(`CREATE TABLE compat (part_id TEXT, vehicle_id INTEGER, confidence REAL, year_from INTEGER, year_to INTEGER, fuel TEXT);
+               CREATE INDEX idx_compat_part ON compat(part_id);
+               CREATE INDEX idx_compat_vehicle ON compat(vehicle_id);`);
+      const ins = db.prepare(`INSERT INTO parts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const row = (o) => ins.run(
+        o.id, o.name || 'Part', o.title || '', o.category || 'Brakes', o.subcategory || 'Pads', o.brand || 'BrandX',
+        o.part_number || '', o.oem || '', o.position || '', o.fitment || '', o.unit || '', o.hsn || '',
+        o.price || 0, o.mrp || 0, o.image_url || '', o.source || 'boodmo', o.source_url || '', o.verified || '',
+        o.year_from || null, o.year_to || null, o.fuel || '', o.hindi_alias || '', 1,
+        o.brand_type_guess || '', o.part_number_type || '', o.replacement_interval_hint || '',
+        o.other_source_price_inr || null, o.other_source_url || '', o.manufacturer_verified || '',
+        o.crosscheck_source || '', o.crosscheck_status || '', o.verification_status || '', o.notes || '',
+        o.compatible_model_count || 0, o.source_category_raw || '', o.fuel_applicability || '', o.year_applicability_raw || '',
+      );
+      row({ id: '1', name: 'Brake Pad Set Front', oem: '55810-63J00', part_number: 'BP-1001', brand: 'Bosch',
+        price: 850, mrp: 1100, image_url: 'https://cdn.test/a.jpg', position: 'Front', unit: 'Set', hsn: '8708',
+        hindi_alias: 'ब्रेक पैड', fitment: 'Maruti Swift 3rd Gen 2018-2021',
+        brand_type_guess: 'Genuine OEM', part_number_type: 'OE', replacement_interval_hint: '40000 km',
+        other_source_price_inr: 910, other_source_url: 'https://other.test/p', manufacturer_verified: 'yes',
+        crosscheck_source: 'boodmo', crosscheck_status: 'In stock · 6 month warranty',
+        verification_status: 'cross-checked', notes: 'Genuine box pack', compatible_model_count: 7,
+        source_category_raw: 'Braking System > Brake Pads', fuel_applicability: 'Petrol/Diesel',
+        year_applicability_raw: '2018-2021' });
+      row({ id: '2', name: 'Brake Pad Set Front (TVS)', oem: '55810 63J00', part_number: 'TVS-77', brand: 'TVS',
+        price: 640, mrp: 800, image_url: 'https://cdn.test/b.jpg', brand_type_guess: 'Aftermarket' });
+      row({ id: '3', name: 'Brake Pad Front ABS', oem: 'ABS-991', part_number: 'ABS-991', brand: 'ABS',
+        price: 720, mrp: 760, brand_type_guess: 'Aftermarket' });
+      row({ id: '4', name: 'Brake Disc Rotor', oem: 'DISC-1', part_number: 'D-1', brand: 'Bosch',
+        category: 'Brakes', subcategory: 'Discs', price: 2100, mrp: 2600, brand_type_guess: 'Genuine OEM' });
+      row({ id: '5', name: 'Clutch Plate', oem: 'CL-5', part_number: 'CL-5', brand: 'Valeo',
+        category: 'Clutch', subcategory: 'Plates', price: 1500, brand_type_guess: '' });
+      const v = db.prepare('INSERT INTO vehicles VALUES (?,?,?,?,?)');
+      v.run(1, 'Maruti', 'Swift', 2011, 2021); v.run(2, 'Hyundai', 'i20', 2014, 2020);
+      const c = db.prepare('INSERT INTO compat VALUES (?,?,?,?,?,?)');
+      // part 1 ↔ Swift (2011-2017), plus 22 extra rows to force paging
+      for (let y = 2011; y <= 2017; y++) c.run('1', 1, 0.9, y, y, 'Petrol');
+      for (let i = 0; i < 15; i++) c.run('1', 2, 0.5, 2014 + (i % 5), 2014 + (i % 5), 'Diesel');
+      c.run('3', 1, 0.8, 2018, 2021, 'Petrol');   // part 3 shares Swift with part 1
+      c.run('4', 2, 0.7, 2014, 2020, 'Diesel');   // part 4 only on i20 → not a replacement
+      db.close();
+    }
+
+    const shimOf = (file) => {
+      const raw = new Database(file, { readonly: true });
+      const base = shim.__wrap(raw);
+      const stats = { maxRows: 0, totalRows: 0, sql: [] };
+      const handle = {
+        execAsync: base.execAsync,
+        runAsync: base.runAsync,
+        getFirstAsync: async (sql, params) => { stats.sql.push(sql); return base.getFirstAsync(sql, params); },
+        getAllAsync: async (sql, params) => {
+          const rows = await base.getAllAsync(sql, params);
+          stats.sql.push(sql);
+          stats.maxRows = Math.max(stats.maxRows, rows.length);
+          stats.totalRows += rows.length;
+          return rows;
+        },
+      };
+      return { raw, handle, stats, reset: () => { stats.maxRows = 0; stats.totalRows = 0; stats.sql = []; } };
+    };
+
+    const rich = shimOf(richPath);
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(rich.handle);
+    await cat.openCatalogueDb();
+
+    // ── 1. enrichment columns map onto the app fields ──────────────────────
+    rich.reset();
+    const det = await cat.getCataloguePartDetail('1');
+    ok(!!det && !!det.part, 'rich: part 1 opens');
+    const p1 = det.part;
+    ok(p1.origin === 'Genuine OEM', `rich: brand_type_guess → origin (${p1.origin})`);
+    ok(p1.partNumberType === 'OE', 'rich: part_number_type mapped');
+    ok(p1.replacementInterval === '40000 km', 'rich: replacement_interval_hint mapped');
+    ok(p1.otherPrice === 910 && p1.otherSourceUrl === 'https://other.test/p', 'rich: other source price + url mapped');
+    ok(p1.manufacturerVerified === 'yes', 'rich: manufacturer_verified mapped');
+    ok(p1.crosscheckSource === 'boodmo' && /warranty/i.test(p1.crosscheckStatus), 'rich: cross-check source/status mapped (stock+warranty text preserved)');
+    ok(p1.verificationStatus === 'cross-checked', 'rich: verification_status mapped');
+    ok(p1.notes === 'Genuine box pack', 'rich: notes mapped');
+    ok(p1.compatibleModelCount === 7, 'rich: compatible_model_count mapped');
+    ok(p1.sourceCategoryRaw === 'Braking System > Brake Pads', 'rich: source_category_raw mapped');
+    ok(p1.fuelApplicability === 'Petrol/Diesel' && p1.yearApplicabilityRaw === '2018-2021', 'rich: fuel/year applicability mapped');
+    ok(p1.position === 'Front', 'rich: position mapped');
+    ok(p1.hindiAlias === 'ब्रेक पैड', 'rich: hindi alias mapped');
+    ok(Array.isArray(p1.images) && p1.images.length === 0, 'rich: images list is always an array');
+    ok(rich.stats.totalRows <= cat.DETAIL_OPEN_ROW_BUDGET, `rich: detail open still reads ≤${cat.DETAIL_OPEN_ROW_BUDGET} rows (${rich.stats.totalRows})`);
+
+    // ── 2. capabilities ───────────────────────────────────────────────────
+    const caps = await cat.getCatalogueCapabilities();
+    ok(caps.optionalColumns.includes('origin') && caps.optionalColumns.includes('part_number_type'), 'rich: capabilities list the present enrichment columns');
+    ok(caps.optionalColumns.includes('crosscheck_status'), 'rich: cross-check column reported present');
+    ok(caps.hasOffers === false && caps.hasPriceHistory === false, 'rich: no offers/price-history tables → those sections stay hidden');
+
+    // ── 3. strict replacements ────────────────────────────────────────────
+    const reps = await cat.getCatalogueReplacements('1', 10);
+    ok(reps.length >= 2 && reps.length <= 10, `rich: replacements are capped (${reps.length})`);
+    ok(reps[0].part.id === '2' && reps[0].kind === 'same_oem', `rich: same-OEM alternate ranks first (${reps[0].part.id}/${reps[0].kind})`);
+    ok(reps.some((r) => r.part.id === '3' && r.kind === 'same_type_shared_fitment'), 'rich: same type + shared fitment appears as a replacement');
+    ok(!reps.some((r) => r.part.id === '4'), 'rich: a same-category part with no shared code/fitment is NOT a replacement');
+    ok(!reps.some((r) => r.part.id === '1'), 'rich: the part never replaces itself');
+    ok(!reps.some((r) => r.part.id === '5'), 'rich: a different category is never a replacement');
+    ok(reps.every((r) => !!r.reason), 'rich: every replacement carries its reason');
+    const repNone = await cat.getCatalogueReplacements('5', 10);
+    ok(Array.isArray(repNone) && repNone.length === 0, 'rich: a part with no OEM match and no fitment has no replacements (honest empty)');
+
+    // ── 4. compatibility paging ───────────────────────────────────────────
+    const page1 = await cat.getCatalogueCompatibilityPage('1', 0, 20);
+    ok(page1.rows.length === 20, `rich: compat page 1 returns exactly 20 rows (${page1.rows.length})`);
+    ok(page1.total === 22, `rich: compat COUNT reports the real total (${page1.total})`);
+    ok(page1.hasMore === true, 'rich: “View more” is offered while rows remain');
+    const page2 = await cat.getCatalogueCompatibilityPage('1', 20, 20);
+    ok(page2.rows.length === 2 && page2.hasMore === false, `rich: page 2 returns the last 2 rows and stops (${page2.rows.length})`);
+    const huge = await cat.getCatalogueCompatibilityPage('1', 0, 5000);
+    ok(huge.limit === 40 && huge.rows.length <= 40, `rich: a 5000-row request is clamped to a 40-row page (limit ${huge.limit}, ${huge.rows.length} rows)`);
+    ok(page1.rows.every((r) => typeof r.make === 'string'), 'rich: compat rows carry make/model');
+    ok(page1.rows.some((r) => r.confidence !== undefined), 'rich: compat confidence mapped when the column exists');
+    const noCompat = await cat.getCatalogueCompatibilityPage('5', 0, 20);
+    ok(noCompat.rows.length === 0 && noCompat.total === 0, 'rich: a part with no compat rows reports zero (no crash)');
+
+    // ── 5. check compatibility (fits / does-not-fit / unknown) ────────────
+    const fit2015 = await cat.checkCatalogueFit('1', { make: 'Maruti', model: 'Swift', year: 2015 });
+    ok(fit2015.verdict === 'fits', `rich: 2015 Swift → fits (${fit2015.text})`);
+    const fit2005 = await cat.checkCatalogueFit('1', { make: 'Maruti', model: 'Swift', year: 2005 });
+    ok(fit2005.verdict === 'does_not_fit', `rich: 2005 Swift → does not fit (${fit2005.text})`);
+    const fitUnknown = await cat.checkCatalogueFit('5', { make: 'Maruti', model: 'Swift', year: 2015 });
+    ok(fitUnknown.verdict === 'unknown', 'rich: a part with no compat rows → “not enough data”, never a fake yes');
+    const fitOther = await cat.checkCatalogueFit('1', { make: 'Tata', model: 'Nexon', year: 2020 });
+    ok(fitOther.verdict === 'unknown', 'rich: an unlisted vehicle → unknown, not “does not fit”');
+
+    // ── 6. vehicle picker options ─────────────────────────────────────────
+    const makesList = await cat.getCatalogueVehicleMakes();
+    ok(makesList.includes('Maruti') && makesList.includes('Hyundai'), `rich: picker makes come from the vehicles table (${makesList.join(', ')})`);
+    const modelsList = await cat.getCatalogueModelsForVehicleMake('Maruti');
+    ok(modelsList.includes('Swift'), 'rich: picker models for a make');
+    const yearsList = await cat.getCatalogueYearsForModel('Maruti', 'Swift');
+    ok(yearsList.includes(2011) && yearsList.includes(2021), `rich: picker years from real vehicle bounds (${yearsList[0]}–${yearsList[yearsList.length - 1]})`);
+
+    // ── 7. origin filter (list/search) ────────────────────────────────────
+    const oemOnly = await cat.searchCatalogueSemantic('', { catalogueFilters: { origin: 'Genuine OEM' }, limit: 30, browseAll: true });
+    ok(oemOnly.items.every((s) => semi2.canonicalOrigin(s.part.origin || '') === 'Genuine OEM'), 'rich: the Origin filter returns only OEM rows');
+    ok(!oemOnly.items.some((s) => s.part.id === '5'), 'rich: a row with no recorded origin never matches the Origin filter');
+    const afterOnly = await cat.searchCatalogueSemantic('', { catalogueFilters: { origin: 'Aftermarket' }, limit: 30, browseAll: true });
+    ok(afterOnly.items.length >= 2 && afterOnly.items.every((s) => semi2.canonicalOrigin(s.part.origin || '') === 'Aftermarket'),
+      `rich: Aftermarket filter works (${afterOnly.items.length} rows)`);
+    const facets = await cat.getCatalogueFacets();
+    ok(Array.isArray(facets.origins) && facets.origins.includes('Genuine OEM') && facets.origins.includes('Aftermarket'),
+      `rich: origin facet lists only the buckets the data really has (${(facets.origins || []).join(', ')})`);
+
+    // ── 8. list-card fields come through the same mapping ─────────────────
+    const cardRow = oemOnly.items.map((s) => s.part).find((p) => p.id === '1') || p1;
+    ok(!!cardRow.origin && !!cardRow.partNumber, 'rich: list cards have origin + part number to show');
+    ok(cardRow.price === 850 && cardRow.mrp === 1100, 'rich: list cards keep price and MRP separate (price = rate)');
+    rich.raw.close();
+
+    // ── 9. an OLD catalogue (no enrichment columns) must not crash ────────
+    const oldPath = path.join(buildDir, 'catalogue-oldslim.db');
+    try { fs.unlinkSync(oldPath); } catch { /* fresh */ }
+    {
+      const db = new Database(oldPath);
+      db.exec('CREATE TABLE parts (id INTEGER PRIMARY KEY, name TEXT, brand TEXT, category TEXT, oem TEXT, part_number TEXT, price REAL, mrp REAL, image_url TEXT);');
+      db.prepare("INSERT INTO parts (id,name,brand,category,oem,part_number,price,mrp,image_url) VALUES (1,'Old part','X','Brakes','OEM-1','PN-1',500,600,'')").run();
+      db.close();
+    }
+    const oldslim = shimOf(oldPath);
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(oldslim.handle);
+    await cat.openCatalogueDb();
+    let oldThrew = false;
+    let oldDet = null;
+    try { oldDet = await cat.getCataloguePartDetail('1'); } catch { oldThrew = true; }
+    ok(!oldThrew && !!oldDet, 'old DB: a slim catalogue without the enrichment columns still opens (no crash)');
+    ok(oldDet && oldDet.part.origin === '' && oldDet.part.partNumberType === '', 'old DB: absent enrichment columns map to empty strings (sections hide)');
+    ok(oldDet && oldDet.part.otherPrice === 0 && oldDet.part.compatibleModelCount === 0, 'old DB: absent numeric columns map to 0');
+    const oldCaps = await cat.getCatalogueCapabilities();
+    ok(oldCaps.optionalColumns.length === 0, 'old DB: capabilities report no optional columns');
+    const oldReps = await cat.getCatalogueReplacements('1', 10);
+    ok(Array.isArray(oldReps) && oldReps.length === 0, 'old DB: replacements return [] (no compat table, no crash)');
+    const oldCompat = await cat.getCatalogueCompatibilityPage('1', 0, 20);
+    ok(oldCompat.rows.length === 0 && oldCompat.total === 0, 'old DB: compat paging reports empty without a compat table');
+    const oldFit = await cat.checkCatalogueFit('1', { make: 'Maruti', model: 'Swift', year: 2015 });
+    ok(oldFit.verdict === 'unknown' && /no compatibility table|cannot be confirmed/i.test(oldFit.reason),
+      'old DB: fit check says the catalogue cannot confirm instead of guessing');
+    const oldFacets = await cat.getCatalogueFacets();
+    ok(Array.isArray(oldFacets.origins) && oldFacets.origins.length === 0, 'old DB: no origin facet → the Origin filter is hidden');
+    oldslim.raw.close();
+    cat.__resetCatalogueForTests();
+
+    // ── 10. offers / price history detection ──────────────────────────────
+    const offerPath = path.join(buildDir, 'catalogue-offers.db');
+    try { fs.unlinkSync(offerPath); } catch { /* fresh */ }
+    {
+      const db = new Database(offerPath);
+      db.exec('CREATE TABLE parts (id INTEGER PRIMARY KEY, name TEXT, price REAL);');
+      db.exec('CREATE TABLE offers (id TEXT PRIMARY KEY, part_id TEXT, seller TEXT, price REAL);');
+      db.exec('CREATE TABLE price_history (id TEXT PRIMARY KEY, part_id TEXT, price REAL, recorded_at INTEGER);');
+      db.prepare("INSERT INTO parts (id,name,price) VALUES (1,'P',100)").run();
+      db.close();
+    }
+    const offersDb = shimOf(offerPath);
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(offersDb.handle);
+    await cat.openCatalogueDb();
+    const offerCaps = await cat.getCatalogueCapabilities();
+    ok(offerCaps.hasOffers === true && offerCaps.hasPriceHistory === true,
+      'offers: when a catalogue DOES carry offers/price_history tables, the capability flips on (schema-ready)');
+    offersDb.raw.close();
+    cat.__resetCatalogueForTests();
+  }
+
   console.log('== v1.2.1 day-end drawer, expenses, lock/reopen ==');
   {
     const { db } = freshModules();
@@ -1597,6 +1837,106 @@ function freshModules() {
     ok(untouched.category === 'Brakes' && untouched.raw_name === '', 'already-clean rows are not rewritten');
     const verify = await auditDb.verifyAudit();
     ok(verify.ok && (await auditDb.auditCount()) === 1, 'cleanup writes exactly one audit entry');
+  }
+
+
+  // ── v1.2.7 item 4: SEARCH PROTOCOL on a deliberately SPARSE-compat fixture ──
+  // The reported bug: “Swift pad” returned 0 because the vehicle parsed out of
+  // the query was applied as a hard AND filter, while compat covers only ~24.7%
+  // of the catalogue. This fixture has ZERO compat rows for every part and puts
+  // the vehicle only in the fitment text — exactly the real shape.
+  console.log('\n== v1.2.7 search protocol (sparse compat) ==');
+  {
+    const Database = require(path.join(root, 'node_modules', 'better-sqlite3'));
+    const sparsePath = path.join(buildDir, 'catalogue-sparse.db');
+    try { fs.unlinkSync(sparsePath); } catch { /* fresh */ }
+    const sp = new Database(sparsePath);
+    sp.exec(`
+      CREATE TABLE parts (id INTEGER PRIMARY KEY, title TEXT, manufacturer TEXT, category TEXT, oem_number TEXT, part_no TEXT, ean TEXT, price REAL, mrp REAL, image_url TEXT, source TEXT, fitment TEXT, description TEXT, year_from INTEGER, year_to INTEGER, fuel TEXT, hindi_alias TEXT, verified_rank INTEGER, hsn TEXT, unit TEXT);
+      CREATE TABLE vehicles (id INTEGER PRIMARY KEY, manufacturer TEXT, model_name TEXT, year TEXT, engine TEXT, fuel TEXT, year_from INTEGER, year_to INTEGER);
+      CREATE TABLE compat (parts_id INTEGER, vehicle_id INTEGER, year_from INTEGER, year_to INTEGER);
+      CREATE VIRTUAL TABLE parts_fts USING fts5(title, manufacturer, oem_number, part_no, content='parts', content_rowid='id');
+    `);
+    const ins = sp.prepare('INSERT INTO parts (id,title,manufacturer,category,oem_number,part_no,ean,price,mrp,image_url,source,fitment,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    [
+      // 1-2: brake pads documented ONLY in fitment text (no compat rows at all)
+      [1, 'Front Brake Pad Set', 'Bosch', 'Brakes', '55810-63J00', 'BP-1001', '8901234567890', 850, 1100, 'https://img.test/bp1.jpg', 'fixture', 'Maruti Swift 2011-2023', 'OEM quality brake pads for Swift'],
+      [2, 'Brake Pad Set Rear', 'TVS', 'Brakes', '55810-63J02', 'BP-1002', '', 640, 820, '', 'fixture', 'Maruti Swift Dzire 2012-2020', 'Rear brake pads'],
+      // 3: oil filter for Swift Dzire ("desire" typo path)
+      [3, 'Engine Oil Filter', 'Bosch', 'Filters', '16510-63J00', 'OF-2001', '', 260, 340, '', 'fixture', 'Maruti Swift Dzire 2015-2022', 'Spin-on oil filter'],
+      // 4: a diesel filter that must NOT appear for a petrol Swift pad query
+      [4, 'Diesel Fuel Filter', 'Bosch', 'Filters', 'DF-1301', 'DF-1301', '', 650, 800, '', 'fixture', 'Tata Nexon 2017-2023', 'Diesel fuel filter'],
+      // 5: junk-named row (must never be an alternate)
+      [5, '.Box Assy', 'Local', 'Brakes', '', '.BOX1', '', 90, 120, '', 'fixture', 'Maruti Swift', 'Air box assy fragment'],
+      // 6: a mounting for the reported EcoSport case (text-only fitment)
+      [6, 'Engine/Gearbox Mounting', 'Ford', 'Engine', 'C1BZ6068H', 'C1BZ6068H', '', 1450, 1800, '', 'fixture', 'Ford EcoSport 2013-2019 Petrol', 'Gearbox mounting'],
+      // 7: a wiper for the same car, to prove the type gate really narrows
+      [7, 'Wiper Blade Set', 'Bosch', 'Wipers', '85210-0K010', 'WB-9001', '', 350, 470, '', 'fixture', 'Ford EcoSport 2013-2019', 'Wiper blades'],
+    ].forEach((r) => ins.run(...r));
+    sp.exec(`INSERT INTO vehicles (id,manufacturer,model_name,year_from,year_to) VALUES (1,'Maruti Suzuki','Swift',2011,2023),(2,'Maruti Suzuki','Swift Dzire',2012,2022),(3,'Ford','EcoSport',2013,2019)`);
+    // NOTE: compat is intentionally left EMPTY.
+    sp.exec("INSERT INTO parts_fts(parts_fts) VALUES('rebuild')");
+    sp.close();
+
+    const shim = require(path.join(buildDir, 'node_modules', 'expo-sqlite', 'index.js'));
+    const cat = require(path.join(buildDir, 'catalogue.js'));
+    const handle = shim.__wrap(new Database(sparsePath, { readonly: true }));
+    cat.__resetCatalogueForTests();
+    cat.__setCatalogueDbForTests(handle);
+    ok(!!(await cat.openCatalogueDb()), 'sparse-compat fixture opens (0 compat rows, 7 parts)');
+
+    const search = (q, opts) => cat.searchCatalogueSemantic(q, { limit: 30, offset: 0, ...(opts || {}) });
+    const names = (res) => (res.items || []).map((r) => String(r.part.name || ''));
+    const ids = (res) => (res.items || []).map((r) => String(r.part.id));
+
+    const swiftPad = await search('Swift pad');
+    ok((swiftPad.items || []).length > 0, `“Swift pad” is NOT a dead end any more (${(swiftPad.items || []).length} results)`);
+    ok(ids(swiftPad).includes('1'), '“Swift pad” returns the Swift front brake pad');
+    ok(!ids(swiftPad).includes('4'), '“Swift pad” does not return an unrelated diesel filter');
+    ok(names(swiftPad).every((n) => /pad/i.test(n) || /brake/i.test(n)), `“Swift pad” returns brake pads, not random parts (${names(swiftPad).join(' | ')})`);
+    ok((swiftPad.items || []).every((r) => /swift/i.test(`${r.part.fitmentText || ''} ${r.part.name || ''} ${(r.part.compat || []).map((c) => c.model).join(' ')}`)), 'every “Swift pad” hit actually mentions Swift somewhere real');
+
+    const swiftBrakePad = await search('Swift brake pad');
+    ok(ids(swiftBrakePad).includes('1'), '“Swift brake pad” returns the brake pad');
+    ok(!ids(swiftBrakePad).includes('7'), '“Swift brake pad” excludes the wiper (type gate)');
+
+    const desire = await search('Swift desire oil filter');
+    ok(ids(desire).includes('3'), `“Swift desire oil filter” returns the oil filter (typo tolerated) — got ${ids(desire).join(',')}`);
+    ok(!ids(desire).includes('1'), 'the oil-filter query does not return brake pads');
+
+    const typo = await search('brek pad swift');
+    ok(ids(typo).includes('1'), `“brek pad swift” still finds the brake pad — got ${ids(typo).join(',')}`);
+
+    // Explicit filters stay STRICT (a tapped filter is a promise).
+    const strict = await search('pad', { catalogueFilters: { model: 'Creta' } });
+    ok((strict.items || []).length === 0, 'an explicitly tapped model filter with no match returns 0 (never silently relaxed)');
+    ok((strict.notes || []).length > 0, 'and it explains the empty state instead of dead-ending');
+
+    // Vehicle words explain themselves as a ranking boost, not a filter.
+    const boosted = await search('Swift pad');
+    ok(Array.isArray(boosted.notes), 'search always returns a notes array (never undefined)');
+
+    // Merged fit check: text-only EcoSport mounting must not say “no vehicle”.
+    const fitEco = await cat.checkCatalogueFit('6', { make: 'Ford', model: 'EcoSport', year: 2015 });
+    ok(fitEco.verdict === 'fits', `EcoSport mounting fit check says FITS from its fitment text (${fitEco.verdict})`);
+    ok(fitEco.confidence === 'parsed', `and labels the evidence “parsed” (${fitEco.confidence})`);
+    ok(!/no vehicle|No fitment is recorded/i.test(fitEco.reason), 'it never claims no fitment while the text names the car');
+    const fitWrong = await cat.checkCatalogueFit('6', { make: 'Maruti Suzuki', model: 'Swift', year: 2015 });
+    ok(fitWrong.verdict !== 'fits', 'a different car is not a fit');
+    const fitEmpty = await cat.checkCatalogueFit('5', { make: 'Maruti Suzuki', model: 'Swift' });
+    ok(fitEmpty.verdict === 'unknown' || fitEmpty.verdict === 'fits', 'fit check on a text-only part is null-safe');
+
+    // Alternates: '.Box Assy' must never be offered for a real part.
+    const rel = await cat.getCataloguePartRelated('1');
+    ok(Array.isArray(rel), 'related list is an array');
+    ok(!rel.some((r) => /^\./.test(String(r.part.name || ''))), 'no leading-dot junk row is offered as related');
+
+    // Category counts for a car (garage grid) work without any compat rows.
+    const cats = await cat.getBrowseCategories({ make: 'Maruti Suzuki', model: 'Swift' });
+    ok(Array.isArray(cats), 'category counts return an array for a sparse car');
+    ok(cats.every((c) => c.count > 0), 'category rows never carry a 0 count');
+
+    cat.__resetCatalogueForTests();
   }
 
   console.log(`\nTOTAL: ${passes} passed, ${failures} failed`);

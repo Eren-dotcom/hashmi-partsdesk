@@ -18,7 +18,7 @@ import { Decompress } from 'fflate';
 import { getSetting, setSetting } from './db';
 import {
   buildFtsQuery, extractCatalogueTextFilters, extractYearRangesFromText, hasCatalogueFilters,
-  isCodeQuery, isPlaceholderImageUrl, normalizeCatalogueFilters, normalizePartCode, parseCatalogueQuery, parseYearRange, partMatchesFilters,
+  canonicalOrigin, isCodeQuery, isPlaceholderImageUrl, normalizeCatalogueFilters, normalizePartCode, parseCatalogueQuery, parseYearRange, partMatchesFilters,
   rankCatalogueParts, resolveCatalogueFilters, tokenizeText,
   type AppliedCatalogueFilter, type CatalogueFilterInput, type CatalogueFilterState, type CatalogueKnownValues,
   type CataloguePart, type CompatRow, type ParsedQuery, type ScoredPart, type YearRange,
@@ -28,6 +28,15 @@ declare function require(id: string): any;
 import type { LookupDraft } from './lookup';
 import { CatalogueStampBuilder, type CatalogueDocFields } from './vectorSidecar';
 import { availableQuickPartTypes, expandYearRanges, pruneEmpty, sortOptions, type BrowseOption } from './catalogueBrowse';
+import {
+  COMPAT_PAGE_SIZE, MAX_DETAIL_IMAGES, compatPageBounds, compatYearBounds, evaluateFit,
+  normalizeCode, replacementVerdict, vehicleYears,
+  type Capabilities, type FitCheck,
+} from './catalogueDetail';
+import {
+  alternateVerdict, buildCompatibilityEvidence, checkFitWithEvidence, partMatchesTypeGate, partTypeGate, relatedVerdict,
+  type KnownVehicles, type PartTypeGate,
+} from './catalogueEvidence';
 import { clampSearchPageBounds, SEARCH_PAGE_MAX } from './searchWindow';
 import {
   brandSqlVariants, CANONICAL_CATEGORIES, canonicalBrand, canonicalCategory, categoryQuality,
@@ -78,12 +87,26 @@ export interface SchemaMap {
   yearFromCol?: string; yearToCol?: string; fuelCol?: string; hindiAliasCol?: string;
     fuel: string | null; hindiAlias: string | null;
     verifiedRank: string | null; hsn: string | null; unit: string | null;
+    position: string | null;
+    // v1.2.6 rich-detail columns (optional — absent in older catalogue files):
+    origin: string | null; partNumberType: string | null; replacementInterval: string | null;
+    otherPrice: string | null; otherSourceUrl: string | null;
+    manufacturerVerified: string | null; crosscheckSource: string | null; crosscheckStatus: string | null;
+    verificationStatus: string | null; notes: string | null; compatibleModelCount: string | null;
+    sourceCategoryRaw: string | null; fuelApplicability: string | null; yearApplicabilityRaw: string | null;
+    imagesJson: string | null;
+    // Schema-ready only: present when an enrichment import adds them.
+    country: string | null; weight: string | null; dimensions: string | null;
+    manufacturerName: string | null; manufacturerAddress: string | null; warranty: string | null;
   };
   hasFts: boolean;
   /** Standalone-FTS id column when declared; null = external-content FTS (join on rowid). */
   ftsIdColumn?: string | null;
   vehicles: { exists: boolean; id: string | null; make: string | null; model: string | null; year: string | null; yearFrom: string | null; yearTo: string | null; engine: string | null; fuel: string | null };
-  compat: { exists: boolean; part: string | null; vehicle: string | null; year: string | null; yearFrom: string | null; yearTo: string | null };
+  compat: { exists: boolean; part: string | null; vehicle: string | null; year: string | null; yearFrom: string | null; yearTo: string | null; confidence: string | null; fuel: string | null };
+  /** Optional extra tables — a catalogue without them simply hides those
+   *  sections (seller offers, price history). Nothing is ever synthesised. */
+  extras: { offers: boolean; priceHistory: boolean };
 }
 
 let dbHandle: CatalogueDbLike | null = null;
@@ -121,6 +144,30 @@ const PART_ALIASES: Record<keyof SchemaMap['col'], string[]> = {
   verifiedRank: ['verified_rank', 'verified', 'rank_verified'],
   hsn: ['hsn', 'hs_code', 'hsn_code'],
   unit: ['unit', 'uom', 'unit_of_measure'],
+  position: ['position', 'side', 'placement', 'location_on_vehicle'],
+  // ── v1.2.6 rich-detail columns ──
+  origin: ['brand_type_guess', 'brand_type', 'origin', 'part_origin', 'oem_aftermarket'],
+  partNumberType: ['part_number_type', 'part_no_type', 'number_type', 'code_type'],
+  replacementInterval: ['replacement_interval_hint', 'replacement_interval', 'replace_interval', 'service_interval'],
+  otherPrice: ['other_source_price_inr', 'other_source_price', 'alternate_price', 'other_price'],
+  otherSourceUrl: ['other_source_url', 'alternate_source_url', 'other_url', 'alternate_url'],
+  manufacturerVerified: ['manufacturer_verified', 'mfr_verified', 'manufacturer_check'],
+  crosscheckSource: ['crosscheck_source', 'cross_check_source', 'crosschecked_by'],
+  crosscheckStatus: ['crosscheck_status', 'cross_check_status', 'crosscheck_note'],
+  verificationStatus: ['verification_status', 'verify_status', 'verified_status'],
+  notes: ['notes', 'note', 'remarks', 'remark', 'comment'],
+  compatibleModelCount: ['compatible_model_count', 'compat_model_count', 'model_count', 'compatible_models'],
+  sourceCategoryRaw: ['source_category_raw', 'source_category', 'raw_category', 'category_raw'],
+  fuelApplicability: ['fuel_applicability', 'fuel_applicable', 'applicable_fuel'],
+  yearApplicabilityRaw: ['year_applicability_raw', 'year_applicability', 'applicable_years', 'year_raw'],
+  imagesJson: ['images_json', 'image_urls', 'images', 'gallery', 'image_list'],
+  // ── schema-ready (absent from the shipped catalogue; filled by enrichment) ──
+  country: ['country_of_origin', 'country', 'origin_country'],
+  weight: ['weight', 'weight_g', 'weight_grams', 'net_weight'],
+  dimensions: ['dimensions', 'dimension', 'size', 'package_dimensions'],
+  manufacturerName: ['manufacturer_name', 'manufacturer', 'mfr_name'],
+  manufacturerAddress: ['manufacturer_address', 'mfr_address', 'address'],
+  warranty: ['warranty', 'warranty_months', 'warranty_text'],
 };
 
 function pickCol(cols: string[], aliases: string[]): string | null {
@@ -168,9 +215,39 @@ export async function introspectCatalogueSchema(db: CatalogueDbLike): Promise<Sc
     verifiedRank: pickCol(partsCols, PART_ALIASES.verifiedRank),
     hsn: pickCol(partsCols, PART_ALIASES.hsn),
     unit: pickCol(partsCols, PART_ALIASES.unit),
+    position: pickCol(partsCols, PART_ALIASES.position),
+    origin: pickCol(partsCols, PART_ALIASES.origin),
+    partNumberType: pickCol(partsCols, PART_ALIASES.partNumberType),
+    replacementInterval: pickCol(partsCols, PART_ALIASES.replacementInterval),
+    otherPrice: pickCol(partsCols, PART_ALIASES.otherPrice),
+    otherSourceUrl: pickCol(partsCols, PART_ALIASES.otherSourceUrl),
+    manufacturerVerified: pickCol(partsCols, PART_ALIASES.manufacturerVerified),
+    crosscheckSource: pickCol(partsCols, PART_ALIASES.crosscheckSource),
+    crosscheckStatus: pickCol(partsCols, PART_ALIASES.crosscheckStatus),
+    verificationStatus: pickCol(partsCols, PART_ALIASES.verificationStatus),
+    notes: pickCol(partsCols, PART_ALIASES.notes),
+    compatibleModelCount: pickCol(partsCols, PART_ALIASES.compatibleModelCount),
+    sourceCategoryRaw: pickCol(partsCols, PART_ALIASES.sourceCategoryRaw),
+    fuelApplicability: pickCol(partsCols, PART_ALIASES.fuelApplicability),
+    yearApplicabilityRaw: pickCol(partsCols, PART_ALIASES.yearApplicabilityRaw),
+    imagesJson: pickCol(partsCols, PART_ALIASES.imagesJson),
+    country: pickCol(partsCols, PART_ALIASES.country),
+    weight: pickCol(partsCols, PART_ALIASES.weight),
+    dimensions: pickCol(partsCols, PART_ALIASES.dimensions),
+    manufacturerName: pickCol(partsCols, PART_ALIASES.manufacturerName),
+    manufacturerAddress: pickCol(partsCols, PART_ALIASES.manufacturerAddress),
+    warranty: pickCol(partsCols, PART_ALIASES.warranty),
   };
   const vehiclesCols = await tableCols('vehicles');
   const compatCols = await tableCols('compat');
+  const hasTable = async (t: string): Promise<boolean> => {
+    try {
+      const row = await db.getFirstAsync<{ n?: number }>(
+        `SELECT COUNT(*) AS n FROM sqlite_master WHERE type IN ('table','view') AND name = ?`, [t],
+      );
+      return Number(row?.n || 0) > 0;
+    } catch { return false; }
+  };
   let hasFts = false;
   let ftsIdColumn: string | null = null;
   try {
@@ -213,6 +290,14 @@ export async function introspectCatalogueSchema(db: CatalogueDbLike): Promise<Sc
       year: pickCol(compatCols, ['year', 'years', 'year_range', 'model_year']),
       yearFrom: pickCol(compatCols, ['year_from', 'from_year', 'start_year', 'year_start']),
       yearTo: pickCol(compatCols, ['year_to', 'to_year', 'end_year', 'year_end']),
+      confidence: pickCol(compatCols, ['confidence', 'score', 'match_confidence']),
+      fuel: pickCol(compatCols, ['fuel', 'fuel_type', 'applicable_fuel']),
+    },
+    // Optional tables (schema-ready): a catalogue without them hides the
+    // seller-offers and price-history sections entirely.
+    extras: {
+      offers: await hasTable('offers') || await hasTable('part_offers') || await hasTable('seller_offers'),
+      priceHistory: await hasTable('price_history') || await hasTable('part_price_history') || await hasTable('price_history_daily'),
     },
   };
 }
@@ -253,7 +338,56 @@ function mapPartRow(r: RawPartRow): CataloguePart {
     description: asStr(r.description),
     fitModels: [],
     fitMakes: [],
+    // ── v1.2.6 rich-detail fields (empty string / 0 when the column is absent) ──
+    origin: asStr(r.sel_origin),
+    partNumberType: asStr(r.sel_pn_type),
+    replacementInterval: asStr(r.sel_replace),
+    otherPrice: toMoney(r.sel_other_price),
+    otherSourceUrl: asStr(r.sel_other_url),
+    manufacturerVerified: asStr(r.sel_mfr_verified),
+    crosscheckSource: asStr(r.sel_crosscheck_src),
+    crosscheckStatus: asStr(r.sel_crosscheck_status),
+    verificationStatus: asStr(r.sel_verification),
+    notes: asStr(r.sel_notes),
+    compatibleModelCount: Math.max(0, Math.floor(Number(r.sel_compat_count) || 0)),
+    sourceCategoryRaw: asStr(r.sel_source_category),
+    fuelApplicability: asStr(r.sel_fuel_applicability),
+    yearApplicabilityRaw: asStr(r.sel_year_raw),
+    position: asStr(r.sel_position),
+    images: parseImageList(r.sel_images),
+    country: asStr(r.sel_country),
+    weight: asStr(r.sel_weight),
+    dimensions: asStr(r.sel_dimensions),
+    manufacturerName: asStr(r.sel_mfr_name),
+    manufacturerAddress: asStr(r.sel_mfr_address),
+    warranty: asStr(r.sel_warranty),
   };
+}
+
+/**
+ * Multi-image support: an explicit JSON array column, a pipe/comma separated
+ * string, or nothing at all. Real http(s) URLs only, de-duplicated, capped at
+ * MAX_DETAIL_IMAGES — a corrupt value can never crash the screen.
+ */
+function parseImageList(v: unknown): string[] {
+  const raw = asStr(v).trim();
+  if (!raw) return [];
+  let parts: string[] = [];
+  if (raw.startsWith('[')) {
+    try {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) parts = arr.map((x) => asStr(x));
+    } catch { parts = []; }
+  }
+  if (!parts.length) parts = raw.split(/[|,]/).map((x) => x.trim().replace(/^["'[]+|["'\]]+$/g, ''));
+  const out: string[] = [];
+  for (const p of parts) {
+    const t = p.trim();
+    if (!/^https?:\/\//i.test(t)) continue;
+    if (!out.includes(t)) out.push(t);
+    if (out.length >= MAX_DETAIL_IMAGES) break;
+  }
+  return out;
 }
 
 function partSelectList(s: SchemaMap): string {
@@ -283,6 +417,30 @@ function partSelectList(s: SchemaMap): string {
     f(s.col.verifiedRank, 'sel_verified_rank', '0'),
     f(s.col.hsn, 'sel_hsn'),
     f(s.col.unit, 'sel_unit'),
+    f(s.col.position, 'sel_position'),
+    // v1.2.6 rich-detail columns — every one degrades to '' / 0 when absent,
+    // so an OLD catalogue file (no such columns) maps exactly as before.
+    f(s.col.origin, 'sel_origin'),
+    f(s.col.partNumberType, 'sel_pn_type'),
+    f(s.col.replacementInterval, 'sel_replace'),
+    f(s.col.otherPrice, 'sel_other_price', '0'),
+    f(s.col.otherSourceUrl, 'sel_other_url'),
+    f(s.col.manufacturerVerified, 'sel_mfr_verified'),
+    f(s.col.crosscheckSource, 'sel_crosscheck_src'),
+    f(s.col.crosscheckStatus, 'sel_crosscheck_status'),
+    f(s.col.verificationStatus, 'sel_verification'),
+    f(s.col.notes, 'sel_notes'),
+    f(s.col.compatibleModelCount, 'sel_compat_count', '0'),
+    f(s.col.sourceCategoryRaw, 'sel_source_category'),
+    f(s.col.fuelApplicability, 'sel_fuel_applicability'),
+    f(s.col.yearApplicabilityRaw, 'sel_year_raw'),
+    f(s.col.imagesJson, 'sel_images'),
+    f(s.col.country, 'sel_country'),
+    f(s.col.weight, 'sel_weight'),
+    f(s.col.dimensions, 'sel_dimensions'),
+    f(s.col.manufacturerName, 'sel_mfr_name'),
+    f(s.col.manufacturerAddress, 'sel_mfr_address'),
+    f(s.col.warranty, 'sel_warranty'),
   ].join(', ');
 }
 
@@ -771,6 +929,9 @@ export interface CatalogueSearchResult {
   parsed: ParsedQuery;
   appliedFilters: CatalogueFilterState;
   chips: AppliedCatalogueFilter[];
+  /** v1.2.7: plain-English notes about relaxation ("vehicle used to rank, not
+   *  filter"). Empty in the normal case. */
+  notes?: string[];
 }
 
 // Text search materialises a BOUNDED candidate pool, ranks it in JS and then
@@ -1092,7 +1253,10 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       // token AND across name/brand/OEM/part-number columns.
       const likeWhere = [...where];
       const likeParams = [...params];
-      const searchCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode, sch.col.hindiAlias].filter(Boolean) as string[];
+      // v1.2.7: fitment text joins the searched columns. Compat covers only
+      // ~24.7% of parts, so a "Swift pad" query MUST be able to match a pad
+      // whose vehicle is written in its fitment text and nowhere else.
+      const searchCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode, sch.col.hindiAlias, sch.col.fitmentText].filter(Boolean) as string[];
       const tokens = parsed.partTokens.length ? parsed.partTokens : tokenizeText(query);
       for (const t of tokens) {
         if (searchCols.length) {
@@ -1116,7 +1280,7 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     if (rows.length < 3 && (parsed.partTokens.length || rawParsed.vehicleModel || rawParsed.vehicleMake)) {
       const poolClauses: string[] = [];
       const poolParams: unknown[] = [];
-      const poolCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode].filter(Boolean) as string[];
+      const poolCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode, sch.col.fitmentText].filter(Boolean) as string[];
       for (const t of parsed.partTokens) {
         if (t.length < 3 || !poolCols.length) continue;
         poolClauses.push(`(${poolCols.map((c) => `${qi(c)} LIKE ?`).join(' OR ')})`);
@@ -1189,13 +1353,44 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       }));
     }
 
-    // Authoritative shared filter check (explicit + text-parsed, AND across
-    // Year / Type / Model / Part brand / Vehicle brand).
-    if (hasCatalogueFilters(filters)) {
-      // Text search: a vehicle selection narrows/boosts but never hides rows
-      // whose fitment was never recorded (allowUnknownFitment). Browse paths
-      // stay strict so vehicle category lists are not polluted.
-      ranked = ranked.filter((r) => partMatchesFilters(r.part, filters, { allowUnknownFitment: true }));
+    // ── v1.2.7 SEARCH PROTOCOL ────────────────────────────────────────────
+    // Words parsed OUT OF THE QUERY (vehicle make/model, brand) are a RANKING
+    // BOOST, never a hard gate. Only filters the user actually tapped
+    // (`explicit`) may narrow the result set — that is what made “Swift pad”
+    // return ZERO: the parsed vehicle became an AND filter and the sparse
+    // compat table (~24.7%) hid every pad documented only in fitment text.
+    const notes: string[] = [];
+    const gateFilters: CatalogueFilterState = { ...explicit };
+    const textDerived = merged.chips.filter((c) => c.source === 'text').map((c) => String(c.value || ''));
+    if (textDerived.length) {
+      notes.push(`“${textDerived.join('”, “')}” from your words is used to rank, not to filter.`);
+    }
+    if (hasCatalogueFilters(gateFilters)) {
+      // Explicit filters stay strict, but unknown-fitment rows are still shown
+      // during TEXT search (the UI labels them “Fitment not recorded”).
+      const gated = ranked.filter((r) => partMatchesFilters(r.part, gateFilters, { allowUnknownFitment: true }));
+      ranked = gated;
+      // A tapped filter is a promise: it is never silently relaxed (that would
+      // show a Swift owner Kia parts). We explain the empty state instead of
+      // dead-ending, and the chips stay visible so one tap clears it.
+      if (!ranked.length && (query || '').trim()) {
+        const tapped = merged.chips.filter((c) => c.source !== 'text').map((c) => String(c.value || ''));
+        notes.push(
+          tapped.length
+            ? `No part matched “${query.trim()}” with your ${tapped.join(' + ')} filter — clear it to search the whole catalogue.`
+            : `No part matched “${query.trim()}”.`,
+        );
+      }
+    }
+
+    // PART-TYPE GATE (mandatory): if the words name a part type (“pad”,
+    // “oil filter”, “mounting”), results must be that type. If nothing is that
+    // type, fall back to the best text matches and SAY so — never a dead 0.
+    const typeGate: PartTypeGate | null = partTypeGate(query || '');
+    if (typeGate && ranked.length) {
+      const typed = ranked.filter((r) => partMatchesTypeGate(r.part, typeGate));
+      if (typed.length) ranked = typed;
+      else notes.push(`Nothing in the catalogue is filed as “${typeGate.type}” for those words — showing the closest parts instead.`);
     }
 
     // v1.2.5: cut ONE page (≤30 rows) out of the ranked pool and do all the
@@ -1232,7 +1427,10 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     // `total` is the size of that pool — NOT a claim about the 106k-row
     // catalogue. The UI labels it honestly ("top matches") instead of
     // pretending it scanned everything.
-    return { total: ranked.length, totalIsCandidatePool: true, items: pageItems, parsed, appliedFilters: filters, chips: merged.chips };
+    return {
+      total: ranked.length, totalIsCandidatePool: true, items: pageItems, parsed,
+      appliedFilters: filters, chips: merged.chips, notes,
+    };
   } catch {
     return empty;
   }
@@ -1600,6 +1798,10 @@ export interface CatalogueFacets {
   years: number[];
   /** Distinct fuel values recorded on parts (sparse; empty when absent). */
   fuels: string[];
+  /** v1.2.6: origin buckets actually present ('Genuine OEM' / 'Aftermarket').
+   *  Empty when the catalogue has no brand_type column or no recognised value
+   *  — the Origin filter then stays hidden instead of offering dead chips. */
+  origins?: string[];
 }
 
 export async function getCatalogueFacets(): Promise<CatalogueFacets> {
@@ -1683,8 +1885,21 @@ export async function getCatalogueFacets(): Promise<CatalogueFacets> {
   const years = Array.from(yearSet).sort((a, b) => a - b);
 
   const fuels = sch.col.fuel ? await distinct('parts', sch.col.fuel, 50) : [];
+  // v1.2.6: origin buckets from parts.brand_type_guess (only real values).
+  const origins: string[] = [];
+  if (sch.col.origin) {
+    try {
+      const rows = await db.getAllAsync<{ v: string }>(
+        `SELECT DISTINCT ${qi(sch.col.origin)} AS v FROM parts WHERE ${qi(sch.col.origin)} IS NOT NULL AND ${qi(sch.col.origin)} <> '' LIMIT 40`,
+      );
+      for (const r of rows || []) {
+        const c = canonicalOrigin(asStr(r.v));
+        if (c && !origins.includes(c)) origins.push(c);
+      }
+    } catch { /* origin facet is best-effort */ }
+  }
   const out: CatalogueFacets = {
-    categories, types, brands, partBrands: brands, makes, vehicleBrands: makes, models, years, fuels,
+    categories, types, brands, partBrands: brands, makes, vehicleBrands: makes, models, years, fuels, origins,
   };
   facetsCache = out;
   try {
@@ -1800,14 +2015,20 @@ export async function getCataloguePartRelated(id: string, limit: number = DETAIL
     const part = mapPartRow(rows[0]);
     const similar: CatalogueSimilar[] = [];
     const seen = new Set<string>([part.id]);
+    // v1.2.7 STRICTNESS: a candidate must pass `relatedVerdict` — same OEM /
+    // part number, or the same standard part type (with an honest label) — and
+    // junk-named rows ('.Box Assy', '.Cap ₹8', mascots) are dropped here too, so
+    // no screen can ever render them as related.
     const pushSimilar = (list: CataloguePart[], why: string) => {
       for (const p of list) {
         if (similar.length >= cap) return;
         if (seen.has(p.id)) continue;
         seen.add(p.id);
+        const verdict = relatedVerdict(part, p);
+        if (!verdict.ok) continue;
         const w = p.brand && part.brand && normalizePartCode(p.brand) !== normalizePartCode(part.brand)
-          ? `${why} · alternate brand`
-          : why;
+          ? `${verdict.label || why} · alternate brand`
+          : (verdict.label || why);
         similar.push({ part: p, why: w });
       }
     };
@@ -1841,6 +2062,398 @@ export async function getCataloguePartRelated(id: string, limit: number = DETAIL
   } catch {
     return [];
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// v1.2.6 RICH DETAIL — replacements, paged compatibility, fit check, vehicle
+// picker options and catalogue capabilities.
+//
+// Every query below is LIMITed and is called AFTER the detail has painted
+// (the screen defers them), so opening a part still reads ≤ 33 rows.
+// Strict matching is enforced by the pure helpers in ./catalogueDetail, not
+// here — this layer only supplies bounded candidates.
+// ══════════════════════════════════════════════════════════════════════════
+
+/** Strongest-evidence replacement rows shown per part. */
+export const DETAIL_REPLACEMENT_LIMIT = 10;
+/** Candidate parts read per replacement path (2 paths → ≤ 60 rows total). */
+export const REPLACEMENT_CANDIDATE_CAP = 30;
+
+export interface CatalogueReplacement {
+  part: CataloguePart;
+  /** Plain-English reason this is a genuine alternative. */
+  reason: string;
+  kind: 'same_oem' | 'same_type_shared_fitment';
+}
+
+const compatSelect = (sch: SchemaMap) => {
+  const vid = sch.vehicles.id || 'rowid';
+  const expr = (c: string | null) => (c ? `v.${qi(c)}` : "''");
+  const cexpr = (c: string | null) => (c ? `c.${qi(c)}` : "''");
+  return {
+    vid,
+    sql: `SELECT ${expr(sch.vehicles.make)} AS make, ${expr(sch.vehicles.model)} AS model, ${expr(sch.vehicles.year)} AS year, ${expr(sch.vehicles.yearFrom)} AS year_from, ${expr(sch.vehicles.yearTo)} AS year_to, ${cexpr(sch.compat.year)} AS cyear, ${cexpr(sch.compat.yearFrom)} AS cyear_from, ${cexpr(sch.compat.yearTo)} AS cyear_to, ${expr(sch.vehicles.engine)} AS engine, ${expr(sch.vehicles.fuel)} AS fuel, ${cexpr(sch.compat.confidence)} AS confidence, ${cexpr(sch.compat.fuel)} AS cfuel
+       FROM compat c JOIN vehicles v ON v.${qi(vid)} = c.${qi(sch.compat.vehicle as string)}`,
+  };
+};
+
+function mapCompatRow(r: RawPartRow): CompatRow {
+  const conf = Number(r.confidence);
+  return {
+    make: asStr(r.make), model: asStr(r.model),
+    year: asStr(r.year) || asStr(r.cyear),
+    engine: asStr(r.engine),
+    fuel: asStr(r.fuel) || asStr(r.cfuel),
+    yearFrom: asStr(r.year_from) || asStr(r.cyear_from) || undefined,
+    yearTo: asStr(r.year_to) || asStr(r.cyear_to) || undefined,
+    confidence: Number.isFinite(conf) && conf > 0 ? conf : undefined,
+  };
+}
+
+/** Which optional columns/tables this catalogue file actually has. */
+export async function getCatalogueCapabilities(): Promise<Capabilities> {
+  const opened = await openCatalogueDb();
+  if (!opened) return { hasOffers: false, hasPriceHistory: false, hasMultiImages: false, optionalColumns: [] };
+  const { schema: sch } = opened;
+  const optionalColumns: string[] = [];
+  const map: [keyof SchemaMap['col'], string][] = [
+    ['origin', 'origin'], ['partNumberType', 'part_number_type'], ['replacementInterval', 'replacement_interval_hint'],
+    ['otherPrice', 'other_source_price_inr'], ['otherSourceUrl', 'other_source_url'],
+    ['manufacturerVerified', 'manufacturer_verified'], ['crosscheckSource', 'crosscheck_source'],
+    ['crosscheckStatus', 'crosscheck_status'], ['verificationStatus', 'verification_status'],
+    ['notes', 'notes'], ['compatibleModelCount', 'compatible_model_count'],
+    ['sourceCategoryRaw', 'source_category_raw'], ['fuelApplicability', 'fuel_applicability'],
+    ['yearApplicabilityRaw', 'year_applicability_raw'], ['position', 'position'],
+    ['country', 'country_of_origin'], ['weight', 'weight'], ['dimensions', 'dimensions'],
+    ['manufacturerName', 'manufacturer_name'], ['manufacturerAddress', 'manufacturer_address'],
+    ['warranty', 'warranty'],
+  ];
+  for (const [key, label] of map) if (sch.col[key]) optionalColumns.push(label);
+  return {
+    hasOffers: sch.extras.offers,
+    hasPriceHistory: sch.extras.priceHistory,
+    hasMultiImages: !!sch.col.imagesJson,
+    optionalColumns,
+  };
+}
+
+/**
+ * REPLACEMENTS / ALTERNATE BRANDS — strict, bounded, each with a reason.
+ *
+ * Two bounded candidate paths, both LIMITed:
+ *   1. same OEM number (normalised: case/dash/space-insensitive)  → ≤30 rows
+ *   2. parts sharing a real fitment row with this part             → ≤30 rows
+ * Candidates are then filtered by the strict matcher in ./catalogueDetail,
+ * which additionally requires the same part type for path 2. Same-category
+ * rows with no shared code and no shared fitment are REJECTED: they are
+ * "related parts", not replacements.
+ */
+export async function getCatalogueReplacements(id: string, cap: number = DETAIL_REPLACEMENT_LIMIT): Promise<CatalogueReplacement[]> {
+  const partId = (id || '').trim();
+  const limit = Math.max(1, Math.min(DETAIL_REPLACEMENT_LIMIT, Math.floor(Number(cap) || DETAIL_REPLACEMENT_LIMIT)));
+  if (!partId) return [];
+  const opened = await openCatalogueDb();
+  if (!opened) return [];
+  const { db, schema: sch } = opened;
+  const idExpr = sch.col.id ? qi(sch.col.id) : 'rowid';
+  try {
+    const base = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [partId],
+    );
+    if (!base || !base.length) return [];
+    const part = mapPartRow(base[0]);
+    const candidates: CataloguePart[] = [];
+    const seen = new Set<string>([part.id]);
+
+    // Path 1 — exact same OEM number.
+    const oemNorm = normalizeCode(part.oem);
+    if (oemNorm.length >= 4 && sch.col.oem) {
+      try {
+        const rows = await db.getAllAsync<RawPartRow>(
+          `SELECT ${partSelectList(sch)} FROM parts WHERE ${normExpr(sch.col.oem as string)} = ? AND ${idExpr} <> ? LIMIT ${REPLACEMENT_CANDIDATE_CAP}`,
+          [oemNorm, partId],
+        );
+        for (const r of rows || []) {
+          const p = mapPartRow(r);
+          if (seen.has(p.id)) continue;
+          seen.add(p.id);
+          candidates.push(p);
+        }
+      } catch { /* best effort */ }
+    }
+
+    // Path 2 — parts sharing at least one real fitment row (bounded: ≤60 rows,
+    // then ≤30 parts). The shared make/model is read in the SAME bounded query
+    // so the strict matcher can verify “same type + shared fitment” without a
+    // per-candidate lookup.
+    const sharedModels = new Map<string, string[]>();
+    if (sch.compat.exists && sch.compat.part && sch.compat.vehicle && sch.vehicles.exists) {
+      try {
+        const vMake = sch.vehicles.make ? `v.${qi(sch.vehicles.make)}` : "''";
+        const vModel = sch.vehicles.model ? `v.${qi(sch.vehicles.model)}` : "''";
+        const shared = await db.getAllAsync<{ pid: string; make: string; model: string }>(
+          `SELECT c2.${qi(sch.compat.part as string)} AS pid, ${vMake} AS make, ${vModel} AS model
+             FROM compat c1
+             JOIN compat c2 ON c2.${qi(sch.compat.vehicle as string)} = c1.${qi(sch.compat.vehicle as string)}
+             JOIN vehicles v ON v.${qi(sch.vehicles.id || 'rowid')} = c1.${qi(sch.compat.vehicle as string)}
+            WHERE c1.${qi(sch.compat.part as string)} = ? AND c2.${qi(sch.compat.part as string)} <> ?
+            LIMIT ${REPLACEMENT_CANDIDATE_CAP * 2}`,
+          [partId, partId],
+        );
+        for (const r of shared || []) {
+          const pid = asStr(r.pid);
+          if (!pid || seen.has(pid)) continue;
+          const models = sharedModels.get(pid) || [];
+          const m = asStr(r.model);
+          if (m && !models.includes(m)) models.push(m);
+          sharedModels.set(pid, models);
+        }
+        const ids = [...sharedModels.keys()].slice(0, REPLACEMENT_CANDIDATE_CAP);
+        if (ids.length) {
+          const placeholders = ids.map(() => '?').join(',');
+          const rows = await db.getAllAsync<RawPartRow>(
+            `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} IN (${placeholders}) LIMIT ${REPLACEMENT_CANDIDATE_CAP}`,
+            ids,
+          );
+          for (const r of rows || []) {
+            const p = mapPartRow(r);
+            if (seen.has(p.id)) continue;
+            seen.add(p.id);
+            // The fitment that proved the link — used by the strict matcher.
+            p.fitModels = sharedModels.get(p.id) || [];
+            candidates.push(p);
+          }
+        }
+      } catch { /* best effort */ }
+    }
+
+    // Fitment models matter for path 2's shared-model rule.
+    if (sch.compat.exists && sch.compat.part && sch.compat.vehicle && sch.vehicles.exists) {
+      try {
+        const cs = compatSelect(sch);
+        const rows = await db.getAllAsync<RawPartRow>(
+          `${cs.sql} WHERE c.${qi(sch.compat.part)} = ? LIMIT ${DETAIL_COMPAT_LIMIT}`, [partId],
+        );
+        part.compat = (rows || []).map(mapCompatRow);
+        for (const c of part.compat) {
+          if (c.model && !part.fitModels.includes(c.model)) part.fitModels.push(c.model);
+          if (c.make && !part.fitMakes.includes(c.make)) part.fitMakes.push(c.make);
+        }
+      } catch { /* best effort */ }
+    }
+
+    const out: CatalogueReplacement[] = [];
+    for (const cand of candidates) {
+      if (out.length >= limit) break;
+      // v1.2.7: `alternateVerdict` is the strict rule set — same OEM/part number
+      // across brands, or the same standard part type AND a shared vehicle
+      // (from compat rows OR the fitment text). Junk names are rejected before
+      // any of that is even considered.
+      // The shared-fitment proof comes from the bounded compat join above; feed
+      // it to the matcher as compatibility rows so “same type + same car” can be
+      // verified without a per-candidate query.
+      const candForVerdict: Partial<CataloguePart> = (!cand.compat || !cand.compat.length) && cand.fitModels.length
+        ? { ...cand, compat: cand.fitModels.map((m) => ({ make: part.fitMakes[0] || '', model: m } as CompatRow)) }
+        : cand;
+      const v = alternateVerdict(part, candForVerdict);
+      if (!v.ok) continue;
+      out.push({
+        part: { ...cand, fitModels: cand.fitModels.length ? cand.fitModels : part.fitModels, fitMakes: cand.fitMakes.length ? cand.fitMakes : part.fitMakes },
+        reason: v.label,
+        kind: v.reason === 'same_code' ? 'same_oem' : 'same_type_shared_fitment',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export interface CompatPage {
+  rows: CompatRow[];
+  offset: number;
+  limit: number;
+  /** Total compatibility rows for this part (COUNT only — never the rows). */
+  total: number;
+  hasMore: boolean;
+}
+
+/**
+ * Paged full compatibility list. One page = ≤40 rows (default 20) plus a
+ * COUNT. "View more" asks for the next page; nothing ever loads thousands of
+ * rows on open.
+ */
+export async function getCatalogueCompatibilityPage(id: string, offset = 0, limit: number = COMPAT_PAGE_SIZE): Promise<CompatPage> {
+  const partId = (id || '').trim();
+  const b = compatPageBounds(offset, limit);
+  const empty: CompatPage = { rows: [], offset: b.offset, limit: b.limit, total: 0, hasMore: false };
+  if (!partId) return empty;
+  const opened = await openCatalogueDb();
+  if (!opened) return empty;
+  const { db, schema: sch } = opened;
+  if (!sch.compat.exists || !sch.compat.part || !sch.compat.vehicle || !sch.vehicles.exists) return empty;
+  try {
+    const cs = compatSelect(sch);
+    const partCol = qi(sch.compat.part);
+    const rows = await db.getAllAsync<RawPartRow>(
+      `${cs.sql} WHERE c.${partCol} = ? ORDER BY make COLLATE NOCASE, model COLLATE NOCASE, year LIMIT ${b.limit} OFFSET ${b.offset}`,
+      [partId],
+    );
+    let total = 0;
+    try {
+      const c = await db.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM compat WHERE ${partCol} = ?`, [partId]);
+      total = Number(c?.n || 0);
+    } catch { total = b.offset + (rows || []).length; }
+    return {
+      rows: (rows || []).map(mapCompatRow),
+      offset: b.offset,
+      limit: b.limit,
+      total,
+      hasMore: b.offset + (rows || []).length < total,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * "Check compatibility" — does this part fit the chosen vehicle?
+ * Reads ≤6 compatibility rows for that make/model (bounded) and answers
+ * fits / does-not-fit / not-enough-data from real rows only.
+ */
+export async function checkCatalogueFit(
+  id: string,
+  vehicle: { make?: string; model?: string; year?: number | string },
+): Promise<FitCheck> {
+  const partId = (id || '').trim();
+  const none: FitCheck = { verdict: 'unknown', text: 'Not enough data to say', reason: 'Catalogue not available on this phone.', matched: [] };
+  if (!partId) return { ...none, reason: 'No part selected.' };
+  const opened = await openCatalogueDb();
+  if (!opened) return none;
+  const { db, schema: sch } = opened;
+  if (!sch.compat.exists || !sch.compat.part || !sch.compat.vehicle || !sch.vehicles.exists) {
+    return { ...none, reason: 'This catalogue has no compatibility table, so fitment cannot be confirmed.' };
+  }
+  const make = String(vehicle && vehicle.make ? vehicle.make : '').trim();
+  const model = String(vehicle && vehicle.model ? vehicle.model : '').trim();
+  try {
+    const cs = compatSelect(sch);
+    const where = [
+      `c.${qi(sch.compat.part)} = ?`,
+      make && sch.vehicles.make ? `v.${qi(sch.vehicles.make)} = ? COLLATE NOCASE` : '',
+      model && sch.vehicles.model ? `v.${qi(sch.vehicles.model)} = ? COLLATE NOCASE` : '',
+    ].filter(Boolean).join(' AND ');
+    const params: unknown[] = [partId];
+    if (make && sch.vehicles.make) params.push(make);
+    if (model && sch.vehicles.model) params.push(model);
+    const rows = await db.getAllAsync<RawPartRow>(`${cs.sql} WHERE ${where} LIMIT 6`, params);
+    const strict = evaluateFit((rows || []).map(mapCompatRow), vehicle);
+    if (strict.verdict !== 'unknown') return strict;
+
+    // ── v1.2.7: MERGED EVIDENCE ────────────────────────────────────────────
+    // Compat covers ~24.7% of the catalogue. When it has nothing, the fitment
+    // TEXT and the part title still say plenty (“Ford EcoSport 2013-2019”), and
+    // the old check answered “no vehicle recorded” while the screen showed exactly
+    // that text. Read the text columns (one bounded row) and decide on the merged
+    // evidence — labelled with how confident we are.
+  } catch {
+    return { ...none, reason: 'The catalogue could not be read for this vehicle.' };
+  }
+  // Text fallback lives outside the compat try-block so a missing text column
+  // (old catalogue) can never break the compat path above.
+  try {
+    return await fitFromTextEvidence(db, sch, partId, vehicle, none);
+  } catch {
+    return { ...none, reason: 'The catalogue could not be read for this vehicle.' };
+  }
+}
+
+/** Fitment-text / title evidence for the fit check (bounded, one row). */
+async function fitFromTextEvidence(
+  db: CatalogueDbLike,
+  sch: SchemaMap,
+  partId: string,
+  vehicle: { make?: string; model?: string; year?: number | string },
+  none: FitCheck,
+): Promise<FitCheck> {
+  const cols: string[] = [qi(sch.col.id || 'id')];
+  if (sch.col.name) cols.push(qi(sch.col.name));
+  if (sch.col.fitmentText) cols.push(qi(sch.col.fitmentText));
+  if (sch.col.description) cols.push(qi(sch.col.description));
+  if (sch.col.category) cols.push(qi(sch.col.category));
+  if (sch.col.fuel) cols.push(qi(sch.col.fuel));
+  const row = await db.getFirstAsync<Record<string, unknown>>(
+    `SELECT ${cols.join(', ')} FROM ${qi('parts')} WHERE ${qi(sch.col.id || 'id')} = ? LIMIT 1`,
+    [partId],
+  );
+  if (!row) return none;
+  const textOf = (c?: string | null) => (c ? String((row as Record<string, unknown>)[c] ?? '') : '');
+  const evidence = buildCompatibilityEvidence({
+    name: textOf(sch.col.name),
+    fitmentText: textOf(sch.col.fitmentText),
+    description: textOf(sch.col.description),
+    category: textOf(sch.col.category),
+    fuel: textOf(sch.col.fuel),
+    compat: [],
+  }, null);
+  const fit = checkFitWithEvidence(evidence, vehicle);
+  return {
+    verdict: fit.verdict,
+    text: fit.text,
+    reason: fit.reason,
+    matched: fit.matched.map((e) => ({
+      make: e.make, model: e.model,
+      year: e.yearFrom ?? undefined,
+      yearFrom: e.yearFrom ?? undefined,
+      yearTo: e.yearTo ?? undefined,
+      fuel: e.fuel || undefined,
+    })) as unknown as FitCheck['matched'],
+    // Confidence travels with the verdict so the UI can label it honestly.
+    confidence: fit.confidence ?? undefined,
+  } as FitCheck;
+}
+
+/** Distinct vehicle makes for the compatibility picker (bounded). */
+export async function getCatalogueVehicleMakes(): Promise<string[]> {
+  const opened = await openCatalogueDb();
+  if (!opened) return [];
+  const { db, schema: sch } = opened;
+  if (!sch.vehicles.exists || !sch.vehicles.make) return [];
+  try {
+    const rows = await db.getAllAsync<{ v: string }>(
+      `SELECT DISTINCT ${qi(sch.vehicles.make)} AS v FROM vehicles WHERE ${qi(sch.vehicles.make)} IS NOT NULL AND ${qi(sch.vehicles.make)} <> '' ORDER BY 1 LIMIT 200`,
+    );
+    return (rows || []).map((r) => asStr(r.v)).filter(Boolean);
+  } catch { return []; }
+}
+
+/** Model options for a make (bounded, from the real vehicles table). */
+export async function getCatalogueModelsForVehicleMake(make: string): Promise<string[]> {
+  return getCatalogueModelsForMake(make);
+}
+
+/** Year options for a make+model, from real year bounds. */
+export async function getCatalogueYearsForModel(make: string, model: string): Promise<number[]> {
+  const opened = await openCatalogueDb();
+  if (!opened) return [];
+  const { db, schema: sch } = opened;
+  if (!sch.vehicles.exists || !sch.vehicles.make || !sch.vehicles.model) return [];
+  try {
+    const cols = [sch.vehicles.year, sch.vehicles.yearFrom, sch.vehicles.yearTo]
+      .filter((c): c is string => !!c)
+      .map((c) => `${qi(c)} AS ${qi(c)}`);
+    if (!cols.length) return [];
+    const rows = await db.getAllAsync<Record<string, unknown>>(
+      `SELECT ${cols.join(', ')} FROM vehicles WHERE ${qi(sch.vehicles.make)} = ? COLLATE NOCASE AND ${qi(sch.vehicles.model)} = ? COLLATE NOCASE LIMIT 40`,
+      [make, model],
+    );
+    const norm2 = (rows || []).map((r) => ({
+      year: sch.vehicles.year ? r[sch.vehicles.year] : undefined,
+      yearFrom: sch.vehicles.yearFrom ? r[sch.vehicles.yearFrom] : undefined,
+      yearTo: sch.vehicles.yearTo ? r[sch.vehicles.yearTo] : undefined,
+    }));
+    return vehicleYears(norm2);
+  } catch { return []; }
 }
 
 // ── Tabs-based inventory label helper ─────────────────────────────────────────

@@ -1,0 +1,20 @@
+{
+  "domains": [
+    {
+      "domain": "127.0.0.1",
+      "enabled": true,
+      "tos_verified": true,
+      "robots_verified": true,
+      "tos_checked_on": "2026-12-01",
+      "contact": "demo@example.invalid",
+      "allowed_paths": [
+        "/pages/supplier-page.html"
+      ],
+      "search_url_template": "http://127.0.0.1:8777/pages/supplier-page.html",
+      "max_requests_per_min": 30,
+      "attribution_required": true,
+      "attribution_template": "Image from {source_page_url} (supplier: {domain}, part {part})",
+      "notes": "Demo only. In production this rule requires a real ToS review and re-verification."
+    }
+  ]
+}

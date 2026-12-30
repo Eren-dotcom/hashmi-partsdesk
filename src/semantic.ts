@@ -23,6 +23,8 @@ export interface CompatRow {
   /** Separate production-year bounds when the catalogue stores them split. */
   yearFrom?: string;
   yearTo?: string;
+  /** compat.confidence when the catalogue records it (fraction or percent). */
+  confidence?: number;
 }
 
 export interface CataloguePart {
@@ -65,6 +67,57 @@ export interface CataloguePart {
   /** Make names this part fits. */
   fitMakes: string[];
   compat?: CompatRow[];
+
+  // ── v1.2.6 rich-detail fields ─────────────────────────────────────────────
+  // Every one of these is OPTIONAL and comes from a real catalogue column when
+  // that column exists. Absent / empty means the section is hidden — nothing
+  // here is ever invented, and old catalogue files without the columns simply
+  // leave them undefined.
+  /** parts.brand_type_guess → 'Genuine OEM' | 'Aftermarket' | raw text. '' = unknown. */
+  origin?: string;
+  /** parts.part_number_type (e.g. OE / aftermarket pattern). */
+  partNumberType?: string;
+  /** parts.replacement_interval_hint — free text as supplied by the catalogue. */
+  replacementInterval?: string;
+  /** parts.other_source_price_inr — a second listing's price (0 = absent). */
+  otherPrice?: number;
+  /** parts.other_source_url — link for the alternate source. */
+  otherSourceUrl?: string;
+  /** parts.manufacturer_verified — whatever the catalogue records (yes/no/text). */
+  manufacturerVerified?: string;
+  /** parts.crosscheck_source — where the cross-check came from. */
+  crosscheckSource?: string;
+  /** parts.crosscheck_status — free text, may contain stock / warranty notes. */
+  crosscheckStatus?: string;
+  /** parts.verification_status — free text verification state. */
+  verificationStatus?: string;
+  /** parts.notes — supplier notes (never rendered if empty). */
+  notes?: string;
+  /** parts.compatible_model_count — count stated by the catalogue (0 = absent). */
+  compatibleModelCount?: number;
+  /** parts.source_category_raw — the raw category string from the source site. */
+  sourceCategoryRaw?: string;
+  /** parts.fuel_applicability — raw fuel text (sparse). */
+  fuelApplicability?: string;
+  /** parts.year_applicability_raw — raw year text (e.g. "2015-2020"). */
+  yearApplicabilityRaw?: string;
+  /** parts.position — e.g. Front / Rear / Left (sparse: ~31%). */
+  position?: string;
+  /** Extra image URLs when the catalogue carries them (schema-ready). The
+   *  single parts.image_url is promoted to [0] when no list exists. */
+  images?: string[];
+  /** Raw variant/engine note if the catalogue ever carries one (not in the
+   *  shipped file — declared so the generation parser can use it later). */
+  variantNote?: string;
+
+  // ── schema-ready (NOT in the shipped catalogue: hidden until an enrichment
+  //    import fills them; the UI shows them automatically once real) ─────────
+  country?: string;
+  weight?: string;
+  dimensions?: string;
+  manufacturerName?: string;
+  manufacturerAddress?: string;
+  warranty?: string;
 }
 
 export interface ScoredPart {
@@ -649,6 +702,10 @@ export interface CatalogueFilterState {
   /** Fuel (parts.fuel): petrol/diesel/CNG/electric/hybrid. Rows without a
    *  recorded fuel do NOT match an active fuel filter (honest sparsity). */
   fuel?: string;
+  /** Origin (parts.brand_type_guess): 'Genuine OEM' or 'Aftermarket'.
+   *  v1.2.6. Rows with no recorded origin never match an active origin filter
+   *  — the same honest-sparsity rule as fuel, never a guessed origin. */
+  origin?: string;
 }
 
 /** Canonical fuel vocabulary (search tokens map onto these). */
@@ -820,6 +877,10 @@ export function normalizeCatalogueFilters(input?: CatalogueFilterInput | null): 
   if (model) out.model = model;
   const fuel = cleanFilterStr(input.fuel);
   if (fuel) out.fuel = canonicalFuelToken(fuel) || fuel;
+  // v1.2.6: origin filter, canonicalised to the two real buckets. An
+  // unrecognised value is dropped rather than silently matching nothing.
+  const origin = canonicalOrigin(cleanFilterStr(input.origin) || '');
+  if (origin) out.origin = origin;
   if (yf !== undefined) out.yearFrom = yf;
   if (yt !== undefined) out.yearTo = yt;
   return out;
@@ -827,13 +888,13 @@ export function normalizeCatalogueFilters(input?: CatalogueFilterInput | null): 
 
 export function hasCatalogueFilters(input?: CatalogueFilterInput | null): boolean {
   const f = normalizeCatalogueFilters(input);
-  return !!(f.type || f.partBrand || f.vehicleBrand || f.model || f.fuel || f.yearFrom !== undefined || f.yearTo !== undefined);
+  return !!(f.type || f.partBrand || f.vehicleBrand || f.model || f.fuel || f.origin || f.yearFrom !== undefined || f.yearTo !== undefined);
 }
 
-export type CatalogueFilterKey = 'year' | 'type' | 'partBrand' | 'vehicleBrand' | 'model' | 'fuel';
-export const ALL_CATALOGUE_FILTER_KEYS: CatalogueFilterKey[] = ['year', 'type', 'partBrand', 'vehicleBrand', 'model', 'fuel'];
+export type CatalogueFilterKey = 'year' | 'type' | 'partBrand' | 'vehicleBrand' | 'model' | 'fuel' | 'origin';
+export const ALL_CATALOGUE_FILTER_KEYS: CatalogueFilterKey[] = ['year', 'type', 'partBrand', 'vehicleBrand', 'model', 'fuel', 'origin'];
 const FILTER_LABELS: Record<CatalogueFilterKey, string> = {
-  year: 'Year', type: 'Type', partBrand: 'Part brand', vehicleBrand: 'Vehicle brand', model: 'Model', fuel: 'Fuel',
+  year: 'Year', type: 'Type', partBrand: 'Part brand', vehicleBrand: 'Vehicle brand', model: 'Model', fuel: 'Fuel', origin: 'Origin',
 };
 export interface AppliedCatalogueFilter {
   key: CatalogueFilterKey;
@@ -860,6 +921,7 @@ function filterValueForKey(f: CatalogueFilterState, key: CatalogueFilterKey): st
     case 'vehicleBrand': return f.vehicleBrand;
     case 'model': return f.model;
     case 'fuel': return f.fuel;
+    case 'origin': return f.origin;
   }
 }
 function copyFilterKey(to: CatalogueFilterState, from: CatalogueFilterState, key: CatalogueFilterKey): void {
@@ -871,6 +933,7 @@ function copyFilterKey(to: CatalogueFilterState, from: CatalogueFilterState, key
   else if (key === 'vehicleBrand' && from.vehicleBrand) to.vehicleBrand = from.vehicleBrand;
   else if (key === 'model' && from.model) to.model = from.model;
   else if (key === 'fuel' && from.fuel) to.fuel = from.fuel;
+  else if (key === 'origin' && from.origin) to.origin = from.origin;
 }
 
 /**
@@ -984,8 +1047,34 @@ export function partMatchesFilters(
     const fuels = [part.fuel || '', ...((part.compat || []).map((c) => c.fuel || ''))].filter(Boolean);
     if (!fuels.some((fu) => normalizePartCode(fu) === normalizePartCode(f.fuel as string))) return false;
   }
+  if (f.origin) {
+    // v1.2.6: origin comes from parts.brand_type_guess. A row with no recorded
+    // origin never matches an active origin filter (same honest-sparsity rule as
+    // fuel) — we never guess OEM vs aftermarket.
+    const want = canonicalOrigin(f.origin);
+    const have = canonicalOrigin(part.origin || '');
+    if (!want || have !== want) return false;
+  }
   if (hasYear(f) && !partMatchesYearFilter(part, f)) return false;
   return true;
+}
+
+/** Canonical origin vocabulary used by the filter + badge. */
+export const CATALOGUE_ORIGINS = ['Genuine OEM', 'Aftermarket'] as const;
+export type CatalogueOrigin = typeof CATALOGUE_ORIGINS[number];
+
+/**
+ * Map any real brand_type text onto the two filter buckets. Returns '' when the
+ * value does not clearly say OEM or aftermarket — such rows are never counted
+ * as either.
+ */
+export function canonicalOrigin(value: string): CatalogueOrigin | '' {
+  const t = String(value || '').trim().toLowerCase();
+  if (!t) return '';
+  const aftermarket = /(after\s*market|aftermarket|duplicate|replacement|local|imported|third\s*party)/.test(t);
+  if (aftermarket) return 'Aftermarket';
+  if (/(genuine|\boem\b|\boe\b|original)/.test(t)) return 'Genuine OEM';
+  return '';
 }
 
 // ── Free-text filter extraction ───────────────────────────────────────────────

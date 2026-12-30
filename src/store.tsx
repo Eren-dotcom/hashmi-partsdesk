@@ -31,7 +31,7 @@ export type RouteName =
   | 'LowStock' | 'Khata' | 'Suppliers' | 'SupplierOcr'
   | 'Returns' | 'Locations' | 'Transfer' | 'Labels'
   | 'Earnings' | 'Staff' | 'Settings' | 'Movements' | 'BulkScan' | 'CodeLookup'
-  | 'LinkImport' | 'Catalog' | 'BulkImport'
+  | 'Catalog' | 'BulkImport'
   | 'Catalogue' | 'CatalogueDetail'
   | 'PhotoSearch' | 'Garage' | 'DailyClosing' | 'DeadStock' | 'Business'
   | 'SupabaseSetup';

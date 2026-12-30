@@ -41,6 +41,25 @@ export function num(n: number): string {
   return `${neg ? '-' : ''}${v.toLocaleString('en-IN')}`;
 }
 
+/**
+ * Count label that always fits a badge/pill (v1.2.7).
+ * `num(106227)` = "1,06,227" — that overflowed the header sticker and was
+ * rendered as "1,06,2…". Indian-conventional short forms keep the real value
+ * readable in the same width: 1,06,227 → "1.06L", 2,45,00,000 → "2.45Cr".
+ * Never used for money — only for inventory/catalogue counts.
+ */
+export function compactCount(n: number): string {
+  if (!isFinite(n)) return '0';
+  const v = Math.round(Math.abs(n));
+  if (v < 100000) return num(v);
+  if (v < 10000000) {
+    const l = v / 100000;
+    return `${l >= 100 ? Math.round(l) : l.toFixed(l >= 10 ? 1 : 2).replace(/\.?0+$/, '')}L`;
+  }
+  const c = v / 10000000;
+  return `${c >= 100 ? Math.round(c) : c.toFixed(c >= 10 ? 1 : 2).replace(/\.?0+$/, '')}Cr`;
+}
+
 // Device keyboards in Hindi/regional locales may emit Devanagari, Arabic-
 // Indic, Extended Arabic or fullwidth digits. parseFloat('१२३') is NaN, which
 // used to zero-out prices/qtys typed on such phones — normalize first.

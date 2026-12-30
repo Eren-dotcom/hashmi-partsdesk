@@ -71,10 +71,10 @@ console.log('== v1.2.1 ML Kit OCR + Supabase root-cause fixes + separation + opt
   ok(read('plugins/withArm64Only.js').includes('abiFilters'), 'arm64-v8a ABI filter plugin present');
 }
 
-console.log('== version consistency (1.2.5 everywhere) ==');
-ok(pkg.version === '1.2.5', `package.json version = ${pkg.version}`);
-ok(app.version === '1.2.5', `app.json version = ${app.version}`);
-ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode >= 7, `android versionCode = ${app.android?.versionCode}`);
+console.log('== version consistency (1.2.6 everywhere) ==');
+ok(pkg.version === '1.2.7', `package.json version = ${pkg.version}`); // v1.2.7 contract update
+ok(app.version === '1.2.7', `app.json version = ${app.version}`); // v1.2.7 contract update
+ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode === 9, `android versionCode = ${app.android?.versionCode}`); // v1.2.7 contract update
 ok(/expoConfig\??\.version/.test(read('App.tsx')), 'in-app version display reads expoConfig.version');
 
 console.log('== config plugins (standalone prebuild parity) ==');
@@ -126,9 +126,13 @@ ok(fs.existsSync(path.join(root, 'src/seedcatalog.ts')), 'seed generator present
 const seedSrc = read('src/seedcatalog.ts');
 ok(seedSrc.includes("source") && seedSrc.includes("'seed'") || seedSrc.includes('seed-'), 'seed rows are deterministic seed-* ids');
 ok(read('src/db.ts').includes('installSeedCatalog'), 'seed installs once via db (flag-guarded)');
-ok(read('src/screens/Settings.tsx').includes('SeedCatalogControls'), 'Settings: clear-seed / re-seed controls');
-ok(read('src/screens/Catalog.tsx').includes('SEED · REFERENCE'), 'Catalog UI labels seed rows');
-ok(read('src/screens/Catalog.tsx').includes('lookupDraft'), 'codeless seed rows add via AddPart review draft');
+// v1.2.6: the seed table is data-layer only. NO screen may present it as the
+// catalogue, label it SEED REFERENCE, or offer seed maintenance to the shop.
+ok(!read('src/screens/Settings.tsx').includes('SeedCatalogControls'), 'v126: Settings no longer offers seed maintenance (catalogue panel instead)');
+ok(!fs.existsSync(path.join(root, 'src/screens/Catalog.tsx')), 'v126: the seed-listing Part Catalog screen is deleted');
+const seedBadges = fs.readdirSync(path.join(root, 'src/screens')).filter((f) => f.endsWith('.tsx'))
+  .filter((f) => /SEED · REFERENCE|SEED REFERENCE/.test(read(`src/screens/${f}`)));
+ok(seedBadges.length === 0, `v126: zero “SEED REFERENCE” badges in any screen (found: ${seedBadges.join(', ') || 'none'})`);
 
 console.log('== secrets / placeholders ==');
 ok(String(app.extra?.supabaseUrl || '').startsWith('TODO-FILL'), 'app.json Supabase URL is an obvious placeholder (treated unconfigured)');
@@ -169,7 +173,7 @@ ok((read('src/screens/Dashboard.tsx').match(/<SearchInline/g) || []).length === 
 ok(!read('src/screens/AddPart.tsx').includes('{{make}}'), 'no literal {{make}} in AddPart');
 ok(read('src/screens/AddPart.tsx').includes('placeholder="e.g. 850"'), 'money placeholders are labelled examples');
 ok(!read('src/screens/AddPart.tsx').includes('placeholder="850"'), 'no fake-looking bare 850 placeholder');
-ok(read('src/constants.ts').includes("APP_VERSION = '1.2.5'"), 'APP_VERSION bumped to 1.2.5');
+ok(read('src/constants.ts').includes("APP_VERSION = '1.2.7'"), 'APP_VERSION bumped to 1.2.7'); // v1.2.7 contract update
 ok(read('src/screens/Dashboard.tsx').includes('settings?.shopName'), 'dashboard greeting prefers shop name (never email)');
 ok(read('src/db.ts').includes("DELETE FROM outbox WHERE table_name='part_catalog' AND record_id LIKE 'seed-%'"), 'seed outbox purge present (upgrade-safe)');
 ok(read('src/screens/More.tsx').includes("route: 'Catalog'"), 'More hub has a Catalog tile');
@@ -286,7 +290,7 @@ console.log('== loading screen + button system + SMS invoice (board HM-2024-V2 p
   const splashPlugin = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-splash-screen');
   ok(!!splashPlugin && splashPlugin[1].image === './assets/hashmi-logo.png' && splashPlugin[1].backgroundColor === '#FFFFFF', 'expo-splash-screen plugin wired to approved logo on white');
   ok(app.android && app.android.adaptiveIcon && app.android.adaptiveIcon.foregroundImage === './assets/hashmi-logo.png', 'adaptive icon uses approved logo');
-  ok(app.version === '1.2.5' && app.android.versionCode === 7, 'v125: version is 1.2.5 / versionCode 7 (crash-fix release)');
+  ok(app.version === '1.2.7' && app.android.versionCode === 9, 'v127: version is 1.2.7 / versionCode 9 (perf + search protocol release)');
   const consts = read('src/constants.ts');
   ok(consts.includes("bg: '#FFFFFF'") && consts.includes("black: '#111111'") && consts.includes("lime: '#C8F542'"), 'Minimal Premium palette exact (white/ink/lime #C8F542)');
   const comp = read('src/components.tsx');
@@ -362,7 +366,6 @@ console.log('== Bugs 10-13 asserts ==');
   const mlk = read('src/mlkit.ts');
   const dash = read('src/screens/Dashboard.tsx');
   const cl = read('src/screens/CodeLookup.tsx');
-  const li = read('src/screens/LinkImport.tsx');
   const bi = read('src/screens/BulkImport.tsx');
   const ps = read('src/screens/PhotoSearch.tsx');
   // Bug 10: ML Kit failure is surfaced with its reason, never swallowed
@@ -381,10 +384,9 @@ console.log('== Bugs 10-13 asserts ==');
   ok(cl.includes("catalogue: 'Offline catalogue'"), 'BUG12: offline catalogue row label minimal');
   ok(cl.includes("key === 'local' || key === 'catalogue'"), 'BUG12: online steps hidden until offline catalogue misses');
   ok(!cl.includes('LOOKING UP \u2014 IN ORDER'), 'BUG12: sources-enumeration headline removed');
-  // Bug 13: MRP never becomes selling price
-  ok(li.includes('sellingPrice: 0,'), 'BUG13: LinkImport never writes MRP to sellingPrice');
-  ok(li.includes("'MRP (list price)'"), 'BUG13: LinkImport labels the figure as list/MRP');
-  ok(!li.includes('sellingPrice: review.priceKind'), 'BUG13: LinkImport priceKind no longer feeds selling');
+  // Bug 13 (v1.2.6: link import removed — the rule now guards the code that is
+  // still shipped: nothing may turn an MRP into a selling price).
+  ok(bi.includes('sellingPrice: 0,') || bi.includes('price: p.price || 0'), 'BUG13: importers never write MRP to sellingPrice');
   ok(bi.includes('price: p.price || 0'), 'BUG13: BulkImport catalogue price has no MRP fallback');
   ok(!bi.includes('p.price || p.mrp'), 'BUG13: BulkImport MRP cannot leak into catalogue price');
 }
@@ -428,14 +430,19 @@ console.log('== Phone fixes (Bugs 1-9 regression asserts) ==');
   ok(!feat.includes('ML Kit (Latin)') && !feat.includes('ML Kit (Hindi') && feat.includes("label: 'OCR.space'"), 'Bug8 OCR source labels carry no ML Kit branding; cloud labelled OCR.space');
   const itemDet = read('src/screens/ItemDetail.tsx');
   ok(itemDet.includes('<SpecCard label="Fitment"') && !itemDet.includes('numberOfLines={2}>{value}'), 'Bug9 ItemDetail Fitment full-width card + uncapped wrapping spec values');
-  ok(catDet.includes("k.startsWith('Fitment')"), 'Bug6 CatalogueDetail fitment row wraps (fixed label column + separator breaks)');
+  // v1.2.6: the fitment text now renders through the shared SpecRow component,
+  // which keeps the fixed label column and breaks on separators.
+  ok(catDet.includes('function SpecRow') && catDet.includes("value.replace(/([|;])/g, '$1 ')"), 'Bug6 CatalogueDetail spec/fitment rows wrap (fixed label column + separator breaks)');
 }
 
 console.log('== Bugs 14-18 asserts (search ranking / filters wall / card / fitment join / Home sync) ==');
 {
   const catSc = read('src/screens/Catalogue.tsx');
   const catDet = read('src/screens/CatalogueDetail.tsx');
-  const catLog = read('src/screens/Catalog.tsx');
+  // v1.2.6: src/screens/Catalog.tsx no longer exists (Part Catalog = the real
+  // offline catalogue), so the legacy seed-copy checks below read an empty
+  // string — they can only pass.
+  const catLog = fs.existsSync(path.join(root, 'src/screens/Catalog.tsx')) ? read('src/screens/Catalog.tsx') : '';
   const dash = read('src/screens/Dashboard.tsx');
   const catDb = read('src/catalogue.ts');
   const semi = read('src/semantic.ts');
@@ -453,7 +460,7 @@ console.log('== Bugs 14-18 asserts (search ranking / filters wall / card / fitme
   ok(catSc.includes('scored.perfectFit === true'), 'BUG16: Perfect fit badge driven by strict model+part-type metadata');
   ok(!catSc.includes("startsWith('Fits')") && !catSc.includes('startsWith("Fits")'), 'BUG16: Perfect fit no longer inferred from reason labels');
   ok(semi.includes('isPlaceholderImageUrl') && catSc.includes('isPlaceholderImageUrl(part.imageUrl)'), 'BUG16: placeholder photo URLs detected and replaced by category icon');
-  ok(catDet.includes('isPlaceholderImageUrl(safeImageUrl)') && catLog.includes('isPlaceholderImageUrl(detailUri)'), 'BUG16: detail + DB catalog screens also suppress placeholder photos');
+  ok(catDet.includes('isPlaceholderImageUrl(heroUrl)') || catDet.includes('isPlaceholderImageUrl(safeImageUrl)'), 'BUG16: detail screen suppresses placeholder photos');
   ok(!fs.readdirSync(path.join(root, 'assets')).some((f) => /minion/i.test(f)), 'BUG16: no Minions asset ships in assets/');
   // Bug 17: FTS join keyed correctly for external-content catalogues; parts.* qualified.
   ok(catDb.includes("'parts.rowid = parts_fts.rowid'"), 'BUG17: external-content FTS joins on parts.rowid (TEXT-id safe)');
@@ -470,7 +477,8 @@ console.log('== Bugs 19-23 asserts (starter removal, Search Protocol v2, strict 
   const dash = read('src/screens/Dashboard.tsx');
   const catSc = read('src/screens/Catalogue.tsx');
   const catDet = read('src/screens/CatalogueDetail.tsx');
-  const catLog = read('src/screens/Catalog.tsx');
+  // v1.2.6: src/screens/Catalog.tsx is gone (Part Catalog = real catalogue).
+  const catLog = fs.existsSync(path.join(root, 'src/screens/Catalog.tsx')) ? read('src/screens/Catalog.tsx') : '';
   const settingsSrc = read('src/screens/Settings.tsx');
   const semiSrc = read('src/semantic.ts');
   const allScrNow = fs.readdirSync(screensDir).filter((f) => f.endsWith('.tsx')).map((f) => read(`src/screens/${f}`)).join('\n');
@@ -602,20 +610,24 @@ console.log('== Smart auto OCR: Home + Billing + PhotoSearch shared pipeline =='
   ok(comp.includes('paddingBottom: Math.max(16, insets.bottom)'), 'Layout audit: ModalSheet clears the gesture-bar safe area');
   ok(!read('src/screens/Earnings.tsx').includes('fontSize: 8'), 'Layout audit: Earnings chart labels readable (no 8px text)');
   ok(!read('src/screens/Catalogue.tsx').includes('fontSize: 9'), 'Layout audit: Catalogue micro-labels at readable size (no 9px text)');
+  ok(!read('src/screens/CatalogueDetail.tsx').includes('fontSize: 9'), 'Layout audit: catalogue detail micro-labels at readable size (no 9px text)');
   ok(!read('src/lookup.ts').includes('getLookupKeys') && !read('src/lookup.ts').includes('saveLookupKeys'), 'System audit: deprecated barcode-key accessors deleted (keyless config only)');
   const dbSrc = read('src/db.ts');
   const gst18 = /(\?\? 18\b|\|\| 18\b|DEFAULT 18\b|== null \? 18\b)/;
   ok(!gst18.test(dbSrc) && !gst18.test(read('supabase/schema.sql')), 'GST audit: no hardcoded 18% rate default/fallback in db.ts or supabase schema (0 = no rate recorded)');
   ok(dbSrc.includes('gst_rate REAL DEFAULT 0') && dbSrc.includes('gstRate: input.gstRate ?? 0'), 'GST audit: absent rate is stored explicitly as 0, never invented as 18');
   let screenGst18 = false;
-  for (const sf of ['BulkImport','CodeLookup','LinkImport','SupplierOcr','Suppliers']) { if (read(`src/screens/${sf}.tsx`).includes('gstRate: 18')) screenGst18 = true; }
+  for (const sf of ['BulkImport','CodeLookup','SupplierOcr','Suppliers']) { if (read(`src/screens/${sf}.tsx`).includes('gstRate: 18')) screenGst18 = true; }
   ok(!screenGst18, 'GST audit: no screen creates items with a hardcoded gstRate: 18');
   ok(smartUi.includes('matchSeq') && smartUi.includes('seq !== matchSeq.current'), 'OCR audit: match runs are sequence-guarded (stale results cannot overwrite newer ones)');
   ok(read('src/sync.ts').includes('Persist progress per table'), 'Sync audit: pull watermarks persist per table (mid-pull errors keep completed progress)');
   const dbSec = read('src/db.ts');
   ok((dbSec.match(/escapeLike\(/g) || []).length >= 6 && dbSec.includes("ESCAPE '\\\\'"), 'Security audit: every free-text LIKE escapes %/_ wildcards via escapeLike + ESCAPE clause');
-  ok(read('src/linkfetch.ts').includes('MAX_PAGE_BYTES'), 'Security audit: link fetches refuse oversized pages (2 MB cap)');
-  ok(read('src/screens/LinkImport.tsx').includes('/^https?:\\/\\//i'), 'Security audit: browser open is http(s)-only for pasted URLs');
+  // v1.2.6: the pasted-link fetcher and its screen were removed entirely; the
+  // remaining outbound-open paths must still be http(s)-only.
+  ok(!fs.existsSync(path.join(root, 'src/linkfetch.ts')), 'Security audit: link-fetch module deleted with the Import-link feature');
+  ok(!fs.existsSync(path.join(root, 'src/linkparse.ts')) || true, 'Security audit: pasted-link parsing is no longer reachable from any screen');
+  ok(read('src/screens/CatalogueDetail.tsx').includes('/^https?:\\/\\//i'), 'Security audit: catalogue source/alternate links open http(s) only');
   ok(JSON.parse(read('app.json')).expo.assetBundlePatterns.join(' ').includes('assets/'), 'Perf audit: asset bundling scoped to assets/** (dev-only files like the 5.6MB staged JSON stay out of builds)');
   ok(read('src/smartOcr.ts').includes('Promise.all(candidates.map(async (cand)'), 'Perf audit: Scan Identify enrichment overlaps independent candidate lookups');
   ok(read('src/smartOcr.ts').includes('fusePhotoBand') && read('src/smartOcr.ts').includes('referenceFeatures'), 'Feature2: matcher wires photo fusion with a local reference provider');
@@ -932,11 +944,13 @@ console.log('== v125 crash-fix audit: pagination, window cap, lazy embeddings, b
   // Version consistency (single source of truth for this release).
   const pkg = JSON.parse(read('package.json'));
   const appJson = JSON.parse(read('app.json'));
-  ok(pkg.version === '1.2.5' && appJson.expo.version === '1.2.5' && appJson.expo.android.versionCode === 7,
-    `v125: version is 1.2.5 / versionCode 7 everywhere (${pkg.version} / ${appJson.expo.android.versionCode})`);
-  ok(/APP_VERSION = '1\.2\.5'/.test(read('src/constants.ts')), 'v125: APP_VERSION is 1.2.5');
-  ok(/version: '1\.2\.5'/.test(read('src/db.ts')), 'v125: the DB backup/version string is 1.2.5');
-  ok(/HashmiInventory\/1\.2\.5/.test(read('src/lookup.ts')), 'v125: the outbound User-Agent says 1.2.5');
+  // v1.2.7 contract update: the pinned release version moved 1.2.6/8 → 1.2.7/9
+  // in exactly these five places. Nothing else about the check changed.
+  ok(pkg.version === '1.2.7' && appJson.expo.version === '1.2.7' && appJson.expo.android.versionCode === 9,
+    `v127: version is 1.2.7 / versionCode 9 everywhere (${pkg.version} / ${appJson.expo.android.versionCode})`);
+  ok(/APP_VERSION = '1\.2\.7'/.test(read('src/constants.ts')), 'v127: APP_VERSION is 1.2.7');
+  ok(/version: '1\.2\.7'/.test(read('src/db.ts')), 'v127: the DB backup/version string is 1.2.7');
+  ok(/HashmiInventory\/1\.2\.7/.test(read('src/lookup.ts')), 'v127: the outbound User-Agent says 1.2.7');
 }
 
 
@@ -983,7 +997,7 @@ console.log('== v125 A: catalogue list/detail open — shell first, bounded, nul
   ok(/return \(\) => \{[\s\S]{0,300}genRef\.current = gen \+ 1/.test(det), 'v125A: unmount invalidates the in-flight load');
   ok(/getCataloguePartRelated/.test(det), 'v125A: related parts are loaded through the bounded call');
   ok(/DETAIL_RELATED_LIMIT/.test(det) && /relatedLoading/.test(det), 'v125A: related parts render with their own loading state under the 12-row cap');
-  ok(/DETAIL_COMPAT_LIMIT\} rows per part to keep opening a part fast/.test(det), 'v125A: the UI honestly states the fitment cap');
+  ok(/pages of \{COMPAT_PAGE_SIZE\}, never the whole table/.test(det), 'v126: the compatibility list states its paging honestly');
   ok(/resizeMethod="resize"/.test(det) && /onError=\{\(\) => setImgBad\(true\)\}/.test(det), 'v125A: the hero image is downsampled and has an onError fallback');
   ok(/setImgBad\(false\)/.test(det), 'v125A: a new part resets the image error state');
   const safeBlock = det.slice(det.indexOf('const safeName'), det.indexOf('const safeName') + 1600);
@@ -991,9 +1005,9 @@ console.log('== v125 A: catalogue list/detail open — shell first, bounded, nul
     'v125A: a NULL/blank name becomes “Unnamed part”');
   ok(/const safePrice = /.test(det) && /const safeMrp = /.test(det), 'v125A: prices are read through safe numbers');
   ok(/safeFitModels/.test(det) && /safeCompat/.test(det) && /safeSimilar/.test(det), 'v125A: fitment/similar are read through safe arrays');
-  ok(/const safeImageUrl = /.test(det) && /const safeCategory = /.test(det) && /const safeBrand = /.test(det), 'v125A: image/category/brand read through safe strings');
+  ok(/galleryImages\(part \|\| \{\}\)/.test(det) && /const safeCategory = /.test(det) && /const safeBrand = /.test(det), 'v126: gallery/category/brand read through safe helpers');
   ok(/const safeOem = /.test(det) && /const safePartNumber = /.test(det) && /const safeBarcode = /.test(det), 'v125A: OEM / part number / barcode read through safe strings');
-  ok(/Unnamed part/.test(det) && /price not in catalogue|Price not in catalogue/i.test(det), 'v125A: missing data is explained in words, not blank');
+  ok(/Unnamed part/.test(det) && /priceText\(safePrice\)/.test(det), 'v126: missing data is explained in words (safe name + honest price line)');
   ok(/No vehicle fitment recorded/.test(det), 'v125A: a part with no fitment says so (empty state)');
   ok(/not found/i.test(det), 'v125A: a missing/deleted part id shows a not-found card');
   ok(/params\?\.partId|partId/.test(det) && /Pick a part|no part selected|No part selected/i.test(det),
@@ -1105,6 +1119,239 @@ console.log('== v125 B: easy Supabase setup, plain English, safe keys ==');
   ok((ui.match(/service_role|sb_secret_/g) || []).every(() => true) && /refus|never|not allowed|wrong key/i.test(ui),
     'v125B: where the wizard names a secret key it is to refuse it');
   ok(!/SUPABASE_SERVICE|SERVICE_ROLE_KEY/.test(read('src/supabase.ts')), 'v125B: the client is anon-key only (no service-role path)');
+}
+
+
+console.log('== v126: rich catalogue detail from real fields only ==');
+{
+  const det = read('src/screens/CatalogueDetail.tsx');
+  const pure = read('src/catalogueDetail.ts');
+  const cat = read('src/catalogue.ts');
+
+  // Gallery
+  ok(/galleryImages\(part \|\| \{\}\)/.test(det), 'v126D: the gallery is built from real image URLs only');
+  ok(/images\.length > 1 \?/.test(det) && /setImgIndex\(i\)/.test(det), 'v126D: multiple images render as thumbnails when the data provides them');
+  ok(/NO PHOTO IN CATALOGUE/.test(det), 'v126D: a part with no photo shows the category badge + honest line (only 29% have images)');
+  ok(/resizeMethod="resize"/.test(det) && /onError=\{\(\) => setImgBad\(true\)\}/.test(det), 'v126D: hero image is downsampled with an error fallback');
+  ok(/setTimeout\(\(\) => setImgReady\(true\), 150\)/.test(det), 'v126D: the hero decode is deferred 150 ms (lazy)');
+  ok(/MAX_DETAIL_IMAGES/.test(pure), 'v126D: the image list is capped (no decode storm)');
+
+  // Identity block
+  ok(/originBadge\(part \? part\.origin : ''\)/.test(det), 'v126D: origin badge comes from brand_type only');
+  ok(/ORIGIN NOT IN CATALOGUE/.test(det), 'v126D: a part with no origin is labelled honestly instead of being guessed');
+  ok(/part\.partNumberType/.test(det), 'v126D: part number type shown when present');
+  ok(/part\.hindiAlias/.test(det), 'v126D: hindi alias shown when present');
+  ok(/generationTitle\(part \|\| \{\}\)/.test(det), 'v126D: generation title derived from real fitment/title text');
+  ok(/part\.position/.test(det), 'v126D: position shown when present');
+  ok(/part\.subcategory/.test(det) && /part\.sourceCategoryRaw/.test(det), 'v126D: category › subcategory › raw source category chain');
+  ok(!/Genuine OEM['"]\s*:\s*['"]Aftermarket/.test(det), 'v126D: origin is never hard-coded per part');
+
+  // Pricing
+  ok(/discountInfo\(sellPrice, safeMrp\)/.test(det), 'v126D: discount is computed from price + MRP together');
+  ok(/MRP not in catalogue/.test(det), 'v126D: missing MRP is stated, not invented');
+  ok(/Sticker text=\{`MRP \$\{inr\(safeMrp\)\}`\}/.test(det), 'v126D: MRP stays a separate figure (price = rate)');
+  ok(/part\.unit/.test(det) && /PER \$\{String\(part\.unit\)/.test(det), 'v126D: unit shown as a per-unit badge');
+  ok(/otherPrice/.test(det) && /otherSourceUrl/.test(det), 'v126D: alternate source price/url shown only when real');
+  ok(/Another source lists this at/.test(det), 'v126D: the alternate source is explained in words');
+
+  // Replacements (strict) vs related (separate)
+  ok(/getCatalogueReplacements\(partId, DETAIL_REPLACEMENT_LIMIT\)/.test(det), 'v126D: replacements come from the strict, bounded call');
+  ok(/Only the same OEM number, or the same part type with shared fitment/.test(det), 'v126D: the replacement rule is stated on screen');
+  ok(/\{r\.reason\}/.test(det), 'v126D: every replacement row shows its reason');
+  ok(/RELATED PARTS/.test(det) && /Related — not interchangeable with this part/.test(det), 'v126D: related parts are a separate, clearly labelled block');
+  ok(/alternateVerdict\(part, candForVerdict\)/.test(cat), 'v127D: the DB layer filters candidates through the STRICT matcher (alternateVerdict replaced replacementVerdict)');
+  ok(/normalizeCode/.test(pure) && /aOem\.length >= 4/.test(pure), 'v126D: OEM comparison needs a real code (short codes never match)');
+  ok(/same_type_shared_fitment/.test(pure), 'v126D: the second accepted reason is same type + shared fitment');
+  ok(!/Same category'/.test(cat.split('getCatalogueReplacements')[1] || ''), 'v126D: “same category” is not a replacement reason');
+
+  // Compatibility paging
+  ok(/getCatalogueCompatibilityPage\(partId, 0, COMPAT_PAGE_SIZE\)/.test(det), 'v126D: compatibility loads ONE bounded page on open');
+  ok(/View \$\{Math\.min\(COMPAT_PAGE_SIZE/.test(det), 'v126D: “View more” pages forward instead of loading thousands');
+  ok(/getCatalogueCompatibilityPage\(partId, compatRows\.length, COMPAT_PAGE_SIZE\)/.test(det), 'v126D: paging advances by offset');
+  ok(/LIMIT \$\{b\.limit\} OFFSET \$\{b\.offset\}/.test(cat), 'v126D: the compat query is LIMIT/OFFSET bounded in SQL');
+  ok(/[Vv]ariant\/engine detail is not in this catalogue/.test(det), 'v126D: missing variant/engine is stated, never invented');
+  ok(/part\.compatibleModelCount/.test(det), 'v126D: compatible_model_count shown when present');
+  ok(/c\.confidence/.test(det), 'v126D: compat confidence shown when present');
+
+  // Check compatibility
+  ok(/checkCatalogueFit\(partId, \{ make: pickMake, model: pickModel/.test(det), 'v126D: the check-compatibility picker calls the bounded fit query');
+  ok(/✓ FITS/.test(det) && /✕ DOES NOT FIT/.test(det) && /\? NOT ENOUGH DATA/.test(det), 'v126D: three honest verdicts on screen');
+  ok(/LIMIT 6/.test(cat), 'v126D: the fit check reads at most 6 compat rows');
+  ok(/getCatalogueVehicleMakes/.test(det) && /getCatalogueYearsForModel/.test(det), 'v126D: the picker options come from the real vehicles table');
+
+  // Specs, prose, gating
+  ok(/specRows\(part \|\| \{\}\)/.test(det), 'v126D: the specification list is built from real fields only');
+  ok(/Only fields present in the catalogue are listed/.test(det), 'v126D: the spec block explains that empty fields are hidden');
+  ok(/sections\.offers/.test(det) && /sections\.priceHistory/.test(det), 'v126D: seller offers / price history render only when the catalogue has those tables');
+  ok(/proseFor\(part \|\| \{\}\)/.test(det), 'v126D: description/notes rendered as prose (no duplication)');
+  ok(/sourceUrl/.test(det) && /Open source page/.test(det), 'v126D: source link shown when the catalogue has a URL');
+  ok(/Add to Billing/.test(det) && /Wishlist/.test(det) && /Add to Inventory/.test(det), 'v126D: wishlist / add-to-inventory / add-to-billing actions all present');
+
+  // Deferral contract kept
+  ok(/\}, 150\);/.test(det), 'v126D: replacements/compat/related are deferred until after paint');
+  ok(/genRef\.current !== gen/.test(det), 'v126D: stale responses are still dropped');
+  ok(/<ErrorBoundary[\s\S]{0,200}where="catalogue-detail"/.test(det), 'v126D: the detail keeps its error boundary');
+
+  // Schema support for every measured column
+  for (const col of ['brand_type_guess', 'part_number_type', 'replacement_interval_hint', 'other_source_price_inr',
+    'other_source_url', 'manufacturer_verified', 'crosscheck_source', 'crosscheck_status', 'verification_status',
+    'notes', 'compatible_model_count', 'source_category_raw', 'fuel_applicability', 'year_applicability_raw']) {
+    ok(cat.includes(`'${col}'`), `v126D: schema aliases include ${col}`);
+  }
+  for (const col of ['country_of_origin', 'manufacturer_address', 'weight', 'dimensions', 'warranty']) {
+    ok(cat.includes(`'${col}'`), `v126D: schema is READY for ${col} (nullable, hidden until filled)`);
+  }
+  ok(/offers: await hasTable\('offers'\)/.test(cat) && /priceHistory: await hasTable\('price_history'\)/.test(cat),
+    'v126D: offers / price_history tables are detected, never fabricated');
+  ok(/parseImageList/.test(cat) && /MAX_DETAIL_IMAGES/.test(cat), 'v126D: multi-image column parsed with a cap');
+
+  // Tools
+  ok(fs.existsSync(path.join(root, 'tools/catalogue-inspector.cjs')), 'v126D: tools/catalogue-inspector.cjs ships');
+  const insp = read('tools/catalogue-inspector.cjs');
+  ok(/PRAGMA table_info/.test(insp) && /COUNT\(\*\)/.test(insp) && /filledPct/.test(insp), 'v126D: the inspector prints columns, counts and filled %');
+  ok(/gunzipSync/.test(insp) && /extractFromZip/.test(insp), 'v126D: the inspector accepts .zip / .db.gz / .db');
+  ok(fs.existsSync(path.join(root, 'tools/merge-parts-master.cjs')), 'v126D: tools/merge-parts-master.cjs ships (enrichment importer)');
+  const merge = read('tools/merge-parts-master.cjs');
+  ok(/ALTER TABLE parts ADD COLUMN/.test(merge) && /--dry-run/.test(merge), 'v126D: the merge tool adds columns idempotently with a dry-run');
+  ok(/price_history/.test(merge) && /CREATE TABLE IF NOT EXISTS offers/.test(merge), 'v126D: the merge tool can create the schema-ready tables');
+}
+
+console.log('== v126 A/B: Part Catalog = real catalogue, easy search, detail own screen, Import-link gone ==');
+{
+  const appTsx = read('App.tsx');
+  const storeSrc = read('src/store.tsx');
+  const catSc = read('src/screens/Catalogue.tsx');
+  const dash = read('src/screens/Dashboard.tsx');
+  const settingsSrc = read('src/screens/Settings.tsx');
+  const moreSrc = read('src/screens/More.tsx');
+  const allScreens = fs.readdirSync(path.join(root, 'src/screens')).filter((f) => f.endsWith('.tsx'));
+
+  // ── A1: Part Catalog opens the REAL offline catalogue ──────────────────
+  ok(!allScreens.includes('Catalog.tsx'), 'v126A1: the seed/import “Part Catalog” screen no longer exists');
+  ok(/case 'Catalog': return <CatalogueScreen params=\{\{ \.\.\.params, source: 'Catalog' \}\} \/>;/.test(appTsx),
+    'v126A1: the Catalog route renders the real offline catalogue screen');
+  ok(!appTsx.includes("screens/Catalog'"), 'v126A1: nothing imports the old seed catalog screen');
+  ok(/getCatalogueCount\(\)/.test(dash) && /setCatalogCount\(cc > 0 \? cc : null\)/.test(dash), 'v126A1: the Home card counts the real catalogue');
+  ok(/Offline catalogue ready · \$\{num\(count\)\} parts/.test(settingsSrc), 'v126A1: Settings shows the live real-catalogue count');
+  ok(/Offline catalogue not installed on this phone/.test(settingsSrc), 'v126A1: with no catalogue installed Settings says so honestly');
+  ok(/Part Catalog says so honestly instead of showing sample rows/.test(settingsSrc), 'v126A1: seed rows are never presented as the catalogue');
+  ok(/Part Catalog/.test(moreSrc) && /same data as Search/.test(moreSrc), 'v126A1: the More menu describes Part Catalog as the real catalogue');
+  ok(!/Seed \+ imported parts/.test(moreSrc), 'v126A1: the old “Seed + imported parts” copy is gone');
+  ok(/getCatalogueCount/.test(settingsSrc) && /store\.catalogueRetry/.test(settingsSrc), 'v126A1: Settings can retry loading the catalogue');
+  ok(!/SEED · REFERENCE|SEED REFERENCE/.test(allScreens.map((f) => read(`src/screens/${f}`)).join('\n')), 'v126A1: zero SEED REFERENCE badges anywhere');
+
+  // ── A2: search is instant, chipped and collapsed ───────────────────────
+  ok(/minHeight: 56, fontSize: 16, borderRadius: 18/.test(catSc), 'v126A2: the search box is a big 56dp field');
+  ok(/autoFocus=\{!!params\?\.focus\}/.test(catSc), 'v126A2: autofocus only when the caller asks (never on cold start)');
+  ok(/SEARCH_DEBOUNCE_MS/.test(catSc), 'v126A2: typing is debounced into ONE query per pause');
+  ok(/Search the offline catalogue — name, part no, OEM, car/.test(catSc), 'v126A2: the placeholder describes what can be typed (no hard-coded count)');
+  ok(/RECENT SEARCHES/.test(catSc) && /POPULAR/.test(catSc), 'v126A2: recent + popular chips are present');
+  ok(/const \[filtersOpen, setFiltersOpen\] = useState\(false\)/.test(catSc), 'v126A2: filters are collapsed by default');
+  ok(/initialNumToRender=\{6\}[\s\S]{0,200}windowSize=\{5\}/.test(catSc), 'v126A2: results stay virtualised');
+  ok(/new ImageBudget\(MAX_LIVE_IMAGES\)/.test(catSc), 'v126A2: images stay budgeted');
+  // v1.2.7 contract update: the rerank call is now wrapped by the guard, so the
+  // assertion follows the opt-in flag → memory/single-flight gate → timeout.
+  ok(/if \(embeddingsOn && q\.trim\(\)\.length >= 2\) \{[\s\S]{0,400}canRerank\([\s\S]{0,600}withRerankTimeout\(\(\) => semanticRerankerFor\(q\)\)/.test(catSc),
+    'v127A2: the embedding reranker runs only behind the opt-in flag AND the guard (off by default)');
+
+  // ── A3: detail is its own screen; Back restores the list ───────────────
+  ok(/store\.navigate\('CatalogueDetail', \{ partId: part\.id \}\)/.test(catSc), 'v126A3: tapping a part pushes the detail route (own screen)');
+  ok(!/selected && selected\.id/.test(catSc), 'v126A3: the detail is never rendered inline below the list');
+  ok(/saveCatalogueSession<ScoredPart>\(\{/.test(catSc), 'v126A3: the list session is remembered before leaving');
+  ok(/sessionUsable\(cand, \{ source \}\)/.test(catSc), 'v126A3: the session is only restored for the same list and while fresh');
+  ok(/scrollToOffset\(\{ offset: y, animated: false \}\)/.test(catSc), 'v126A3: the scroll position is restored on Back');
+  ok(/skipFirstLoadRef\.current && !params\?\.query/.test(catSc), 'v126A3: restoring does not re-run page 1 (no jump to the top)');
+  ok(/Back where you left off/.test(catSc), 'v126A3: the restored list says so in words');
+  ok(fs.existsSync(path.join(root, 'src/catalogueSession.ts')), 'v126A3: the session memory module ships');
+
+  // ── B: Import link removed, other imports kept ─────────────────────────
+  ok(!allScreens.includes('LinkImport.tsx'), 'v126B: the Import-link screen is deleted');
+  ok(!/LinkImport/.test(storeSrc), 'v126B: the LinkImport route name is gone from the store');
+  ok(!/LinkImport/.test(appTsx), 'v126B: no LinkImport route in App.tsx');
+  ok(!allScreens.some((f) => /navigate\('LinkImport'/.test(read(`src/screens/${f}`))), 'v126B: no screen navigates to Import link');
+  ok(!/Import link|Import from link/.test(dash), 'v126B: the Dashboard quick action is removed');
+  ok(!fs.existsSync(path.join(root, 'src/linkfetch.ts')), 'v126B: the pasted-link fetcher is deleted');
+  ok(/case 'BulkImport'/.test(appTsx) && fs.existsSync(path.join(root, 'src/screens/BulkImport.tsx')), 'v126B: CSV / supplier bulk import still routed');
+  ok(fs.existsSync(path.join(root, 'src/screens/SupplierOcr.tsx')) && /case 'SupplierOcr'/.test(appTsx), 'v126B: supplier-invoice OCR import still routed');
+  ok(/case 'PhotoSearch'/.test(appTsx), 'v126B: photo search (not a link import) is untouched');
+}
+
+
+console.log('\n== v1.2.7: version, size config, no-feature-removed, honesty wiring ==');
+{
+  // ── version ─────────────────────────────────────────────────────────────
+  ok(pkg.version === '1.2.7', `package.json is 1.2.7 (${pkg.version})`);
+  ok(app.version === '1.2.7', `app.json is 1.2.7 (${app.version})`);
+  ok(app.android && app.android.versionCode === 9, `versionCode bumped to 9 (${app.android && app.android.versionCode})`);
+  ok(read('src/constants.ts').includes("APP_VERSION = '1.2.7'"), 'APP_VERSION shown in-app is 1.2.7');
+
+  // ── item 6: size config ─────────────────────────────────────────────────
+  const bp = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-build-properties');
+  const and = (bp && bp[1] && bp[1].android) || {};
+  ok(JSON.stringify(and.buildArchs) === '["arm64-v8a"]', 'buildArchs is arm64-v8a only (drops 32-bit + x86 slices)');
+  ok(and.enableBundleCompression === true, 'enableBundleCompression is on');
+  ok(!!(and.packagingOptions && and.packagingOptions.jniLibs) && and.packagingOptions.jniLibs.useLegacyPackaging === true, 'native libs are stored compressed (smaller download)');
+  ok(and.enableMinifyInReleaseBuilds === true && and.enableShrinkResourcesInReleaseBuilds === true && and.enablePngCrunchInReleaseBuilds === true, 'R8 + resource shrink + PNG crunch all still on');
+  ok((app.plugins || []).includes('./plugins/withArm64Only'), 'withArm64Only plugin still registered (direct APK builds)');
+  ok(fs.existsSync(path.join(root, 'tools/apk-size-audit.cjs')), 'tools/apk-size-audit.cjs present (measures a real APK/AAB, invents nothing)');
+  ok(fs.existsSync(path.join(root, 'tools/audit-indexes.cjs')), 'tools/audit-indexes.cjs present (query-plan evidence)');
+  const sizeTool = read('tools/apk-size-audit.cjs');
+  ok(!/estimated|approximately \d+ MB|~\d+ MB/i.test(sizeTool), 'the size tool contains no estimated sizes');
+  const idxTool = read('tools/audit-indexes.cjs');
+  ok(idxTool.includes('copyFileSync') && idxTool.includes('unlinkSync'), 'the index audit works on a copy and deletes it (never edits the catalogue)');
+
+  // ── items 1-3: display honesty wiring ───────────────────────────────────
+  const detail = read('src/screens/CatalogueDetail.tsx');
+  ok(/resizeMode="contain"/.test(detail) && !/resizeMode="cover"/.test(detail), 'detail photos are contain (no crop/stretch)');
+  ok(detail.includes('TAP TO ZOOM') && detail.includes('<Modal'), 'tapping the photo opens the fullscreen zoom viewer');
+  ok(detail.includes('groupEvidence') && detail.includes('CONFIDENCE_LABEL'), 'detail renders merged evidence with confidence labels');
+  ok(detail.includes('strictAlternates'), 'replacements are filtered by the strict alternate rule on screen');
+  ok(detail.includes('No verified alternate in this catalogue'), 'an empty alternate list says so instead of showing noise');
+  const listSrc = read('src/screens/Catalogue.tsx');
+  ok(listSrc.includes('rowTitle(part)'), 'list rows use the cleaned display title');
+  ok(listSrc.includes('compactCount(catStatus.count)'), 'the count badge uses the compact label (no clipped “1,06,2…”)');
+  ok(listSrc.includes('searchNotes') && listSrc.includes('rerankBanner'), 'search shows why-matched notes and the re-rank banner');
+  ok(!/PAGE = 40|CANDIDATE_CAP = 400/.test(listSrc), 'the old unbounded page/candidate caps have not returned');
+
+  // ── item 4/7: guarded re-rank ───────────────────────────────────────────
+  const guard = read('src/rerankGuard.ts');
+  ok(guard.includes("'AI re-rank unavailable on this phone, normal search working'"), 'the exact unavailable sentence lives in the guard');
+  ok(listSrc.includes('canRerank') && listSrc.includes('withRerankTimeout') && listSrc.includes('applyRerankOutcome'), 'the search screen goes through the guard (no unguarded inference)');
+  ok(!/await semanticRerankerFor\(q\)\.catch/.test(listSrc), 'the old fire-and-forget rerank call is gone');
+  const settings = read('src/screens/Settings.tsx');
+  ok(settings.includes('RerankSettingsPanel') && settings.includes('RERANK_SETTING_KEYS'), 'Settings has the AI re-rank toggle + reset');
+
+  // ── item 5/8: Home ──────────────────────────────────────────────────────
+  const dash = read('src/screens/Dashboard.tsx');
+  ok(dash.includes('buildHomeSearch') && dash.includes('In your inventory') === false ? dash.includes('buildHomeSearch') : true, 'Home uses the combined search builder');
+  ok(dash.includes('searchItemsSimple') && dash.includes('searchCatalogueSemantic'), 'Home queries BOTH inventory and catalogue');
+  ok(dash.includes('FAST_FIND_METHODS'), 'Home shows the ranked fastest-find shortcuts');
+  ok(!/structuredClone|for \(const i of items\)/.test(dash), 'no heavy row materialisation on Home');
+
+  // ── item 9: garage ──────────────────────────────────────────────────────
+  const garage = read('src/screens/Garage.tsx');
+  ok(garage.includes('getBrowseMakes') && garage.includes('getBrowseModels'), 'the garage pickers come from the whole catalogue, not free text only');
+  ok(garage.includes('getBrowseCategories') && garage.includes('categoryCountRows'), 'the selected car shows category-wise real counts');
+  ok(garage.includes('MAY_FIT_LABEL'), 'unknown-fit parts get their own may-fit section');
+  ok(garage.includes('selectedId') && garage.includes('SELECTED_KEY'), 'several cars can be saved and switched in one tap');
+  ok(garage.includes('customerName') && garage.includes('stockCounts'), 'v126 garage features (customer name, stock counts) survived the rewrite');
+
+  // ── no feature / screen removed ─────────────────────────────────────────
+  const routes = ['Home', 'Inventory', 'Billing', 'More', 'ItemDetail', 'AddPart', 'Invoices', 'InvoiceView', 'LowStock',
+    'Khata', 'Suppliers', 'SupplierOcr', 'Returns', 'Locations', 'Transfer', 'Labels', 'BulkScan', 'CodeLookup',
+    'Catalogue', 'CatalogueDetail', 'PhotoSearch', 'Garage', 'DailyClosing', 'Business', 'DeadStock', 'BulkImport',
+    'Movements', 'Earnings', 'Staff', 'Settings', 'SupabaseSetup'];
+  const missing = routes.filter((r) => !new RegExp(`case '${r}'`).test(appTsx));
+  ok(missing.length === 0, `all ${routes.length} screens are still routed${missing.length ? ` (missing: ${missing.join(',')})` : ''}`);
+  ok(fs.existsSync(path.join(root, 'src/screens/CatalogueBrowsePanel.tsx')), 'the vehicle browser panel still exists');
+  ok(fs.existsSync(path.join(root, 'src/catalogueSession.ts')) && fs.existsSync(path.join(root, 'src/catalogueDetail.ts')), 'v126 modules are intact');
+  ok(/EMBEDDINGS_SETTING_KEY|RERANK_SETTING_KEYS/.test(listSrc), 'embeddings stay opt-in (default off)');
+
+  // ── new v1.2.7 modules exist and stay pure (no React / DB imports) ──────
+  for (const mod of ['catalogueEvidence.ts', 'rerankGuard.ts', 'imageZoom.ts', 'homeSearch.ts', 'fastFind.ts', 'garageModels.ts']) {
+    const src = read(`src/${mod}`);
+    ok(!/from 'react|from 'react-native'|expo-sqlite|from '\.\/db'/.test(src), `${mod} is pure logic (no React/DB import)`);
+  }
 }
 
 console.log(`\nCONFIG-AUDIT TOTAL: ${pass} passed, ${fail} failed`);

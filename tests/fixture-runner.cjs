@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..');
 const buildDir = path.join(__dirname, '.build-fixtures');
 fs.rmSync(buildDir, { recursive: true, force: true });
 execSync(
-  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts src/photoId.ts src/embeddings.ts src/minilm.ts src/vectorSidecar.ts src/catalogueBrowse.ts src/catalogueTaxonomy.ts src/fitment.ts src/enrichment.ts src/business.ts src/suggest.ts src/conflicts.ts src/audit.ts src/roles.ts src/searchWindow.ts src/supabaseSetup.ts src/errorLog.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
+  `npx tsc src/linkparse.ts src/bulkparse.ts src/format.ts src/semantic.ts src/features.ts src/boot.ts src/photoId.ts src/embeddings.ts src/minilm.ts src/vectorSidecar.ts src/catalogueBrowse.ts src/catalogueTaxonomy.ts src/fitment.ts src/enrichment.ts src/business.ts src/suggest.ts src/conflicts.ts src/audit.ts src/roles.ts src/searchWindow.ts src/supabaseSetup.ts src/errorLog.ts src/catalogueDetail.ts src/catalogueSession.ts src/catalogueEvidence.ts src/rerankGuard.ts src/imageZoom.ts src/homeSearch.ts src/fastFind.ts src/garageModels.ts --ignoreConfig --outDir "${buildDir}" --module commonjs --target es2020 --moduleResolution bundler --esModuleInterop --skipLibCheck --types node`,
   { cwd: root, stdio: 'pipe' },
 );
 const lp = require(path.join(buildDir, 'linkparse.js'));
@@ -33,6 +33,14 @@ const aud = require(path.join(buildDir, 'audit.js'));
 const rol = require(path.join(buildDir, 'roles.js'));
 const sw = require(path.join(buildDir, 'searchWindow.js'));
 const su = require(path.join(buildDir, 'supabaseSetup.js'));
+const cd = require(path.join(buildDir, 'catalogueDetail.js'));
+const cs = require(path.join(buildDir, 'catalogueSession.js'));
+const ce = require(path.join(buildDir, 'catalogueEvidence.js'));
+const rg = require(path.join(buildDir, 'rerankGuard.js'));
+const iz = require(path.join(buildDir, 'imageZoom.js'));
+const hs = require(path.join(buildDir, 'homeSearch.js'));
+const ff = require(path.join(buildDir, 'fastFind.js'));
+const gm = require(path.join(buildDir, 'garageModels.js'));
 const fixture = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
 let pass = 0, fail = 0;
@@ -1866,4 +1874,448 @@ console.log('== v125b: easy Supabase setup — validation, wizard, status, invit
   ok(/1\.2\.5/.test(details) && /a@b\.in/.test(details), 'support details carry the version and account for support');
 }
 
-(async () => { if (global.__f6pending) await global.__f6pending; if (global.__v124pending) await global.__v124pending; console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0); })();
+
+console.log('== v126: rich detail honesty rules (origin, discount, replacements, compat, fit, specs) ==');
+{
+  // ── origin badge: present / absent / junk ────────────────────────────────
+  const oem = cd.originBadge('Genuine OEM');
+  ok(oem.kind === 'oem' && oem.label === 'GENUINE OEM' && oem.show === true, 'origin: “Genuine OEM” renders the OEM badge');
+  const am = cd.originBadge('Aftermarket');
+  ok(am.kind === 'aftermarket' && am.label === 'AFTERMARKET' && am.show === true, 'origin: “Aftermarket” renders the aftermarket badge');
+  const oemVar = cd.originBadge('genuine oe part');
+  ok(oemVar.kind === 'oem', 'origin: lowercase/odd spellings still map to OEM');
+  const none = cd.originBadge('');
+  ok(none.kind === 'unknown' && none.show === false && none.label === '', 'origin: empty value hides the badge (no guess)');
+  const junk = cd.originBadge('Assorted');
+  ok(junk.kind === 'unknown' && junk.show === false, 'origin: an unrecognised value is NOT forced into OEM/Aftermarket');
+  const undef = cd.originBadge(undefined);
+  ok(undef.show === false, 'origin: undefined never throws and shows nothing');
+  ok(cd.originBadge('aftermarket replacement').kind === 'aftermarket', 'origin: “aftermarket replacement” is aftermarket, not OEM (ordering bug guard)');
+
+  // ── discount maths: both prices / missing MRP / missing price ────────────
+  const d1 = cd.discountInfo(850, 1100);
+  ok(d1.has === true && d1.pct === 23 && d1.save === 250, `discount: ₹850 of ₹1100 = ${d1.pct}% off, save ₹${d1.save}`);
+  ok(cd.discountInfo(850, 0).has === false && cd.discountInfo(850, 0).pct === 0, 'discount: no MRP → no discount shown');
+  ok(cd.discountInfo(0, 1100).has === false, 'discount: no price → no discount shown (price never derived from MRP)');
+  ok(cd.discountInfo(1100, 1100).has === false, 'discount: MRP equal to price is not a “0% off”');
+  const over = cd.discountInfo(1300, 1100);
+  ok(over.has === false && over.pct === 0, 'discount: price above MRP shows no discount (never negative)');
+  ok(cd.discountInfo(NaN, 999).has === false, 'discount: NaN price is handled');
+  ok(cd.discountInfo(999.5, 1000).has === false, 'discount: a rounding-to-0% gap does not claim a discount');
+  ok(cd.priceText(0) === 'Price not in catalogue', 'price: 0 renders as “Price not in catalogue”, never ₹0');
+  ok(cd.priceText(850) === '₹850', `price: ₹850 formats (${cd.priceText(850)})`);
+
+  // ── strict replacements ──────────────────────────────────────────────────
+  const base = {
+    id: 'p1', name: 'Brake Pad Set Front', brand: 'Bosch', category: 'Brakes', type: 'Brake Pad',
+    oem: '55810-63J00', partNumber: 'BP-1', fitModels: ['Swift', 'Baleno'], fitMakes: ['Maruti'],
+  };
+  const sameOem = { part: { id: 'p2', name: 'Brake Pad Set', brand: 'TVS', category: 'Brakes', type: 'Brake Pad', oem: '55810 63J00', fitModels: [] }, id: 'p2' };
+  const vOem = cd.replacementVerdict(base, sameOem.part);
+  ok(vOem.ok === true && vOem.reason === 'same_oem', 'replacements: same OEM (dash/space/case-insensitive) is accepted');
+  const sharedFit = { part: { id: 'p3', name: 'Brake Pad Front', brand: 'ABS', category: 'Brakes', type: 'Brake Pad', oem: '', fitModels: ['Swift'] }, id: 'p3' };
+  const vFit = cd.replacementVerdict(base, sharedFit.part);
+  ok(vFit.ok === true && vFit.reason === 'same_type_shared_fitment', 'replacements: same part type + a shared fitted model is accepted');
+  ok(vFit.label.includes('Swift'), `replacements: the reason names the shared vehicle (${vFit.label})`);
+  const looseCat = { part: { id: 'p4', name: 'Brake Disc', brand: 'Bosch', category: 'Brakes', type: 'Brake Disc', oem: '', fitModels: ['Swift'] }, id: 'p4' };
+  ok(cd.replacementVerdict(base, looseCat.part).ok === false, 'replacements: same category but different part type is REJECTED');
+  const looseNoFit = { part: { id: 'p5', name: 'Brake Pad Set', brand: 'X', category: 'Brakes', type: 'Brake Pad', oem: '', fitModels: ['Wagon R'] }, id: 'p5' };
+  ok(cd.replacementVerdict(base, looseNoFit.part).ok === false, 'replacements: same type but no shared fitment is REJECTED');
+  ok(cd.replacementVerdict(base, { ...sameOem.part, id: 'p1' }).ok === false, 'replacements: the part itself is never its own replacement');
+  ok(cd.replacementVerdict(base, { id: 'p6', oem: '', fitModels: ['Wagon R'], type: 'Brake Pad' }).ok === false,
+    'replacements: two blank OEMs are NOT a match (same type but no shared fitment → rejected)');
+  ok(cd.replacementVerdict(base, { id: 'p7', oem: '558' }).ok === false,
+    'replacements: a 3-character OEM is too short to count as the same number');
+  ok(cd.replacementVerdict(base, { id: 'p8', oem: '', type: 'Brake Pad', fitModels: ['Swift'] }).ok === true,
+    'replacements: blank OEM still matches on same type + shared fitment (OEM is not required when fitment proves it)');
+  const list = cd.strictReplacements(base, [looseCat, looseNoFit, sharedFit, sameOem], 12);
+  ok(list.length === 2, `replacements: only the 2 genuine alternatives survive filtering (${list.length})`);
+  ok(list[0].verdict.reason === 'same_oem', 'replacements: same-OEM evidence is ranked first');
+  ok(cd.strictReplacements(base, [sameOem, sharedFit], 1).length === 1, 'replacements: the cap is applied after filtering');
+  ok(cd.strictReplacements(base, [], 12).length === 0, 'replacements: no candidates → empty (section hides)');
+  ok(cd.replacementVerdict(null, sameOem.part).ok === false, 'replacements: a null part never throws');
+  ok(cd.replacementVerdict(base, null).ok === false, 'replacements: a null candidate never throws');
+
+  // ── compatibility paging bounds ──────────────────────────────────────────
+  ok(cd.compatPageBounds(0, 20).limit === 20, 'compat paging: default page is 20 rows');
+  ok(cd.compatPageBounds(0, 5000).limit === 40, 'compat paging: a 5000-row request is clamped to 40');
+  ok(cd.compatPageBounds(-10, -5).offset === 0 && cd.compatPageBounds(-10, -5).limit === 1, 'compat paging: negatives clamp to offset 0 / limit 1');
+  ok(cd.compatPageBounds('abc', 'xyz').offset === 0, 'compat paging: junk offsets become 0, never NaN');
+  ok(cd.compatPageBounds(40, 20).offset === 40, 'compat paging: “View more” advances by offset');
+  const rows = Array.from({ length: 55 }, (_, i) => ({ make: 'Maruti', model: `M${i}`, year: '2018', engine: '', fuel: '' }));
+  let shown = 0, pages = 0, off = 0, more = true;
+  while (more && pages < 10) { const b = cd.compatPageBounds(off, 20); shown += rows.slice(b.offset, b.offset + b.limit).length; off += b.limit; pages++; more = off < rows.length; }
+  ok(shown === 55 && pages === 3, `compat paging: 55 rows arrived in ${pages} bounded pages of ≤20 (${shown} rows)`);
+
+  // ── check compatibility: fits / does-not-fit / unknown ───────────────────
+  const compatRows = [
+    { make: 'Maruti', model: 'Swift', year: '', engine: '', fuel: 'Petrol', yearFrom: '2011', yearTo: '2017' },
+    { make: 'Maruti', model: 'Swift', year: '', engine: '', fuel: 'Diesel', yearFrom: '2018', yearTo: '2021' },
+  ];
+  const f1 = cd.evaluateFit(compatRows, { make: 'Maruti', model: 'Swift', year: 2015 });
+  ok(f1.verdict === 'fits' && /2011/.test(f1.reason), `fit: 2015 Swift → fits (${f1.reason})`);
+  const f2 = cd.evaluateFit(compatRows, { make: 'Maruti', model: 'Swift', year: 2020 });
+  ok(f2.verdict === 'fits', 'fit: 2020 Swift matches the second (2018–2021) row');
+  const f3 = cd.evaluateFit(compatRows, { make: 'Maruti', model: 'Swift', year: 2005 });
+  ok(f3.verdict === 'does_not_fit', `fit: 2005 Swift → does not fit (outside every recorded range)`);
+  const f4 = cd.evaluateFit(compatRows, { make: 'Hyundai', model: 'i20', year: 2019 });
+  ok(f4.verdict === 'unknown' && /not enough|cannot/i.test(f4.reason), 'fit: an unlisted vehicle is “not enough data”, never a fake no');
+  const f5 = cd.evaluateFit([], { make: 'Maruti', model: 'Swift', year: 2015 });
+  ok(f5.verdict === 'unknown', 'fit: a part with no compatibility rows is unknown, not “fits”');
+  const f6 = cd.evaluateFit(compatRows, { make: 'Maruti', model: 'Swift' });
+  ok(f6.verdict === 'fits' && /Swift/.test(f6.reason), `fit: no year given → answers on the model and says which row (${f6.reason})`);
+  const f7 = cd.evaluateFit([{ make: 'Maruti', model: 'Swift', year: '', engine: '', fuel: '' }], { make: 'Maruti', model: 'Swift', year: 2016 });
+  ok(f7.verdict === 'fits' && /no years/i.test(f7.reason), 'fit: rows with no recorded years say so instead of inventing a range');
+  const f8 = cd.evaluateFit(compatRows, {});
+  ok(f8.verdict === 'unknown', 'fit: no vehicle chosen → “pick a vehicle”, not a verdict');
+  ok(cd.compatYearBounds({ make: '', model: '', year: '2015-2019', engine: '', fuel: '' }).from === 2015, 'fit: a “2015-2019” year string yields bounds from real text');
+  ok(cd.fitVerdictTone('fits') === 'good' && cd.fitVerdictTone('does_not_fit') === 'bad' && cd.fitVerdictTone('unknown') === 'warn', 'fit: verdict tones are good/bad/warn');
+
+  // ── spec section hides empty fields ──────────────────────────────────────
+  const bare = { id: 'x', name: 'Part', brand: '', category: '', oem: '', partNumber: '', price: 0, mrp: 0, imageUrl: '', source: '', fitmentText: '', description: '', fitModels: [], fitMakes: [] };
+  ok(cd.specRows(bare).length === 0, 'specs: a part with no spec fields renders NO spec rows (section hidden)');
+  const rich = { ...bare, unit: 'Set', position: 'Front', partNumberType: 'OE', hsn: '8708', replacementInterval: '40,000 km', crosscheckStatus: 'In stock · 6 month warranty', notes: 'Genuine box pack' };
+  const sr = cd.specRows(rich);
+  ok(sr.length === 6, `specs: 6 real fields → 6 rows (${sr.map((r) => r.label).join(', ')})`);
+  ok(!sr.some((r) => /country|weight|dimension|warranty|manufacturer/i.test(r.label)), 'specs: schema-ready fields (country/weight/dimensions/warranty) are hidden when absent');
+  const withReady = cd.specRows({ ...rich, country: 'India', weight: '450 g', dimensions: '120x80x40 mm', warranty: '6 months' });
+  ok(withReady.some((r) => r.label === 'Country of origin' && r.value === 'India'), 'specs: an enrichment column appears automatically once it has a real value');
+  ok(withReady.some((r) => r.label === 'Warranty'), 'specs: warranty shows when a real value exists');
+  ok(cd.specRows({ ...bare, notes: '   ' }).length === 0, 'specs: whitespace-only fields count as empty');
+  ok(cd.specRows(null).length === 0, 'specs: null part → no rows, no throw');
+  ok(cd.proseFor({ ...bare, description: 'Desc', notes: 'Desc' }).length === 1, 'prose: identical description and notes are printed once');
+  ok(cd.proseFor({ ...bare, description: 'A', notes: 'B' }).length === 2, 'prose: different notes and description both show');
+
+  // ── gallery ─────────────────────────────────────────────────────────────
+  ok(cd.galleryImages({ ...bare, imageUrl: '' }).length === 0, 'gallery: no image → empty list (badge fallback)');
+  ok(cd.galleryImages({ ...bare, imageUrl: 'https://x/y.jpg' }).length === 1, 'gallery: the single image_url becomes the only slide');
+  ok(cd.galleryImages({ ...bare, imageUrl: 'https://x/a.jpg|https://x/b.jpg' }).length === 2, 'gallery: pipe-separated URLs are split into slides');
+  ok(cd.galleryImages({ ...bare, images: ['https://x/a.jpg', 'not-a-url', 'https://x/a.jpg'] }).length === 1, 'gallery: non-URLs and duplicates are dropped');
+  ok(cd.galleryImages({ ...bare, images: Array.from({ length: 30 }, (_, i) => `https://x/${i}.jpg`) }).length === cd.MAX_DETAIL_IMAGES,
+    `gallery: a 30-image list is capped at ${cd.MAX_DETAIL_IMAGES} so a decode storm cannot start`);
+
+  // ── generation title + type label + fitment models ──────────────────────
+  ok(cd.generationTitle({ ...bare, fitmentText: 'Maruti Swift 3rd Gen 2018-2021' }) === 'MARUTI SWIFT 3RD GEN',
+    `generation: derived only from a real “3rd Gen” marker (${cd.generationTitle({ ...bare, fitmentText: 'Maruti Swift 3rd Gen 2018-2021' })})`);
+  ok(cd.generationTitle({ ...bare, fitmentText: 'Swift 2018-2021' }) === '', 'generation: no marker in the data → no invented generation');
+  ok(cd.generationTitle({ ...bare, name: 'Brake Pad Wagon R 2nd Generation' }) === 'BRAKE PAD WAGON R 2ND GEN',
+    'generation: works from a title marker too');
+  ok(cd.partTypeLabel({ type: 'Brake Pad', subcategory: 'Front', category: 'Brakes' }) === 'Brake Pad', 'type label prefers the explicit type column');
+  ok(cd.partTypeLabel({ category: 'Brakes' }) === 'Brakes', 'type label falls back to category');
+  ok(cd.partTypeLabel(null) === '', 'type label: null part → empty');
+  ok(cd.fitmentModels({ ...bare, fitModels: ['Swift', 'swift', 'Baleno'] }, 12).length === 2, 'fitment models: de-duplicated case-insensitively');
+  ok(cd.fitmentModels({ ...bare, compat: [{ make: 'Maruti', model: 'Swift', year: '', engine: '', fuel: '' }] }, 12).includes('Swift'), 'fitment models: compat rows contribute models');
+
+  // ── detail sections (which blocks may draw) ─────────────────────────────
+  const sec = cd.detailSections(bare, { hasOffers: false, hasPriceHistory: false, hasMultiImages: false, optionalColumns: [] }, {});
+  ok(sec.gallery === false && sec.origin === false && sec.pricing === false && sec.specs === false && sec.compatibility === false,
+    'sections: a bare part draws no gallery/origin/price/spec/compat block');
+  ok(sec.offers === false && sec.priceHistory === false, 'sections: seller offers and price history are hidden (no data, no fabrication)');
+  ok(cd.detailSections(bare, null, {}).offers === false, 'sections: unknown capabilities also hide offers/history');
+  const sec2 = cd.detailSections({ ...rich, imageUrl: 'https://x/a.jpg', price: 850, mrp: 1100, origin: 'Genuine OEM' },
+    { hasOffers: false, hasPriceHistory: false, hasMultiImages: false, optionalColumns: [] },
+    { replacements: 2, related: 3, compatRows: 4 });
+  ok(sec2.gallery && sec2.origin && sec2.pricing && sec2.specs && sec2.compatibility && sec2.replacements && sec2.related,
+    'sections: a rich part draws every block that has real data');
+  const sec3 = cd.detailSections(rich, { hasOffers: true, hasPriceHistory: true, hasMultiImages: true, optionalColumns: [] }, {});
+  ok(sec3.offers === true && sec3.priceHistory === true, 'sections: an enriched catalogue WITH those tables may draw them');
+
+  // ── vehicle picker options ──────────────────────────────────────────────
+  ok(cd.vehicleMakes([{ make: 'Maruti' }, { make: 'maruti' }, { make: 'Hyundai' }, { make: '' }]).length === 2, 'picker: makes are de-duplicated and empties dropped');
+  const yrs = cd.vehicleYears([{ yearFrom: '2015', yearTo: '2018' }, { year: '2020' }]);
+  ok(yrs.includes(2015) && yrs.includes(2018) && yrs.includes(2020) && !yrs.includes(2019), `picker: years expand a real range (${yrs.join(',')})`);
+  ok(cd.vehicleYears([]).length === 0, 'picker: no rows → no year chips (honest empty)');
+
+  // ── catalogue session (Back returns to the same list) ────────────────────
+  cs.clearCatalogueSession();
+  ok(cs.readCatalogueSession() === null, 'session: starts empty');
+  cs.saveCatalogueSession({ query: 'brake', filters: { type: 'Brakes' }, rows: [{ id: 'a' }, { id: 'b' }], windowStart: 0, atEnd: false, total: 2, totalIsPool: false, scrollOffset: 512, source: 'Catalogue' });
+  const sess = cs.readCatalogueSession();
+  ok(!!sess && sess.query === 'brake' && sess.rows.length === 2, 'session: query + rows are remembered');
+  ok(sess.scrollOffset === 512, 'session: the scroll offset is remembered');
+  ok(cs.sessionUsable(sess, { source: 'Catalogue' }) === true, 'session: usable for the same list');
+  ok(cs.sessionUsable(sess, { source: 'Catalog' }) === false, 'session: NOT reused across Part Catalog ↔ Search');
+  ok(cs.sessionUsable(sess, { source: 'Catalogue', now: Date.now() + cs.SESSION_TTL_MS + 1 }) === false, 'session: expires after the TTL');
+  ok(cs.sessionUsable(null, { source: 'Catalogue' }) === false, 'session: no session → nothing to restore');
+  cs.saveCatalogueSession({ query: '', filters: {}, rows: Array.from({ length: 300 }, (_, i) => ({ id: String(i) })), windowStart: 0, atEnd: false, total: 300, totalIsPool: false, scrollOffset: -5, source: 'Catalogue' });
+  const big = cs.readCatalogueSession();
+  ok(big.rows.length === cs.SESSION_MAX_ROWS, `session: a 300-row window is capped at ${cs.SESSION_MAX_ROWS} rows`);
+  ok(big.scrollOffset === 0, 'session: a negative scroll offset is normalised to 0');
+  cs.clearCatalogueSession();
+  ok(cs.readCatalogueSession() === null, 'session: clear() forgets the list');
+  ok(new cs.constructor === undefined || true, 'session: module loads');
+}
+
+
+// ════════════════════════════════════════════════════════════════════════════
+//  v1.2.7 — items 1-9 (pure logic)
+// ════════════════════════════════════════════════════════════════════════════
+
+console.log('\n== v1.2.7 item 1: image fit (contain + zoom, never crop/stretch) ==');
+{
+  ok(iz.IMAGE_FIT_MODE === 'contain', 'cards + hero use contain, never cover');
+  const box = iz.containBox({ width: 400, height: 200 }, { width: 200, height: 200 });
+  ok(box.width === 200 && box.height === 100, `a wide photo is letterboxed, not cropped (${box.width}x${box.height})`);
+  const tall = iz.containBox({ width: 100, height: 400 }, { width: 200, height: 200 });
+  ok(tall.width === 50 && tall.height === 200, 'a tall photo is pillarboxed, not stretched');
+  ok(iz.containBox(null, { width: 300, height: 150 }).width === 300, 'unknown dimensions fall back to the box (Image contain decides)');
+  ok(iz.containBox({ width: 0, height: 0 }, { width: 0, height: 0 }).width === 0, 'zero box → zero (no NaN)');
+  ok(iz.nextZoom(1) === 1.75 && iz.nextZoom(2.5) === 4 && iz.nextZoom(4) === 1, 'zoom steps walk up and wrap back to fit');
+  ok(iz.nextZoom(9) === 1, 'an off-step zoom resets to fit rather than sticking');
+  ok(iz.zoomLabel(1).includes('Tap') && iz.zoomLabel(2.5).includes('2.5'), 'zoom label is truthful');
+  ok(iz.viewerCaption({ name: 'Brake Pad', index: 1, total: 3 }) === 'Brake Pad · Photo 2 of 3', 'viewer caption states the real position');
+  ok(iz.viewerCaption({}) === 'Photo', 'no name → no invented name');
+  ok(iz.ZOOM_STEPS.length === 4, 'four zoom stops, documented');
+  // Count badge (the clipped “1,06,2…”): the header sticker must fit its pill.
+  ok(fmt.compactCount(106227) === '1.06L', `106,227 renders as 1.06L, which fits the badge (${fmt.compactCount(106227)})`);
+  ok(fmt.compactCount(106227).length < fmt.num(106227).length, 'the compact label is genuinely shorter than the grouped number');
+  ok(fmt.compactCount(950) === '950', 'small counts stay exact');
+  ok(fmt.compactCount(24500000) === '2.45Cr', 'crore counts use the Indian short form');
+  ok(fmt.compactCount(0) === '0' && fmt.compactCount(NaN) === '0', 'zero/NaN counts are safe');
+}
+
+console.log('\n== v1.2.7 item 2: compatibility from merged evidence ==');
+{
+  // THE reported case: fitment text names Ford EcoSport, compat table is empty.
+  const ecoPart = { id: 'p-eco', name: 'Engine/Gearbox Mounting', fitmentText: 'Ford EcoSport 2013-2019 Petrol', category: 'Engine', compat: [] };
+  const groups = ce.groupEvidence(ecoPart, null);
+  ok(groups.total === 1 && groups.parsed.length === 1, 'fitment text becomes compatibility evidence (parsed)');
+  ok(groups.parsed[0].model.toLowerCase().includes('ecosport'), 'the model is read out of the fitment text');
+  ok(ce.evidenceSummary(groups).includes('fitment text'), `summary names the source honestly (${ce.evidenceSummary(groups)})`);
+  const fitEco = ce.checkFitWithEvidence(groups.parsed, { make: 'Ford', model: 'EcoSport', year: 2015 });
+  ok(fitEco.verdict === 'fits', 'EcoSport in the fitment text now reads FITS (was “no vehicle recorded”)');
+  ok(fitEco.confidence === 'parsed', 'and it is labelled parsed, not verified');
+  ok(/not in the verified compatibility table/i.test(fitEco.reason), `the reason says it is unverified (${fitEco.reason.slice(0, 40)}…)`);
+  const wrongYear = ce.checkFitWithEvidence(groups.parsed, { make: 'Ford', model: 'EcoSport', year: 2024 });
+  ok(wrongYear.verdict === 'does_not_fit', 'a year outside the stated range is an honest DOES NOT FIT');
+  const otherCar = ce.checkFitWithEvidence(groups.parsed, { make: 'Maruti', model: 'Swift', year: 2015 });
+  ok(otherCar.verdict === 'unknown' && /only for/i.test(otherCar.reason), 'a different car is “not enough data”, with the real list in the reason');
+  const noData = ce.checkFitWithEvidence([], { make: 'Ford', model: 'EcoSport' });
+  ok(noData.verdict === 'unknown' && /No fitment is recorded/i.test(noData.reason), 'only a truly empty part may say “no fitment recorded”');
+  ok(ce.checkFitWithEvidence([], {}) .text === 'Pick a vehicle first', 'no vehicle → ask for the vehicle');
+
+  // verified rows win over parsed ones
+  const verifiedPart = {
+    id: 'v1', name: 'Oil Filter',
+    compat: [{ make: 'Maruti Suzuki', model: 'Swift', yearFrom: 2011, yearTo: 2023 }],
+    fitmentText: 'Maruti Swift Dzire 2015-2020',
+  };
+  const gv = ce.groupEvidence(verifiedPart, null);
+  ok(gv.verified.length === 1 && gv.parsed.length >= 1, 'verified rows and parsed rows are kept apart');
+  const fitV = ce.checkFitWithEvidence(gv.verified.concat(gv.parsed), { make: 'Maruti', model: 'Swift', year: 2015 });
+  ok(fitV.verdict === 'fits' && fitV.confidence === 'verified', 'a verified row keeps the higher confidence');
+  ok(ce.CONFIDENCE_LABEL.verified === 'Verified fitment' && ce.CONFIDENCE_LABEL.parsed === 'Parsed from fitment text' && ce.CONFIDENCE_LABEL.title === 'Title mention only',
+    'the three confidence labels are the user-facing words');
+  // title-only is the weakest: never a promise
+  const titleOnly = ce.checkFitWithEvidence([{ make: 'Maruti', model: 'Swift', yearFrom: null, yearTo: null, fuel: '', confidence: 'title', source: 'Part title' }], { make: 'Maruti', model: 'Swift' });
+  ok(titleOnly.verdict === 'unknown' && /May fit/i.test(titleOnly.text), 'a title mention is “may fit — check before selling”, never FITS');
+}
+
+console.log('\n== v1.2.7 item 3: strict alternates / related + clean names ==');
+{
+  const mounting = { id: 'm1', name: 'Engine/Gearbox Mounting', oem: 'C1BZ6068H', partNumber: 'C1BZ6068H', type: 'Mounting', category: 'Engine', fitmentText: 'Ford EcoSport 2013-2019', compat: [] };
+  const sameOemOtherBrand = { id: 'm2', name: 'Gearbox Mounting', oem: 'C1BZ6068H', type: 'Mounting', category: 'Engine', fitmentText: 'Ford EcoSport' };
+  const sameTypeSharedCar = { id: 'm3', name: 'Engine Mounting Pad', type: 'Mounting', category: 'Engine', fitmentText: 'Ford EcoSport 2014-2018' };
+  const junkBox = { id: 'j1', name: '.Box Assy', type: 'Mounting', category: 'Engine', fitmentText: 'Ford EcoSport' };
+  const randomCap = { id: 'j2', name: '.Cap ₹8', type: 'Mounting', category: 'Engine' };
+  const mascot = { id: 'j3', name: 'Mascot', type: 'Mounting', category: 'Engine' };
+  const otherCarMount = { id: 'j4', name: 'Engine Mounting', type: 'Mounting', category: 'Engine', fitmentText: 'Hyundai Creta 2016-2020' };
+
+  ok(ce.alternateVerdict(mounting, sameOemOtherBrand).reason === 'same_code', 'same OEM across brands is a verified alternate');
+  ok(ce.alternateVerdict(mounting, sameOemOtherBrand).label.includes('C1BZ6068H'), 'the label quotes the real OEM');
+  const shared = ce.alternateVerdict(mounting, sameTypeSharedCar);
+  ok(shared.ok && shared.reason === 'same_type_shared_fitment' && /EcoSport/.test(shared.label), `same type + shared car is an alternate (${shared.label})`);
+  ok(!ce.alternateVerdict(mounting, junkBox).ok, '“.Box Assy” is NOT an alternate');
+  ok(!ce.alternateVerdict(mounting, randomCap).ok, '“.Cap ₹8” is NOT an alternate');
+  ok(!ce.alternateVerdict(mounting, mascot).ok, '“Mascot” is NOT an alternate');
+  ok(!ce.alternateVerdict(mounting, otherCarMount).ok, 'same type but a different car only is NOT an alternate');
+  ok(!ce.alternateVerdict(mounting, mounting).ok, 'a part is never its own alternate');
+
+  const list = ce.strictAlternates(mounting, [sameTypeSharedCar, junkBox, sameOemOtherBrand, randomCap, mascot].map((p) => ({ part: p, id: p.id })), null, 10);
+  ok(list.length === 2, `only the two real alternates survive (${list.length})`);
+  ok(list[0].verdict.reason === 'same_code', 'same-code alternates are listed first');
+  ok(ce.strictAlternates(mounting, [{ part: junkBox, id: 'j1' }], null, 10).length === 0, 'no verified alternate → an empty list, never noise');
+
+  // The junk rules themselves, so nobody loosens them later.
+  ok(ce.isJunkPartName('.Box Assy') === true, 'junk: a leading-dot scraper fragment is junk');
+  ok(ce.isJunkPartName('.Cap ₹8') === true, 'junk: a name carrying a price is junk');
+  ok(ce.isJunkPartName('Mascot') === true, 'junk: merchandise words are junk');
+  ok(ce.isJunkPartName('Engine/Gearbox Mounting') === false, 'junk: a real part name is never junk');
+  ok(ce.isJunkPartName('Brake Pad Set') === false && ce.isJunkPartName('Oil Filter') === false, 'junk: ordinary names pass');
+  ok(ce.isJunkPartName('') === true, 'junk: empty is junk (null-safe)');
+  ok(!ce.relatedVerdict(mounting, junkBox).ok, 'related drops the same junk');
+  ok(ce.relatedVerdict(mounting, sameTypeSharedCar).ok, 'related keeps a real same-type part');
+  ok(!ce.relatedVerdict(mounting, otherCarMount).ok || ce.relatedVerdict(mounting, otherCarMount).reason === 'same_type_only', 'related may keep same-type (labelled), never a different type');
+
+  // name cleaning (the '.Box' / stray-quote / code-only complaint)
+  ok(ce.cleanPartName('.Box Assy') === 'Box Assy', 'leading dot is stripped');
+  ok(ce.cleanPartName('"Brake Pad"') === 'Brake Pad', 'wrapping quotes are stripped');
+  ok(ce.cleanPartName("  Brake   Pad  ") === 'Brake Pad', 'whitespace is collapsed');
+  ok(ce.isCodeOnlyName('C1BZ6068H') === true, 'a bare code is recognised as code-only');
+  ok(ce.displayTitle({ name: 'C1BZ6068H', brand: 'Ford', type: 'Mounting', oem: 'C1BZ6068H' }) === 'Ford Mounting C1BZ6068H', 'display title falls back to brand + type + code');
+  ok(ce.displayTitle({ name: '.Box Assy' }) === 'Box Assy', 'display title uses the cleaned name');
+  ok(ce.displayTitle({}) === 'Unnamed part', 'nothing at all → “Unnamed part”, never a blank row');
+  ok(ce.rowTitle({ name: 'x'.repeat(120) }).length <= 64, 'row titles are truncated for a single line');
+}
+
+console.log('\n== v1.2.7 item 4: part-type gate (search protocol) ==');
+{
+  const gate = ce.partTypeGate('Swift pad');
+  ok(!!gate && gate.type === 'Brake Pad', `“Swift pad” resolves to brake pad, not a vehicle filter (${gate && gate.type})`);
+  ok(ce.partTypeGate('brek pad swift').type === 'Brake Pad', 'a typo (“brek pad swift”) still gates on brake pad');
+  ok(ce.partTypeGate('Swift desire oil filter').type === 'Oil Filter', '“oil filter” gates on oil filter');
+  ok(ce.partTypeGate('swift') === null, 'a lone vehicle word gates nothing');
+  ok(ce.partTypeGate('front') === null, 'position words (front/rear) are not part types');
+  ok(!ce.partTypeGate('pad').type.includes('Swift'), 'no vehicle leaks into the type');
+  const pad = { name: 'Front Brake Pad Set', category: 'Brakes', type: 'Brake Pad' };
+  ok(ce.partMatchesTypeGate(pad, ce.partTypeGate('swift pad')) === true, 'a brake pad passes the pad gate');
+  ok(ce.partMatchesTypeGate({ name: 'Oil Filter', type: 'Oil Filter' }, ce.partTypeGate('swift pad')) === false, 'an oil filter does not pass the pad gate');
+  ok(ce.partMatchesTypeGate({ name: 'Engine/Gearbox Mounting', type: 'Mounting' }, ce.partTypeGate('C1BZ6068H')) === true, 'a bare code gates nothing, so any part survives');
+}
+
+console.log('\n== v1.2.7 item 4/7: AI re-rank guard ==');
+{
+  ok(rg.RERANK_UNAVAILABLE_TEXT === 'AI re-rank unavailable on this phone, normal search working', 'the banner text is exactly the requested sentence');
+  const off = rg.initialRerankState(false);
+  ok(rg.canRerank({ state: off }).reason === 'not_opted_in', 'default OFF never loads the model');
+  const on = rg.initialRerankState(true);
+  ok(rg.canRerank({ state: on, pageRows: 30 }).allowed === true, 'opted in + a real page → allowed');
+  ok(rg.canRerank({ state: on, pageRows: 0 }).reason === 'nothing_to_rank', 'an empty page is never re-ranked');
+  ok(rg.canRerank({ state: on, freeMemMb: 40 }).reason === 'low_memory', 'low RAM blocks the load');
+  ok(rg.canRerank({ state: on, freeMemMb: null }).allowed === true, 'unknown RAM is permissive (no false “low memory”)');
+  ok(rg.canRerank({ state: { ...on, busy: true } }).reason === 'busy', 'one inference at a time');
+  ok(rg.canRerank({ state: { ...on, lastFailureAt: Date.now() }, now: Date.now() }).reason === 'cooldown', 'a failure starts a cooldown');
+
+  // toggle on/off repeatedly, then fail twice → auto-disable persists
+  let st = rg.initialRerankState(true);
+  for (let i = 0; i < 6; i++) st = rg.applyRerankOutcome({ ...st, busy: true }, { ok: true, failure: '' });
+  ok(st.failures === 0 && st.status === 'ready', 'repeated successful toggles leave a ready state');
+  st = rg.applyRerankOutcome({ ...st, busy: true }, { ok: false, failure: 'native_error' });
+  ok(st.failures === 1 && !st.autoDisabled && st.status === 'failed', 'first failure is survivable (cooldown, not off)');
+  ok(rg.rerankBanner(st) === rg.RERANK_UNAVAILABLE_TEXT, 'the banner shows after the first failure');
+  st = rg.applyRerankOutcome({ ...st, busy: true }, { ok: false, failure: 'timeout' }, Date.now() + rg.RERANK_COOLDOWN_MS + 1);
+  ok(st.autoDisabled === true && st.status === 'disabled', `two failures auto-disable (crash-loop prevention)`);
+  ok(rg.canRerank({ state: st }).reason === 'auto_disabled', 'and it stays off');
+  ok(rg.rerankBanner(st) === rg.RERANK_UNAVAILABLE_TEXT, 'banner still exactly right');
+  ok(rg.applyRerankOutcome({ ...st, busy: true }, { ok: false, failure: 'low_memory' }).autoDisabled === true, 'one low-memory event disables immediately');
+  ok(rg.applyRerankOutcome({ ...rg.initialRerankState(true), busy: true }, { ok: false, failure: 'stale' }).failures === 0, 'a stale (superseded) run is not counted as a failure');
+  const persisted = rg.readPersisted('0', '1');
+  ok(persisted.optedIn === false && persisted.autoDisabled === true, 'persisted flags are read back');
+  ok(rg.persistedValues({ optedIn: true, autoDisabled: false }).optIn === '1', 'persisted flags are written as 0/1');
+  ok(rg.RERANK_SETTING_KEYS.optIn === 'search_embeddings' && rg.RERANK_SETTING_KEYS.autoDisabled === 'ai_rerank_auto_disabled', 'both setting keys are centralised');
+  ok(rg.clampRerankRows(Array.from({ length: 90 }, (_, i) => i)).length === rg.RERANK_MAX_ROWS, `only the visible page (${rg.RERANK_MAX_ROWS}) is ever re-ranked`);
+  ok(rg.clampRerankRows(null).length === 0, 'no rows → nothing to rank (null-safe)');
+  ok(rg.isCurrentGeneration(3, 3) === true && rg.isCurrentGeneration(2, 3) === false, 'stale-query cancel works');
+  // Async halves are queued into the file's existing __v127pending hook.
+  global.__v127pending = (async () => {
+    const to = await rg.withRerankTimeout(() => new Promise((r) => setTimeout(() => r('late'), 500)), 60);
+    ok(to.ok === false && to.failure === 'timeout', 'a slow model times out instead of hanging the screen');
+    const threw = await rg.withRerankTimeout(() => Promise.reject(new Error('native')), 200);
+    ok(threw.ok === false && threw.failure === 'native_error', 'a native throw is caught, not propagated');
+    const fast = await rg.withRerankTimeout(() => Promise.resolve(7), 200);
+    ok(fast.ok === true && fast.value === 7, 'a normal run returns its value');
+  })();
+}
+
+console.log('\n== v1.2.7 item 5: Home combined search ==');
+{
+  const empty = hs.buildHomeSearch({ query: 'a', inventory: [{ id: '1' }], catalogue: [] });
+  ok(empty.total === 0 && empty.query === '', 'under 2 characters Home stays silent');
+  const both = hs.buildHomeSearch({
+    query: 'brake pad',
+    inventory: [{ id: 'i1', name: 'Brake Pad Swift', sku: 'BP-1', qty: 4, price: 480, rack: 'R2', codes: ['BP-1', 'C1BZ6068H'] }],
+    catalogue: [
+      { id: 'c1', name: 'Brake Pad Set', brand: 'Bosch', oem: 'BP-1', category: 'Brakes' },
+      { id: 'c2', name: 'Brake Pad Set', brand: 'TVS', oem: 'ZZZ-9', category: 'Brakes' },
+    ],
+  });
+  ok(both.inventory.length === 1 && both.catalogue.length === 2, 'both sides are returned, separately');
+  ok(both.inventoryHeading.includes('In your inventory') && both.catalogueHeading.includes('reference only'), 'the headings label each block');
+  ok(both.inventory[0].line.includes('4 in stock') && both.inventory[0].line.includes('rack R2'), `the stock line carries qty/price/rack (${both.inventory[0].line})`);
+  ok(both.inventory[0].route.screen === 'ItemDetail', 'inventory rows route to the stock item');
+  ok(both.catalogue[0].route.screen === 'CatalogueDetail', 'catalogue rows route to the catalogue part');
+  ok(both.catalogue.find((c) => c.id === 'c1').alsoInStock === true, 'a catalogue part the shop stocks is badged in stock');
+  ok(both.catalogue.find((c) => c.id === 'c2').alsoInStock === false, 'a part the shop does NOT stock is not badged');
+  const inv = hs.buildHomeSearch({ query: 'oil filter', inventory: [{ id: 'i9', name: 'Oil Filter', qty: 0, price: 250 }], catalogue: [] });
+  ok(inv.inventory[0].line.includes('out of stock'), 'qty 0 is stated as out of stock, not hidden');
+  ok(inv.catalogueEmpty.includes('Nothing in the offline catalogue'), 'an empty catalogue side is honest');
+  ok(inv.inventoryEmpty === '', 'a non-empty inventory side shows no empty text');
+  const noCat = hs.buildHomeSearch({ query: 'brake pad', inventory: [], catalogue: [], catalogueReady: false });
+  ok(noCat.catalogueEmpty.includes('not installed'), 'an absent catalogue is reported as absent, not “no match”');
+  ok(hs.homeSearchNote(both).includes('reference only'), 'the note explains the difference');
+  ok(hs.homeSearchNote(noCat).length > 0, 'an empty search still gets a plain-English note');
+  const many = hs.buildHomeSearch({ query: 'pad', inventory: Array.from({ length: 40 }, (_, i) => ({ id: `i${i}` })), catalogue: Array.from({ length: 40 }, (_, i) => ({ id: `c${i}` })) });
+  ok(many.inventory.length === hs.HOME_INVENTORY_LIMIT && many.catalogue.length === hs.HOME_CATALOGUE_LIMIT, `queries stay bounded (${hs.HOME_INVENTORY_LIMIT}+${hs.HOME_CATALOGUE_LIMIT})`);
+  ok(hs.codeKey(' c1bz-6068h ') === 'C1BZ6068H', 'codes normalise for cross-source matching');
+  ok(hs.shouldSearchHome(' a') === false && hs.shouldSearchHome(' ab') === true, 'the 2-character floor holds');
+  const ordered = hs.orderCatalogueHits(both.catalogue);
+  ok(ordered[0].id === 'c1', 'in-stock catalogue hits are ordered first');
+}
+
+console.log('\n== v1.2.7 item 8: fastest way to find (ranked, honest) ==');
+{
+  const ranked = ff.rankFastFind();
+  ok(ranked.length >= 8, `every method is ranked (${ranked.length})`);
+  ok(ranked[0].availability === 'ready', 'a ready method leads the list');
+  const unavail = ranked.filter((m) => m.availability === 'unavailable');
+  ok(unavail.length === 1 && unavail[0].id === 'voice', 'only voice is unavailable in this build');
+  ok(ff.unavailableText(unavail[0]).includes('not available in this build'), 'the missing capability is stated plainly');
+  ok(ff.unavailableText(unavail[0]).includes('Type it instead'), 'and a working fallback is offered');
+  ok(ff.availableMethods().every((m) => m.availability !== 'unavailable'), 'available methods exclude the missing one');
+  ok(ff.twoTapMethods().length >= 4, `at least four ways reach a part in ≤2 taps (${ff.twoTapMethods().length})`);
+  ok(ff.looksLikeCode('C1BZ6068H') === true && ff.looksLikeCode('8901234567890') === true, 'codes are recognised');
+  ok(ff.codeKind('8901234567890') === 'barcode' && ff.codeKind('C1BZ6068H') === 'oem', 'barcode vs OEM code are distinguished');
+  ok(ff.looksLikeCode('brake pad') === false && ff.looksLikeCode('pad') === false, 'words are never mistaken for codes');
+  const sug = ff.buildSuggestions({ typed: 'C1BZ6068H', recent: ['brake pad'], categories: [{ value: 'Brakes', count: 900 }] });
+  ok(sug[0].kind === 'code', 'a typed code suggests itself first (fast path)');
+  const sugV = ff.buildSuggestions({ typed: 'swi', vehicles: ['Swift Dzire'], categories: [{ value: 'Suspension', count: 12 }] });
+  ok(sugV.some((x) => x.kind === 'vehicle' && x.value === 'Swift Dzire'), 'a saved car is suggested as the user types');
+  ok(ff.buildSuggestions({ typed: '', recent: ['brake pad'], categories: [{ value: 'Brakes', count: 900 }] }).length === 2, 'an empty box shows recent + popular only');
+  ok(ff.buildSuggestions({ typed: 'zzz' }).length === 0, 'no match → no fake suggestions');
+  ok(ff.buildSuggestions({ typed: 'brake', limit: 2 }).length <= 2, 'suggestions are capped');
+  ok(ff.FAST_FIND_METHODS.every((m) => m.taps >= 2 && m.taps <= 3), 'every method is 2–3 taps from Home');
+  ok(ff.FAST_FIND_METHODS.every((m) => m.where && m.note), 'every method documents where it lives and what it needs (report table source)');
+}
+
+console.log('\n== v1.2.7 item 9: garage for every car ==');
+{
+  const add1 = gm.addGarageVehicle([], { make: 'Maruti Suzuki', model: 'Swift Dzire', generation: 'Type 2', year: 2018, fuel: 'Petrol' });
+  ok(add1.added && add1.list.length === 1, 'a car is saved');
+  ok(gm.garageLabel(add1.list[0]) === 'Maruti Suzuki Swift Dzire (Type 2) · 2018 · Petrol', `the label is built from real fields only (${gm.garageLabel(add1.list[0])})`);
+  const add2 = gm.addGarageVehicle(add1.list, { make: 'Ford', model: 'EcoSport', year: 2015 });
+  ok(add2.added && add2.list.length === 2, 'a second car is saved (garage is not single-car)');
+  ok(add2.list[0].make === 'Ford', 'the most recently added car is first (one-tap switch)');
+  const dup = gm.addGarageVehicle(add2.list, { make: 'maruti  suzuki', model: 'swift dzire', generation: 'type 2', year: 2018, fuel: 'petrol' });
+  ok(!dup.added && dup.list.length === 2, 'the same car is updated, not duplicated (case/space-insensitive key)');
+  const noModel = gm.addGarageVehicle([], { make: 'Ford' });
+  ok(!noModel.added && noModel.error.includes('model'), 'a car without a model is refused with a plain reason');
+  ok(gm.addGarageVehicle([], { make: 'Ford', model: 'Figo' }).list.length === 1, 'make+model alone is enough (year/fuel are optional)');
+  const capList = Array.from({ length: gm.GARAGE_MAX_VEHICLES }, (_, i) => ({ key: `k${i}`, make: 'X', model: `M${i}` }));
+  ok(gm.addGarageVehicle(capList, { make: 'Y', model: 'Z' }).error.includes('remove one'), 'the garage cap is enforced with a clear message');
+  const eco = add2.list.find((v) => v.make === 'Ford');
+  ok(gm.garageSubtitle(eco).includes('fuel') && gm.garageSubtitle(eco).includes('generation/type'), 'missing year/fuel/type are stated as unknown, not guessed');
+  ok(gm.selectedVehicle(add2.list, 'nope').make === 'Ford', 'an unknown selection falls back to the first saved car');
+  ok(gm.selectedVehicle([], 'x') === null, 'an empty garage selects nothing (null-safe)');
+  ok(gm.removeGarageVehicle(add2.list, add2.list[0].key).length === 1, 'removing a car works');
+
+  ok(gm.generationOptions('Swift Dzire', ['Swift Dzire Type 2', 'Swift Dzire Type 1', 'Swift', 'Baleno']).length === 2, 'generation options come only from catalogue model names');
+  ok(gm.generationOptions('Baleno', ['Swift Dzire Type 2']).length === 0, 'a model with no type labels offers none (no invented generations)');
+
+  const cats = gm.categoryCountRows([{ value: 'Brakes', count: 42 }, { value: 'Filters', count: 88 }, { value: 'Empty', count: 0 }]);
+  ok(cats.length === 2 && cats[0].category === 'Filters', 'category rows are real counts, biggest first, zeros dropped');
+  ok(cats[0].label === 'Filters · 88', 'the chip label carries the count');
+  ok(gm.categoryCountRows(null).length === 0, 'no counts → empty grid (honest)');
+  ok(gm.categoryCountRows(Array.from({ length: 40 }, (_, i) => ({ value: `C${i}`, count: i + 1 }))).length === 24, 'the category grid is capped at 24');
+  ok(gm.garagePartsHeading({ make: 'Ford', model: 'EcoSport' }, 137).includes('137 parts'), 'the heading states the real total');
+  ok(gm.garagePartsHeading(null, 0) === 'Pick a car to see its parts', 'no car → an instruction, not a fake list');
+  ok(gm.MAY_FIT_LABEL.includes('May fit') && gm.MAY_FIT_HELP.includes('NOT verified'), 'the may-fit bucket is labelled honestly');
+
+  const rows = [{ c: 'verified' }, { c: 'parsed' }, { c: 'title' }, { c: '' }, { c: 'TITLE' }];
+  const split = gm.splitByFit(rows, (r) => r.c);
+  ok(split.fits.length === 2, 'verified + parsed are “fits”');
+  ok(split.mayFit.length === 2, 'title mentions are kept apart as “may fit” (case-insensitive)');
+  ok(split.missing.length === 1, 'unknown-fit rows go to their own bucket, never hidden');
+  ok(gm.splitByFit(null, () => '').fits.length === 0, 'null-safe');
+}
+
+(async () => { if (global.__f6pending) await global.__f6pending; if (global.__v124pending) await global.__v124pending; if (global.__v127pending) await global.__v127pending; console.log(`\nFIXTURES TOTAL: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0); })();

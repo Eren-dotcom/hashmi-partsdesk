@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hashmi",
     "slug": "hashmi-inventory",
-    "version": "1.2.6",
+    "version": "1.2.7",
     "orientation": "portrait",
     "icon": "./assets/hashmi-logo.png",
     "userInterfaceStyle": "light",
@@ -25,7 +25,7 @@
     },
     "android": {
       "package": "com.hashmi.inventory",
-      "versionCode": 10,
+      "versionCode": 11,
       "adaptiveIcon": {
         "foregroundImage": "./assets/hashmi-logo.png",
         "backgroundColor": "#FFFFFF"
@@ -66,6 +66,15 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "enablePngCrunchInReleaseBuilds": true,
+            "buildArchs": [
+              "arm64-v8a"
+            ],
+            "enableBundleCompression": true,
+            "packagingOptions": {
+              "jniLibs": {
+                "useLegacyPackaging": true
+              }
+            },
             "extraProguardRules": "# Hashmi release rules: protect reflection/native entry points\n# while R8 shrinks everything else (optimization 5, config only).\n-keepattributes Signature,InnerClasses,EnclosingMethod\n-keepclassmembers class * { native <methods>; }\n-keepclassmembers class * extends android.os.Parcelable { public static final android.os.Parcelable$Creator *; }"
           }
         }

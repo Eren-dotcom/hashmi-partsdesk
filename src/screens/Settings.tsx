@@ -8,16 +8,18 @@ import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Sticker } 
 import { APP_VERSION, COLORS } from '../constants';
 import { useStore } from '../store';
 import {
-  BACKUP_TABLES, clearBusinessData, countCatalog, clearCatalog, exportAllData, getSetting, importAllData,
+  BACKUP_TABLES, clearBusinessData, clearCatalog, exportAllData, getSetting, importAllData,
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
-  countSeedCatalog, clearSeedCatalog, installSeedCatalog,
 } from '../db';
+import { getCatalogueCount } from '../catalogue';
 import { dateTimeFmt, num, rowsToCsv, todayKey } from '../format';
 import { clearLookupCache, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
 import { pickBackupJson, pickCsvRows, shareFile, writeExportFile } from '../services';
+import { setEmbeddingsOptIn } from '../embeddingSearch';
+import { RERANK_SETTING_KEYS, RERANK_UNAVAILABLE_TEXT, persistedValues, readPersisted } from '../rerankGuard';
 import type { Lang } from '../i18n';
 import { describeStatus, fixLabel } from '../supabaseSetup';
 
@@ -529,23 +531,28 @@ export function SettingsScreen() {
           </Text>
         </Section>
 
-        {/* Part catalog (Addendum 5) */}
-        <Section title="PART CATALOG">
-          <CatalogStatus tick={queueTick} />
-          <SeedCatalogControls tick={queueTick} />
+        {/* Offline catalogue (v1.2.6: Part Catalog IS the real catalogue) */}
+        <Section title="OFFLINE CATALOGUE">
+          <CatalogueStatePanel tick={queueTick} />
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            The catalog is REFERENCE-ONLY on this device and never syncs to Supabase — counts and search stay separate from your inventory everywhere.
-            When you tap “Add to Inventory” on a catalog part, a copy lands in Inventory (you confirm qty/price) and only that copy syncs.
+            Part Catalog opens the real offline catalogue — the same 1,06,227-part database Search uses. It is reference-only on this
+            phone and never syncs to Supabase. Tapping “Add to Inventory” copies ONE part into your stock (you confirm qty and price),
+            and only that copy syncs.
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <NBButton title="▦ Open catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1 }} />
-            <NBButton title="🗑 Clear catalog" variant="black" textStyle={{ color: COLORS.lime }} onPress={confirmClearCatalog} style={{ flex: 1 }} />
+            <NBButton title="▦ Open Part Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1 }} />
+            <NBButton title="🗑 Clear imported rows" variant="black" textStyle={{ color: COLORS.lime }} onPress={confirmClearCatalog} style={{ flex: 1 }} />
           </View>
-          <LinkRateStatus tick={queueTick} />
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-            Clearing removes catalog entries (and syncs the deletions) — stock parts, bills and mappings are untouched.
-            Link-fetch limits: at least 3s between fetches, 30s per site.
+            “Clear imported rows” only removes reference rows you imported yourself (CSV / supplier list). The bundled catalogue file,
+            your stock, bills and code mappings are untouched.
           </Text>
+        </Section>
+
+        {/* AI re-rank (v1.2.7): off by default, guarded, honest when the phone
+            cannot run it. */}
+        <Section title="AI SEARCH RE-RANK (OPTIONAL)">
+          <RerankSettingsPanel />
         </Section>
 
         {/* Danger zone */}
@@ -600,92 +607,84 @@ function LookupCacheStatus({ tick }: { tick: number }) {
 }
 
 
-function SeedCatalogControls({ tick }: { tick: number }) {
+function CatalogueStatePanel({ tick }: { tick: number }) {
   const store = useStore();
-  const [count, setCount] = useState<number | null>(null);
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const reload = useCallback(async () => {
-    const [c, e] = await Promise.all([countSeedCatalog().catch(() => 0), getSetting('seed_catalog_error', '')]);
-    setCount(c); setErr(e || '');
-  }, []);
-  useEffect(() => { void reload(); }, [tick, reload]);
-  const doClear = () => {
-    Alert.alert('Clear SEED reference rows?', 'Only seed reference rows are removed — your own catalog imports stay. Seeds will NOT come back on restart; use Re-seed to restore them.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear seed rows', style: 'destructive', onPress: () => { void (async () => {
-        setBusy(true);
-        try { const n = await clearSeedCatalog(); store.toast(`Cleared ${n} seed rows — your own catalog kept`); await reload(); store.bump(); }
-        catch (e:any) { store.toast(e?.message || 'Clear seed failed'); }
-        finally { setBusy(false); }
-      })(); } },
-    ]);
-  };
-  const doReseed = () => { void (async () => {
-    setBusy(true);
-    try { await installSeedCatalog(true); await reload(); store.toast('Reference seed catalog restored ✓'); store.bump(); }
-    catch (e:any) { store.toast(e?.message || 'Re-seed failed'); }
-    finally { setBusy(false); }
-  })(); };
+  const st = store.catalogueStatus;
+  const [count, setCount] = useState<number>(st.count || 0);
+  useEffect(() => {
+    let alive = true;
+    void getCatalogueCount().then((n) => { if (alive) setCount(n); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [tick, st.count, st.stage]);
+  const ready = st.stage === 'ready' && count > 0;
   return (
-    <View style={{ gap: 8 }}>
-      <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-        {count === null ? 'Seed reference catalog: loading…' : 'Seed reference catalog: generic reference rows (no OEMs/prices; verify fitment before ordering)'}
+    <View style={{ gap: 6 }}>
+      <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: ready ? COLORS.black : COLORS.red }}>
+        {ready ? `Offline catalogue ready · ${num(count)} parts` : st.stage === 'extracting' ? 'Preparing the offline catalogue…' : 'Offline catalogue not installed on this phone'}
       </Text>
-      {err ? <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.red }}>Seed install error: {err} — tap Re-seed to retry.</Text> : null}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <NBButton title="🌱 Clear SEED rows only" variant="white" loading={busy} onPress={doClear} style={{ flex: 1 }} />
-        <NBButton title="🌱 Re-seed reference" variant="lime" loading={busy} onPress={doReseed} style={{ flex: 1 }} />
-      </View>
+      <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
+        {ready
+          ? 'Search, Part Catalog and the vehicle browse all read this same file. Nothing here is seed or sample data.'
+          : `The bundled catalogue file is missing or unreadable${st.error ? ` (${st.error})` : ''}. Part Catalog says so honestly instead of showing sample rows — install a real catalogue.db.gz before building the APK.`}
+      </Text>
+      {!ready ? (
+        <NBButton title="↻ Try loading the catalogue again" variant="lime" onPress={() => { void store.catalogueRetry(); }} />
+      ) : null}
     </View>
   );
 }
 
-function CatalogStatus({ tick }: { tick: number }) {
-  const [text, setText] = useState('Loading catalog…');
-  useEffect(() => {
-    void (async () => {
-      try {
-        const count = await countCatalog().catch(() => 0);
-        setText(`Catalog entries on this device: ${count} · Reference-only — never syncs to Supabase`);
-      } catch {
-        setText('Catalog status unavailable on this device.');
-      }
-    })();
-  }, [tick]);
+
+/**
+ * v1.2.7 AI re-rank settings. Default OFF: while off nothing loads the model.
+ * Turning it on is an explicit opt-in; a phone that failed twice is marked
+ * "unavailable" and this switch is how the owner clears that.
+ */
+function RerankSettingsPanel() {
+  const [on, setOn] = useState(false);
+  const [autoDisabled, setAutoDisabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    void Promise.all([
+      getSetting(RERANK_SETTING_KEYS.optIn, '0').catch(() => '0'),
+      getSetting(RERANK_SETTING_KEYS.autoDisabled, '0').catch(() => '0'),
+    ]).then(([optIn, disabled]) => {
+      const p = readPersisted(optIn, disabled);
+      setOn(p.optedIn);
+      setAutoDisabled(p.autoDisabled);
+    }).catch(() => undefined);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const toggle = useCallback(() => {
+    setBusy(true);
+    const next = !on;
+    const vals = persistedValues({ optedIn: next, autoDisabled: false });
+    setEmbeddingsOptIn(next);
+    void Promise.all([
+      setSetting(RERANK_SETTING_KEYS.optIn, vals.optIn),
+      setSetting(RERANK_SETTING_KEYS.autoDisabled, vals.disabled),
+    ]).then(() => { setOn(next); setAutoDisabled(false); })
+      .catch(() => undefined)
+      .finally(() => setBusy(false));
+  }, [on]);
   return (
-    <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-      {text}
-    </Text>
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <Chip label={on ? '✦ AI re-rank: ON' : 'AI re-rank: off'} selected={on} onPress={busy ? undefined : toggle} />
+        <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 1 }}>
+          {on ? 'Re-orders only the page you are looking at (max 30 parts).' : 'Off keeps search instant and light on any phone.'}
+        </Text>
+      </View>
+      {autoDisabled ? (
+        <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>
+          {RERANK_UNAVAILABLE_TEXT}
+          {' '}Normal search is unaffected. Tap the switch above to try once more.
+        </Text>
+      ) : null}
+      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+        Needs a phone with enough free memory. If the model cannot load, Hashmi turns this off on its own and keeps searching normally —
+        it never retries in a loop.
+      </Text>
+    </View>
   );
 }
-
-function LinkRateStatus({ tick }: { tick: number }) {
-  const [text, setText] = useState('Link-fetch rate limit: —');
-  useEffect(() => {
-    void (async () => {
-      try {
-        const raw = await getSetting('link_fetch_state_v1', '{}');
-        const parsed = JSON.parse(raw || '{}');
-        const lastGlobal = +parsed.lastGlobalAt || 0;
-        const domains = parsed.domains && typeof parsed.domains === 'object' ? Object.keys(parsed.domains) : [];
-        const now = Date.now();
-        const globalReadyIn = lastGlobal ? Math.max(0, lastGlobal + 3000 - now) : 0;
-        const cooling = domains.filter((d) => (+parsed.domains[d] || 0) + 30000 > now);
-        setText(
-          `Link fetches: last ${lastGlobal ? dateTimeFmt(lastGlobal) : 'never'}` +
-          (globalReadyIn > 0 ? ` · next allowed in ${Math.ceil(globalReadyIn / 1000)}s` : ' · ready') +
-          (cooling.length ? ` · cooling down: ${cooling.join(', ')}` : ''),
-        );
-      } catch {
-        setText('Link-fetch rate limit: unknown on this device.');
-      }
-    })();
-  }, [tick]);
-  return (
-    <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-      {text}
-    </Text>
-  );
-}
-

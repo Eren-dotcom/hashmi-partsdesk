@@ -108,6 +108,69 @@ helping. No RLS/JWT/PostgREST jargon is shown to the user.
 `list_shop_staff`, `remove_shop_staff`); it is idempotent and verified against
 a real Postgres engine in `tests/pg-verify.cjs`.
 
+## v1.2.6 — rich part details, Part Catalog fixed, easier search
+
+### Part Catalog now opens the REAL catalogue (bug fix)
+
+Home said “Catalogue 1,06,227 offline parts” while **Part Catalog** showed
+**1,305 SEED · REFERENCE rows** repeating the same generic items. Cause: the
+Part Catalog route rendered an old screen that listed the local
+`part_catalog` seed/import table, not the bundled offline catalogue. Fixes:
+
+- the `Catalog` route now renders the **same screen and the same
+  `catalogue.db`** as Search (one source of truth, one live count);
+- the seed-listing screen, the seed maintenance panel in Settings and **every
+  “SEED · REFERENCE” badge** are gone — no screen presents seed rows as the
+  catalogue;
+- Settings shows the real state: *“Offline catalogue ready · 1,06,227 parts”*
+  or, when the bundled file is missing, *“Offline catalogue not installed on
+  this phone”* + Retry. It never falls back to sample rows.
+
+### Search is one big box away
+
+A 56 dp search field, results **as you type** (350 ms debounce, stale responses
+dropped, 30-row pages, virtualised list, budgeted images, embeddings still OFF
+by default), recent + popular chips, and the filter panel **collapsed by
+default**. Autofocus only when the caller asks for it, so a cold start never
+loses the first tap to the keyboard.
+
+### A part opens on its own screen, and Back returns to your place
+
+Tapping a part pushes the detail as its own screen. The list remembers its
+query, filters, loaded pages **and scroll offset**, so Back lands exactly where
+you were (with a “Back where you left off” line), instead of throwing you to the
+top of a fresh list.
+
+### Rich detail, Boodmo-style — from real fields only
+
+Gallery (lazy, thumbnails when a part has more than one image, category badge
+when it has none — 71% of parts), OEM/Aftermarket origin badge, brand, part
+number + part-number type, position, hindi alias, generation title (only when a
+“3rd Gen” marker really exists in the fitment text), price + separate MRP +
+discount %, unit, alternate-source price, **strict replacements** (same OEM, or
+same part type with shared fitment — never a loose same-category row, each with
+its reason), related parts, paged full compatibility with **View more**, a
+**Check compatibility** vehicle picker that answers *fits / does not fit / not
+enough data*, a Features & Specification block that hides every empty field, and
+wishlist / Add to Inventory / Add to Billing.
+
+Caps unchanged from v1.2.5: detail open still reads **≤ 33 rows**; replacements,
+compatibility page 1 and related parts load **150 ms after paint**; every query
+is `LIMIT`ed (`compat` pages of 20, fit check ≤6 rows, replacement candidates
+≤30+30).
+
+The data inventory, the missing fields and the enrichment pipeline are in
+**[CATALOGUE-DETAIL.md](CATALOGUE-DETAIL.md)**; two tools ship with it:
+`tools/catalogue-inspector.cjs` (print every table/column/row count/filled % for
+a real `.zip`/`.db.gz`/`.db`) and `tools/merge-parts-master.cjs` (merge the
+`parts_master.csv` extra columns, idempotent, with `--dry-run`).
+
+### “Import link” removed
+
+The pasted-product-link import (menu entry, route, screen, fetcher and its
+tests) is deleted at the user's request. CSV / supplier-invoice bulk import and
+photo search are untouched.
+
 ## Build the APK (GitHub Actions — recommended)
 
 1. Create a GitHub repo and push this whole folder to it.

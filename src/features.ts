@@ -849,6 +849,11 @@ export interface GarageVehicle {
   year?: number;
   fuel?: string;
   customerName?: string;
+  /**
+   * v1.2.7: generation/type label ONLY when the catalogue states one for the
+   * model (“Type 2”, “4th Gen”). Never guessed, never defaulted.
+   */
+  generation?: string;
 }
 const GARAGE_FUELS = ['Petrol', 'Diesel', 'CNG', 'Electric', 'Hybrid'];
 
@@ -864,7 +869,7 @@ export function validateGarageVehicle(v: { make?: string; model?: string; year?:
   return errs;
 }
 
-export function normalizeGarageVehicle(v: { make?: string; model?: string; year?: number | string; fuel?: string; customerName?: string }, id: string): GarageVehicle {
+export function normalizeGarageVehicle(v: { make?: string; model?: string; year?: number | string; fuel?: string; customerName?: string; generation?: string }, id: string): GarageVehicle {
   const y = v.year === undefined || v.year === '' || v.year === null
     ? undefined
     : (typeof v.year === 'number' ? v.year : parseInt(String(v.year), 10));
@@ -875,6 +880,7 @@ export function normalizeGarageVehicle(v: { make?: string; model?: string; year?
     year: y !== undefined && Number.isInteger(y) ? y : undefined,
     fuel: v.fuel ? String(v.fuel).trim() : undefined,
     customerName: v.customerName ? String(v.customerName).trim() : undefined,
+    generation: v.generation ? String(v.generation).trim() : undefined,
   };
 }
 

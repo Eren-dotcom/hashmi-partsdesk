@@ -151,7 +151,7 @@ export function InventoryScreen({ params }: { params: Record<string, any> }) {
           </View>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <NBButton title="🔗 Import from link" variant="lime" onPress={() => store.navigate('LinkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
+          <NBButton title="⬆ Bulk import" variant="lime" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
           <NBButton title="▦ Bulk import" variant="white" onPress={() => store.navigate('BulkImport', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
           <NBButton title="▤ Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1, paddingVertical: 9, minHeight: 44 }} textStyle={{ fontSize: 12 }} />
         </View>

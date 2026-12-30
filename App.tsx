@@ -38,8 +38,6 @@ import { TransferScreen } from './src/screens/Transfer';
 import { LabelsScreen } from './src/screens/Labels';
 import { BulkScanScreen } from './src/screens/BulkScan';
 import { CodeLookupScreen } from './src/screens/CodeLookup';
-import { LinkImportScreen } from './src/screens/LinkImport';
-import { CatalogScreen } from './src/screens/Catalog';
 import { CatalogueScreen } from './src/screens/Catalogue';
 import { CatalogueDetailScreen } from './src/screens/CatalogueDetail';
 import { PhotoSearchScreen } from './src/screens/PhotoSearch';
@@ -393,9 +391,11 @@ function RouteRenderer() {
     case 'Labels': return <LabelsScreen params={params} />;
     case 'BulkScan': return <BulkScanScreen params={params} />;
     case 'CodeLookup': return <CodeLookupScreen params={params} />;
-    case 'LinkImport': return <LinkImportScreen />;
-    case 'Catalog': return <CatalogScreen params={params} />;
-    case 'Catalogue': return <CatalogueScreen params={params} />;
+    // v1.2.6: Part Catalog IS the real offline catalogue (same DB as Search).
+    // The old screen listed the local seed/import table (1,305 rows) and made
+    // the 106,227-part catalogue look missing.
+    case 'Catalog': return <CatalogueScreen params={{ ...params, source: 'Catalog' }} />;
+    case 'Catalogue': return <CatalogueScreen params={{ ...params, source: 'Catalogue' }} />;
     case 'CatalogueDetail': return <CatalogueDetailScreen params={params} />
     case 'PhotoSearch': return <PhotoSearchScreen params={params} />
     case 'Garage': return <GarageScreen />

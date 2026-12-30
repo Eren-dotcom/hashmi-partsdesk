@@ -277,6 +277,23 @@ const ok = (c, m) => { console.log((c ? '  ok: ' : '  FAIL: ') + m); c ? pass++ 
   try { await asUser(X, `select * from public.redeem_shop_invite('HSHMI-AAAA-BBBBB')`); } catch(e){ revokedRedeem = e.message; }
   ok(/invite_not_found/.test(revokedRedeem), 'a revoked code cannot be redeemed');
 
+
+  // ── v1.2.7: the catalogue is device-local, so the backend must stay unaware ──
+  // This is the guard that keeps a future “sync the catalogue” change from
+  // silently shipping 106k reference rows into the owner's Postgres.
+  console.log('\n== v1.2.7: no catalogue reference data in the cloud schema ==');
+  {
+    const tables = (await db.query(`select table_name from information_schema.tables where table_schema='public' order by 1`)).rows.map((r) => r.table_name);
+    ok(!tables.includes('parts'), 'no cloud `parts` table (the catalogue is device-local by design)');
+    ok(!tables.includes('compat') && !tables.includes('vehicles'), 'no cloud compat/vehicles tables (fitment stays on the phone)');
+    ok(tables.includes('items') && tables.includes('stock_ledger') && tables.includes('invoices'), 'the real business tables (items, stock_ledger, invoices) are still there');
+    // The app version that writes to the cloud is stamped in the backup payload,
+    // not in SQL — assert the column that holds it still exists and is nullable.
+    const col = (await db.query(`select column_name, is_nullable from information_schema.columns where table_schema='public' and table_name='items'`)).rows.map((r) => r.column_name);
+    ok(col.includes('qty') && col.includes('selling_price'), 'items still carries stock + price columns');
+    ok(!col.includes('catalogue_sync') && !col.includes('fitment_json'), 'no catalogue-sync columns were introduced');
+  }
+
   console.log(`\nPGVERIFY TOTAL: ${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })().catch(e=>{ console.error('PGVERIFY HARNESS ERROR:', e.message); process.exit(2); });

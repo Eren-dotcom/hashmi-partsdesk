@@ -320,7 +320,6 @@ export function BulkImportScreen() {
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.red }}>{pickError}</Text>
               </View>
             ) : null}
-            <NBButton title="🔗 Single product link instead?" variant="white" onPress={() => store.navigate('LinkImport', {})} />
           </NBCard>
         ) : null}
 
