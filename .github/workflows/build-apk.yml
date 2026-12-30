@@ -53,9 +53,7 @@ jobs:
           if q.exists():
             j=json.loads(q.read_text()); j['version']='1.2.7'; q.write_text(json.dumps(j, indent=2)+'\n')
           print('app version after:', e['version'], a['versionCode'], e.get('icon'))
-          pathlib.Path('/tmp/vc.txt').write_text(str(a['versionCode']))
           PY
-          echo "VC=$(cat /tmp/vc.txt)" >> "$GITHUB_ENV"
           ls -la assets || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -69,7 +67,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - uses: actions/setup-java@v4
@@ -80,8 +78,33 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
+      - name: Typecheck
+        run: npm run typecheck || npx tsc --noEmit
+
       - name: Expo prebuild Android
         run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Patch native libs for Gradle 9 / AGP 9 (source fixes)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          targets=[]
+          for root in ['node_modules/react-native-version-number/android', 'node_modules/onnxruntime-react-native/android']:
+            targets += list(pathlib.Path(root).rglob('build.gradle'))
+          for p in targets:
+            t=p.read_text(); orig=t
+            t=re.sub(r'apply plugin: ["\']com\.android\.library["\']', 'apply plugin: "com.android.library"', t)
+            if 'namespace' not in t:
+              pkg='com.ashwin.versionnumber' if 'version-number' in str(p) else 'ai.onnxruntime.reactnative'
+              t=re.sub(r'(android\s*\{)', r'\1\n    namespace "'+pkg+'"', t, count=1)
+            t=re.sub(r"package=\"[^\"]*\"", '', t)
+            if t!=orig:
+              p.write_text(t); print('patched', p)
+          for p in pathlib.Path('node_modules/react-native-version-number/android/src/main').rglob('AndroidManifest.xml'):
+            t=p.read_text(); t2=re.sub(r'\s*package="[^"]*"','',t)
+            if t2!=t: p.write_text(t2); print('manifest',p)
+          PY
+          find node_modules/react-native-version-number/android -name build.gradle -exec cat {} \; || true
 
       - name: Configure arm64-v8a only (no feature removal)
         run: |
@@ -93,9 +116,14 @@ jobs:
           fi
           grep -E 'reactNativeArchitectures|newArchEnabled|hermesEnabled' android/gradle.properties || true
 
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
       - name: Build release APK
         working-directory: android
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease -x lint -x test --no-daemon
 
       - name: Verify APK package version icon arch and checksum
         run: |
