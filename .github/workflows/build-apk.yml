@@ -25,7 +25,7 @@ jobs:
       - name: Import extracted v1.2.9 source if zip uploaded (no zip in repo)
         run: |
           set -e
-          ZIP=$(git ls-files '*.zip' | head -n 1)
+          ZIP=$(git ls-files '*.zip' | head -n 1); if [ -z "$ZIP" ] && ! grep -q '"version": "1.2.9"' app.json; then curl -fL -o Hashmi-v129-final.zip https://github.com/Eren-dotcom/hashmi-partsdesk/releases/download/v1.2.9-source-upload/Hashmi-v129-final.zip && ZIP=Hashmi-v129-final.zip || true; fi; ls -lh *.zip 2>/dev/null || echo 'No source zip to import (already imported)'
           if [ -n "$ZIP" ]; then
             echo "Importing $ZIP"
             rm -rf /tmp/import && mkdir -p /tmp/import
