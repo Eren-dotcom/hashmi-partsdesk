@@ -149,7 +149,7 @@ jobs:
           tag_name: v1.2.9
           name: Hashmi v1.2.9 (versionCode 12, arm64)
           body: |
-            Hashmi v1.2.9 release APK (versionCode 12, arm64-v8a), new logo.
+            Hashmi v1.2.9 release APK (versionCode 12, arm64-v8a).
             Built automatically from visible source in this repository (no zip in repo).
             SHA-256 is in the attached .sha256 file and in the Actions log Verify step.
           files: |
