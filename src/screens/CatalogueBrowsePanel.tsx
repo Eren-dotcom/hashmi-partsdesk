@@ -24,7 +24,7 @@ const OPTION_PAGE = 18;
 function SectionLabel({ text, right }: { text: string; right?: React.ReactNode }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-      <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8 }}>{text}</Text>
+      <Text numberOfLines={1} style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8, flexShrink: 1, minWidth: 0 }}>{text}</Text>
       {right}
     </View>
   );

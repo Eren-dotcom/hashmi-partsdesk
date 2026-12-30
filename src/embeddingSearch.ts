@@ -18,20 +18,27 @@
 //   * The rerank it returns can only reorder within Search v2 buckets
 //     (see rerankWithEmbeddings) — never promote a wrong part type, never
 //     displace an exact code.
+//
+// v1.3.0 — CRASH FIX (ONNX removed from the app): the shipped build NO LONGER
+// loads a model anywhere. `onnxruntime-react-native` is never required, the
+// bundled `model.onnx` asset is never read, no session is created, and
+// `semanticRerankerFor()` always returns undefined. Search, catalogue open,
+// scroll and Home search therefore run on SQL + Search v2 ranking only.
+// The pure planning helpers below are kept (and tested) as the guard contract
+// a future build would have to satisfy; `AI_RERANK_REMOVED` is the hard switch
+// the test suite asserts on.
 
 import {
   EMBEDDING_ASSETS, EMBEDDING_CAPS, EMBEDDING_MODEL, defaultEmbeddingEnv,
   resolveSearchModeFull, searchModeLabelFull, withEmbeddingTimeout,
   type EmbeddingEnvFull, type SearchModeVerdict,
 } from './embeddings';
-import { OnnxEmbedder, isOnnxRuntimeAvailable, loadVocabFromText, WordPieceTokenizer, QUERY_CACHE_CAP } from './minilm';
+import { QUERY_CACHE_CAP } from './minilm';
 import {
   checkFootprint, estimateFootprint, fnv1a32, loadSidecarVectors, rerankWithEmbeddings,
   validateSidecarManifest, type VectorSidecarManifest,
 } from './vectorSidecar';
 import type { ScoredPart } from './semantic';
-import { getCatalogueStamp } from './catalogue';
-import { shouldUseEmbeddings } from './searchWindow';
 
 // ── Pure planning (tested without expo/native) ──────────────────────────────
 
@@ -93,254 +100,73 @@ export function modelBytesPlausible(bytes: number): boolean {
   return bytes >= EMBEDDING_CAPS.minModelBytes && bytes <= EMBEDDING_CAPS.maxModelBytes;
 }
 
-// ── Runtime state ───────────────────────────────────────────────────────────
+// ── v1.3.0: the native path is GONE ─────────────────────────────────────────
+// A phone force-closed on search with AI re-rank ON (v1.2.9). Root cause class:
+// loading a 23 MB ONNX model + building a session on the JS thread while a
+// search page is being assembled. The fix is not a better guard — it is that
+// the app no longer ships a model load at all.
+//
+// What that means concretely:
+//   * no `require('onnxruntime-react-native')` anywhere in the app bundle;
+//   * no `require('../assets/embeddings/model.onnx')`, no Asset.downloadAsync
+//     of a model, no `InferenceSession.create`;
+//   * `semanticRerankerFor()` returns undefined immediately (typed as the same
+//     contract the screen used), so `rerank` is always undefined downstream and
+//     `searchCatalogueSemantic` always uses plain SQL ranking;
+//   * the UI no longer offers an "AI re-rank: ON" toggle (nothing to turn on).
+export const AI_RERANK_REMOVED = true;
 
-interface Provider {
-  embedder: OnnxEmbedder;
-  rowFor: (id: string) => Int8Array | undefined;
-  rows: number;
-}
+/** Stable, short label for the UI (no jargon). */
+export const SEARCH_MODE_LABEL = 'SQL search';
 
-let providerPromise: Promise<Provider | null> | null = null;
-let provider: Provider | null = null;
-let lastReason = 'AI re-rank is off (default) — plain SQL search in use';
-let lastMode: SearchModeVerdict = { mode: 'fallback', reasons: [lastReason] };
+let lastReason = 'AI re-rank has been removed in this build — SQL search only.';
 
 /**
- * User opt-in (persisted as the `search_embeddings` setting). Default OFF.
- * While off, `semanticRerankerFor()` returns undefined immediately — no asset
- * download, no catalogue stamp scan, no ONNX session, no vector maths.
+ * User opt-in setting is kept only so old installs that still store
+ * `search_embeddings=1` do not break, and so Settings can show a plain note.
+ * It can never start a model load.
  */
 let optIn = false;
 export function setEmbeddingsOptIn(enabled: boolean): void {
-  const next = enabled === true;
-  if (next === optIn) return;
-  optIn = next;
-  if (!next) {
-    // Turning AI re-rank off releases the native session and lets the next
-    // opted-in query reload lazily.
-    void disposeEmbeddings();
-  }
+  optIn = enabled === true;
 }
 export function embeddingsOptInEnabled(): boolean {
   return optIn;
 }
 
-/** Honest, specific status for the Catalogue UI. */
-export function embeddingStatusLabel(): string {
-  if (!optIn) return 'AI re-rank: off (default) — plain SQL search';
-  return provider ? searchModeLabelFull({ mode: 'embeddings', reasons: [] }) : searchModeLabelFull(lastMode.mode === 'embeddings'
-    ? { mode: 'fallback', reasons: [lastReason] }
-    : lastMode);
-}
-
+/** Always false: no provider can exist in this build. */
 export function embeddingsActive(): boolean {
-  return provider != null;
+  return false;
 }
 
-/** Test hook: drop all runtime state (no native calls). */
+/** Short, honest status for the Catalogue header. */
+export function embeddingStatusLabel(): string {
+  return SEARCH_MODE_LABEL;
+}
+
+/** Reason string, for tests/diagnostics (never rendered as a long lecture). */
+export function embeddingStatusReason(): string {
+  return lastReason;
+}
+
+/** Test hook: kept for API compatibility; there is no runtime state to reset. */
 export function __resetEmbeddingRuntimeForTests(): void {
-  providerPromise = null;
-  provider = null;
-  lastReason = 'Embeddings model not bundled.';
-  lastMode = { mode: 'fallback', reasons: [lastReason] };
-}
-
-function killSwitchOn(): boolean {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { default: Constants } = require('expo-constants');
-    const extra = Constants?.expoConfig?.extra ?? Constants?.manifest2?.extra ?? {};
-    return extra?.embeddingsKillSwitch === true;
-  } catch {
-    return false;
-  }
-}
-
-async function fnvFileHex(uri: string, size: number): Promise<string | null> {
-  try {
-    const FS = await import('expo-file-system');
-    const file = new FS.File(uri);
-    const handle = file.open(FS.FileMode.ReadOnly);
-    let h = 0x811c9dc5;
-    const chunk = 4 * 1024 * 1024;
-    let off = 0;
-    while (off < size) {
-      handle.offset = off;
-      const len = Math.min(chunk, size - off);
-      const bytes = await handle.readBytes(len);
-      if (!bytes || bytes.length !== len) { handle.close(); return null; }
-      h = fnv1a32(bytes, h);
-      off += len;
-    }
-    handle.close();
-    return (h >>> 0).toString(16).padStart(8, '0');
-  } catch {
-    return null;
-  }
-}
-
-async function buildProvider(): Promise<Provider | null> {
-  try {
-    if (killSwitchOn()) {
-      lastReason = 'Embeddings are switched off by the kill-switch (app.json extra.embeddingsKillSwitch).';
-      lastMode = { mode: 'fallback', reasons: [lastReason] };
-      return null;
-    }
-    const runtimeAvailable = isOnnxRuntimeAvailable();
-    const { Asset } = await import('expo-asset');
-    const moduleId = (m: unknown): number => {
-      const v = m as { default?: unknown } | number;
-      return typeof v === 'number' ? v : (((v as { default?: unknown })?.default ?? 0) as number);
-    };
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const modelAsset = Asset.fromModule(moduleId(require('../assets/embeddings/model.onnx')));
-    await modelAsset.downloadAsync().catch(() => undefined);
-    const modelUri = modelAsset.localUri || modelAsset.uri || '';
-    let modelBytes = 0;
-    if (modelUri) {
-      try {
-        const FS = await import('expo-file-system');
-        const f = new FS.File(modelUri);
-        modelBytes = f.size ?? 0;
-      } catch { modelBytes = 0; }
-    }
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const manifestRaw = require('../assets/embeddings/sidecar-manifest.json') as unknown;
-    const sidecarManifest = (manifestRaw && typeof manifestRaw === 'object'
-      ? ((manifestRaw as { default?: unknown }).default ?? manifestRaw)
-      : null) as VectorSidecarManifest | null;
-
-    // Opt-in path only: collect ids here (chunked) because the sidecar rows
-    // are addressed by catalogue position. Never called while AI re-rank is off.
-    const stampRes = await getCatalogueStamp({ includeIds: true });
-    const plan = planEmbeddingLoad({
-      killSwitch: false,
-      runtimeAvailable,
-      modelBytes,
-      vocabBytes: 0,
-      sidecarManifest,
-      catalogueStamp: stampRes.stamp,
-      ramBudgetMb: EMBEDDING_CAPS.ramBudgetMb,
-    });
-    if (plan.action === 'fallback') {
-      lastReason = plan.reason.replace(/\.$/, '') + '.';
-      lastMode = plan.mode;
-      return null;
-    }
-    if (!modelBytesPlausible(modelBytes)) {
-      lastReason = `Bundled model is ${modelBytes} B — outside the ${(EMBEDDING_CAPS.minModelBytes / 1e6)}–${(EMBEDDING_CAPS.maxModelBytes / 1e6)} MB contract. Refusing it.`;
-      lastMode = { mode: 'fallback', reasons: [lastReason] };
-      return null;
-    }
-    const modelHash = await fnvFileHex(modelUri, modelBytes);
-    if (modelHash !== EMBEDDING_ASSETS.modelFnv1a) {
-      lastReason = 'Bundled model failed its checksum — re-fetch it with tools/fetch-minilm-model.cjs.';
-      lastMode = { mode: 'fallback', reasons: [lastReason] };
-      return null;
-    }
-
-    // Vocab (small text asset; bundled with the source).
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const vocabAsset = Asset.fromModule(moduleId(require('../assets/embeddings/vocab.txt')));
-    await vocabAsset.downloadAsync().catch(() => undefined);
-    const vocabUri = vocabAsset.localUri || vocabAsset.uri || '';
-    if (!vocabUri) return null;
-    const FS2 = await import('expo-file-system');
-    const vocabText = await new FS2.File(vocabUri).text();
-    const vocab = loadVocabFromText(vocabText);
-    if (vocab.size < 1000) {
-      lastReason = 'Tokenizer vocab is missing or truncated — falling back to Search v2.';
-      lastMode = { mode: 'fallback', reasons: [lastReason] };
-      return null;
-    }
-    const tokenizer = new WordPieceTokenizer(vocab);
-
-    // Sidecar vectors (chunked read + FNV verification against the manifest).
-    const sidecarUri = await (async () => {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const a = Asset.fromModule(moduleId(require('../assets/embeddings/vectors.bin')));
-      await a.downloadAsync().catch(() => undefined);
-      return a.localUri || a.uri || '';
-    })();
-    if (!sidecarUri) return null;
-    const loaded = await loadSidecarVectors({
-      manifest: sidecarManifest,
-      catalogueStamp: stampRes.stamp,
-      readChunk: async (offset, length) => {
-        const f = new FS2.File(sidecarUri);
-        const handle = f.open(FS2.FileMode.ReadOnly);
-        try {
-          handle.offset = offset;
-          return await handle.readBytes(length);
-        } finally {
-          handle.close();
-        }
-      },
-    });
-    if (!loaded.ok || !loaded.rows) {
-      lastReason = loaded.reason;
-      lastMode = { mode: 'fallback', reasons: [loaded.reason] };
-      return null;
-    }
-
-    const embedder = new OnnxEmbedder({ modelPath: modelUri, tokenizer, cacheCap: QUERY_CACHE_CAP });
-    const ids = stampRes.ids;
-    const rows = loaded.rows;
-    // O(1) id → vector row lookup (built once at load).
-    const indexById = new Map<string, number>();
-    ids.forEach((id, i) => indexById.set(id, i));
-    const rowForFast = (id: string): Int8Array | undefined => {
-      const i = indexById.get(id);
-      return i === undefined ? undefined : rows[i];
-    };
-    provider = { embedder, rowFor: rowForFast, rows: rows.length };
-    lastReason = '';
-    lastMode = { mode: 'embeddings', reasons: [] };
-    return provider;
-  } catch {
-    lastReason = 'Embeddings could not start on this device — staying on Search v2.';
-    lastMode = { mode: 'fallback', reasons: [lastReason] };
-    return null;
-  }
-}
-
-function ensureProvider(): Promise<Provider | null> {
-  if (!providerPromise) providerPromise = buildProvider().catch(() => null);
-  return providerPromise;
+  optIn = false;
+  lastReason = 'AI re-rank has been removed in this build — SQL search only.';
 }
 
 /**
- * Reranker for one query, or undefined when embeddings are not available.
- * Embeddings only ever reorder an already-prefiltered Search v2 ranking.
+ * Reranker for one query. ALWAYS undefined in v1.3.0 — the signature is kept so
+ * callers (and tests) treat "no reranker" as the normal path.
  */
 export async function semanticRerankerFor(
-  query: string,
-  opts: { timeoutMs?: number } = {},
+  _query: string,
+  _opts: { timeoutMs?: number } = {},
 ): Promise<((ranked: ScoredPart[]) => ScoredPart[]) | undefined> {
-  const text = (query || '').trim();
-  if (text.length < 2) return undefined;
-  // Gate #0 (v1.2.5): opt-in only. Everything below — asset download, model
-  // FNV, tokenizer, sidecar vectors, ONNX session, catalogue stamp — is
-  // skipped while the user has not explicitly enabled AI re-rank.
-  const gate = shouldUseEmbeddings({ optIn, killSwitch: defaultEmbeddingEnv().killSwitch === true });
-  if (!gate.enabled) {
-    lastReason = gate.reason;
-    lastMode = { mode: 'fallback', reasons: [gate.reason] };
-    return undefined;
-  }
-  const p = await ensureProvider();
-  if (!p) return undefined;
-  const vec = await withEmbeddingTimeout(p.embedder.embed(text)).catch(() => null);
-  if (!vec) return undefined;
-  void opts;
-  return (ranked: ScoredPart[]) => rerankWithEmbeddings(ranked, vec, p.rowFor, { queryText: text });
+  return undefined;
 }
 
-/** Release the native session (e.g. low-memory warning). Lazy again after. */
+/** Nothing to release — no native session is ever created. */
 export async function disposeEmbeddings(): Promise<void> {
-  const p = provider;
-  provider = null;
-  providerPromise = null;
-  if (p) await p.embedder.dispose().catch(() => undefined);
+  lastReason = 'AI re-rank has been removed in this build — SQL search only.';
 }

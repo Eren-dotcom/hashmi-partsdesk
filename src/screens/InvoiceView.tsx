@@ -275,7 +275,7 @@ export function InvoiceViewScreen({ params }: { params: { invoiceId?: string; ju
           </NBCard>
         ) : null}
         <NBButton title="📷 Attach invoice photo" variant="white" onPress={() => {
-          Alert.alert('Invoice photo', 'Photograph the signed bill copy', [
+          Alert.alert('Invoice photo', 'Take a photo of the signed bill', [
             { text: '📷 Take photo', onPress: () => void attachPhoto('camera') },
             { text: '🖼 Gallery', onPress: () => void attachPhoto('gallery') },
             { text: 'Cancel', style: 'cancel' },

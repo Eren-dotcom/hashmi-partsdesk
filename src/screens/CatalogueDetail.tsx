@@ -25,21 +25,24 @@ import { CategoryBadge } from '../art';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
 import { isSaved, getFavourites, toggleFavourite, recordViewed } from '../localLists';
-import { inr, resolveSellingPrice } from '../format';
+import { inr, num, resolveSellingPrice } from '../format';
 import {
   DETAIL_COMPAT_LIMIT, DETAIL_RELATED_LIMIT, DETAIL_REPLACEMENT_LIMIT,
-  checkCatalogueFit, getCatalogueCapabilities, getCatalogueCompatibilityPage,
+  getCatalogueCapabilities, getCatalogueCompatibilityPage, getCatalogueCrossRefFitment,
   getCataloguePartDetail, getCataloguePartRelated, getCatalogueReplacements,
-  getCatalogueVehicleMakes, getCatalogueModelsForVehicleMake, getCatalogueYearsForModel,
+  getCatalogueSimilarWithFitment,
   type CatalogueDetail as CatalogueDetailData, type CatalogueReplacement, type CatalogueSimilar,
+  type SimilarWithFitment,
 } from '../catalogue';
 import {
   COMPAT_PAGE_SIZE, compatYearBounds, detailSections, discountInfo, fitmentModels,
   galleryImages, generationTitle, originBadge, partTypeLabel, priceText, proseFor, specRows,
-  type Capabilities, type FitCheck,
+  type Capabilities,
 } from '../catalogueDetail';
 import { logLocalError } from '../errorLog';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { SafeImage } from '../imageRuntime';
+import { PhotoViewer } from './PhotoViewer';
 import { getItemByCode } from '../db';
 import { cataloguePartToDraft, compatSummary, isPlaceholderImageUrl, type CataloguePart, type CompatRow } from '../semantic';
 import { copyAndDescribe, copyAccessibilityLabel, copyTargetsForPart, type CopyTarget } from '../copyCode';
@@ -48,6 +51,11 @@ import {
   type EvidenceGroups,
 } from '../catalogueEvidence';
 import { ZOOM_STEPS, containBox, nextZoom, viewerCaption } from '../imageZoom';
+import {
+  NOT_RECORDED_TEXT, SIMILAR_HAS_FITMENT_TEXT, SUITABLE_LABEL, buildSuitableFor,
+  suitableForSourceLine, type SuitableFor,
+} from '../suitableFor';
+import { sanitizeFitmentText } from '../uiCopy';
 import { buildStrictPriceCompare } from '../features';
 import { fitmentEvidence, fitmentProvenanceLabel } from '../fitment';
 
@@ -107,16 +115,10 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
   const [compatLoading, setCompatLoading] = useState(false);
   const [compatAll, setCompatAll] = useState(false);
 
-  // Check compatibility picker.
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [makes, setMakes] = useState<string[]>([]);
-  const [models, setModels] = useState<string[]>([]);
-  const [years, setYears] = useState<number[]>([]);
-  const [pickMake, setPickMake] = useState('');
-  const [pickModel, setPickModel] = useState('');
-  const [pickYear, setPickYear] = useState<number | null>(null);
-  const [fitCheck, setFitCheck] = useState<FitCheck | null>(null);
-  const [fitBusy, setFitBusy] = useState(false);
+  // v1.3.0: automatic compatibility (no Make picker). Sources, all bounded.
+  const [suitable, setSuitable] = useState<SuitableFor | null>(null);
+  const [crossRefVia, setCrossRefVia] = useState<string>('');
+  const [similarFit, setSimilarFit] = useState<SimilarWithFitment[]>([]);
 
   const [attempt, setAttempt] = useState(0);
   const genRef = useRef(0);
@@ -135,10 +137,9 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
     setCompatTotal(0);
     setCompatHasMore(false);
     setCompatAll(false);
-    setFitCheck(null);
-    setPickerOpen(false);
-    setPickMake(''); setPickModel(''); setPickYear(null);
-    setModels([]); setYears([]);
+    setSuitable(null);
+    setCrossRefVia('');
+    setSimilarFit([]);
     setLoading(true);
     setLoadError('');
     setImgBad(false);
@@ -184,6 +185,44 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
             })
             .catch(() => { if (genRef.current === gen) setCompatRows([]); })
             .finally(() => { if (genRef.current === gen) setCompatLoading(false); });
+
+          // v1.3.0 AUTOMATIC COMPATIBILITY. Never asks the shop for a make.
+          // Two extra bounded reads (8 parts / 60 rows for the OEM cross-ref,
+          // ≤4 similar parts with fitment) — everything caps out, so this can
+          // never grow with the size of the catalogue.
+          void getCatalogueCompatibilityPage(partId, 0, COMPAT_PAGE_SIZE)
+            .then((page) => {
+              if (genRef.current !== gen) return;
+              const rows = Array.isArray(page.rows) ? page.rows : [];
+              setSuitable(buildSuitableFor({ part: p, compatRows: rows }));
+            })
+            .catch(() => { if (genRef.current === gen) setSuitable(buildSuitableFor({ part: p, compatRows: [] })); });
+
+          void getCatalogueCrossRefFitment(partId)
+            .then((ref) => {
+              if (genRef.current !== gen) return;
+              setCrossRefVia(ref && ref.codes && ref.codes.length ? ref.codes[0] : '');
+              setSuitable((prev) => {
+                // Rebuild with the cross-reference rows folded in (the later
+                // call wins only for the fields it adds — page rows are kept).
+                const base = prev && !prev.empty ? prev : null;
+                const merged = buildSuitableFor({
+                  part: p,
+                  compatRows: base ? undefined : [],
+                  crossRefRows: ref && Array.isArray(ref.rows) ? ref.rows : [],
+                });
+                if (base && base.makes.length) {
+                  const again = buildSuitableFor({
+                    part: p,
+                    compatRows: (Array.isArray(p.compat) ? p.compat : []),
+                    crossRefRows: ref && Array.isArray(ref.rows) ? ref.rows : [],
+                  });
+                  return again;
+                }
+                return merged;
+              });
+            })
+            .catch(() => undefined);
         }, 150);
 
         // Bug 4: when this part is stocked, the inventory selling price is THE
@@ -239,6 +278,11 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
     [part],
   );
   const evidenceLine = useMemo(() => evidenceSummary(evidence), [evidence]);
+  // Cleaned fitment/description text (junk-free) — '' means "show nothing".
+  const cleanFitmentText = useMemo(
+    () => sanitizeFitmentText([(part && part.fitmentText) || '', (part && part.description) || ''].filter(Boolean).join(' · ')),
+    [part],
+  );
 
   // ── STRICT ALTERNATES / RELATED (v1.2.7) ─────────────────────────────────
   // No random same-category rows: an alternate needs the same OEM/part number,
@@ -315,36 +359,15 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
       .finally(() => { if (genRef.current === gen) setCompatLoading(false); });
   }, [partId, compatRows.length, compatLoading]);
 
-  // ── check compatibility picker ───────────────────────────────────────────
-  const openPicker = useCallback(() => {
-    setPickerOpen(true);
-    setFitCheck(null);
-    if (!makes.length) {
-      void getCatalogueVehicleMakes().then((m) => setMakes(Array.isArray(m) ? m : [])).catch(() => setMakes([]));
-    }
-  }, [makes.length]);
-
-  const chooseMake = useCallback((make: string) => {
-    setPickMake(make); setPickModel(''); setPickYear(null); setModels([]); setYears([]); setFitCheck(null);
-    if (!make) return;
-    void getCatalogueModelsForVehicleMake(make).then((m) => setModels(Array.isArray(m) ? m : [])).catch(() => setModels([]));
-  }, []);
-
-  const chooseModel = useCallback((make: string, model: string) => {
-    setPickModel(model); setPickYear(null); setYears([]); setFitCheck(null);
-    if (!make || !model) return;
-    void getCatalogueYearsForModel(make, model).then((y) => setYears(Array.isArray(y) ? y : [])).catch(() => setYears([]));
-  }, []);
-
-  const runFitCheck = useCallback(() => {
-    if (!partId || !(pickMake || pickModel)) { setFitCheck(null); return; }
+  // v1.3.0: only when NOTHING is recorded do we look for similar parts that do
+  // have known fitment (bounded: ≤4 parts, each with ≤3 makes × ≤3 models).
+  useEffect(() => {
+    if (!partId || !suitable || !suitable.empty) { setSimilarFit([]); return; }
     const gen = genRef.current;
-    setFitBusy(true);
-    void checkCatalogueFit(partId, { make: pickMake, model: pickModel, year: pickYear ?? undefined })
-      .then((r) => { if (genRef.current === gen) setFitCheck(r); })
-      .catch(() => { if (genRef.current === gen) setFitCheck({ verdict: 'unknown', text: 'Not enough data to say', reason: 'The catalogue could not be read.', matched: [] }); })
-      .finally(() => { if (genRef.current === gen) setFitBusy(false); });
-  }, [partId, pickMake, pickModel, pickYear]);
+    void getCatalogueSimilarWithFitment(partId, 4)
+      .then((list) => { if (genRef.current === gen) setSimilarFit(Array.isArray(list) ? list : []); })
+      .catch(() => { if (genRef.current === gen) setSimilarFit([]); });
+  }, [partId, suitable]);
 
   const openLink = useCallback((url: string) => {
     if (!/^https?:\/\//i.test(url)) return;
@@ -405,17 +428,17 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
               shadowColor: COLORS.black, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.10, shadowRadius: 8, elevation: 2,
             }}>
               {shownImage ? (
-                <Pressable onPress={() => { setZoom(1); setViewerOpen(true); }} accessibilityLabel="Open the photo full screen, tap to zoom">
-                  <Image
-                    source={{ uri: shownImage }}
-                    style={{ width: '100%', height: 260, backgroundColor: COLORS.white }}
-                    // v1.2.7: contain — the whole part is always visible, never
-                    // cropped and never stretched, whatever shape the supplier
-                    // photo is.
+                <Pressable onPress={() => { setZoom(1); setViewerOpen(true); }} accessibilityLabel="Open the photo full screen">
+                  {/* v1.3.1: SafeImage normalises the URL (trim, //host → https,
+                      http → https, %20, data:/file:, junk rejection), retries twice
+                      with backoff, and shows an honest placeholder instead of a
+                      broken box. The viewer opens for ONE photo as well as many. */}
+                  <SafeImage
+                    url={shownImage}
+                    style={{ width: '100%', height: 260 }}
                     resizeMode="contain"
-                    resizeMethod="resize"
-                    fadeDuration={0}
-                    onError={() => setImgBad(true)}
+                    accessibilityLabel={safeName || 'Part photo'}
+                    placeholderText={safeName ? undefined : 'No photo'}
                   />
                   <View style={{ position: 'absolute', right: 10, bottom: 10, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4 }}>
                     <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.black }}>⤢ TAP TO ZOOM</Text>
@@ -434,63 +457,30 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
             {images.length > 1 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
                 {images.map((u, i) => (
-                  <Pressable key={u} onPress={() => { setImgIndex(i); setImgBad(false); }} accessibilityLabel={`Photo ${i + 1}`}>
+                  <Pressable key={`${u}-${i}`} onPress={() => { setImgIndex(i); setImgBad(false); }} accessibilityLabel={`Photo ${i + 1}`}>
                     <View style={{ borderWidth: 2, borderColor: i === imgIndex ? COLORS.black : COLORS.borderSoft, borderRadius: 14, overflow: 'hidden' }}>
-                      <Image source={{ uri: u }} style={{ width: 62, height: 62, backgroundColor: COLORS.white }} resizeMode="contain" resizeMethod="resize" fadeDuration={0} />
+                      <SafeImage url={u} inList style={{ width: 62, height: 62 }} resizeMode="contain" placeholder={false} />
                     </View>
                   </Pressable>
                 ))}
               </ScrollView>
             ) : null}
-            {/* ── FULLSCREEN PHOTO VIEWER (v1.2.7) ───────────────────────────
-                Tap the photo to zoom through 1× → 1.75× → 2.5× → 4× and back. The
-                image is always `contain` (whole part visible, no crop, no stretch)
-                on a clean white/black backdrop, with a plain-English caption that
-                only states what the catalogue actually records.
-                v1.2.7-audit: this block used to sit INSIDE the `images.length > 1`
-                thumbnails branch, so a part with one photo (the normal case) opened
-                nothing when tapped. It is a sibling now. */}
-            {part ? (
-              <Modal visible={viewerOpen} transparent animationType="fade" onRequestClose={() => { setViewerOpen(false); setZoom(1); }}>
-                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.94)' }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: insets.top + 10, paddingHorizontal: 16 }}>
-                    <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.white }}>{`ZOOMED ${zoom}×`}</Text>
-                    <Pressable onPress={() => { setViewerOpen(false); setZoom(1); }} hitSlop={12} accessibilityLabel="Close the photo">
-                      <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.white }}>✕ CLOSE</Text>
-                    </Pressable>
-                  </View>
-                  <ScrollView
-                    maximumZoomScale={1}
-                    contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}
-                    showsVerticalScrollIndicator={false}
-                  >
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', justifyContent: 'center' }}>
-                      <Pressable onPress={() => setZoom((z) => nextZoom(z))} accessibilityLabel={viewerCaption({ name: safeName, index: imgIndex, total: images.length })}>
-                        <Image
-                          source={{ uri: heroUrl }}
-                          style={(() => {
-                            const win = Dimensions.get('window');
-                            const box = containBox(null, { width: win.width, height: win.height - 140 });
-                            return { width: box.width * zoom, height: box.height * zoom, backgroundColor: COLORS.white };
-                          })()}
-                          resizeMode="contain"
-                          resizeMethod="resize"
-                          fadeDuration={0}
-                        />
-                      </Pressable>
-                    </ScrollView>
-                  </ScrollView>
-                  <View style={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 14, gap: 6 }}>
-                    <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.white }} numberOfLines={2}>
-                      {viewerCaption({ name: safeName, index: imgIndex, total: images.length })}
-                    </Text>
-                    <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.white }}>
-                      {zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1] ? 'Tap the photo to zoom in further.' : 'Tap once more to go back to full view.'}
-                    </Text>
-                  </View>
-                </View>
-              </Modal>
-            ) : null}
+            {/* ── FULLSCREEN PHOTO VIEWER (v1.3.1) ─────────────────────────
+                Replaced the tap-to-step modal with a real viewer: pinch (2 fingers),
+                drag-to-pan when zoomed, double-tap 1× ⇄ 2.5×, swipe left/right on a
+                multi-photo gallery, a ✕/Reset that is always reachable, and — the
+                regression that made "zoom not working" — it opens for a part with a
+                SINGLE photo too (the old block only rendered when there were two or
+                more photos). Gestures use PanResponder, which ships with React
+                Native: no new native dependency. */}
+            <PhotoViewer
+              visible={viewerOpen && images.length > 0}
+              urls={images}
+              index={imgIndex}
+              title={safeName || undefined}
+              onClose={() => { setViewerOpen(false); setZoom(1); }}
+              onIndexChange={(i) => { setImgIndex(i); setImgBad(false); }}
+            />
 
             {/* ── 2. Identity: badges, title, codes, fitment ─────────────── */}
             <View style={{ gap: 8 }}>
@@ -636,70 +626,110 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
               Catalogue parts are reference only — nothing is added to your stock until you confirm it in the form.
             </Text>
 
-            {/* ── 5. Check compatibility ─────────────────────────────────── */}
-            <NBCard style={{ gap: 8 }}>
-              <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>CHECK COMPATIBILITY</Text>
-              {!pickerOpen ? (
-                <NBButton title="🚗 Will it fit my vehicle?" variant="white" onPress={openPicker} />
-              ) : (
-                <>
-                  <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>Make</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                    {makes.length === 0 ? (
-                      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-                        The catalogue has no vehicle list, so a fit check cannot be done.
-                      </Text>
-                    ) : makes.slice(0, 40).map((m) => (
-                      <Chip key={m} label={m} small selected={pickMake === m} onPress={() => chooseMake(m)} />
-                    ))}
-                  </ScrollView>
-                  {pickMake ? (
-                    <>
-                      <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>Model</Text>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                        {models.slice(0, 40).map((m) => (
-                          <Chip key={m} label={m} small selected={pickModel === m} onPress={() => chooseModel(pickMake, m)} />
-                        ))}
-                      </ScrollView>
-                    </>
-                  ) : null}
-                  {pickMake && pickModel ? (
-                    <>
-                      <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>Year (optional)</Text>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                        {years.slice(0, 40).map((y) => (
-                          <Chip key={y} label={String(y)} small selected={pickYear === y} onPress={() => { setPickYear(pickYear === y ? null : y); setFitCheck(null); }} />
-                        ))}
-                      </ScrollView>
-                    </>
-                  ) : null}
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <NBButton title={fitBusy ? 'Checking…' : '✓ Check'} variant="lime" loading={fitBusy} onPress={runFitCheck} style={{ flex: 1 }} />
-                    <NBButton title="Close" variant="outline" onPress={() => { setPickerOpen(false); setFitCheck(null); }} style={{ flex: 1 }} />
+            {/* ── SUITABLE FOR (v1.3.0 — fully automatic) ──────────────── */}
+            {/* No Make/Model picker: the answer is derived from the catalogue
+                itself (DB rows → fitment text → title → same-OEM cross-ref) and
+                grouped Make ▸ Model ▸ years with a confidence on every group. */}
+            <ErrorBoundary
+              where="catalogue-detail-suitable"
+              title="Compatibility could not be shown"
+              help="The rest of the part is fine — open the part again to retry."
+            >
+              <NBCard style={{ gap: 8 }}>
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>SUITABLE FOR</Text>
+                {!suitable && loading ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <ActivityIndicator size="small" color={COLORS.purple} />
+                    <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>Checking fitment…</Text>
                   </View>
-                  {fitCheck ? (
-                    <View style={{ gap: 4, borderTopWidth: 1.5, borderTopColor: COLORS.borderSoft, paddingTop: 8 }}>
+                ) : suitable && !suitable.empty ? (
+                  <>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <Sticker
-                        text={fitCheck.verdict === 'fits' ? '✓ FITS' : fitCheck.verdict === 'does_not_fit' ? '✕ DOES NOT FIT' : '? NOT ENOUGH DATA'}
-                        variant={fitCheck.verdict === 'fits' ? 'lime' : fitCheck.verdict === 'does_not_fit' ? 'red' : 'purple'}
+                        text={SUITABLE_LABEL[suitable.confidence].toUpperCase()}
+                        variant={suitable.confidence === 'confirmed' ? 'lime' : 'purple'}
                       />
-                      <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>{fitCheck.text}</Text>
-                      {fitCheck.confidence ? (
-                        <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.purple, letterSpacing: 0.5 }}>
-                          {CONFIDENCE_LABEL[fitCheck.confidence].toUpperCase()}
-                        </Text>
-                      ) : null}
-                      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>{fitCheck.reason}</Text>
+                      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 1, minWidth: 0 }}>
+                        {num(suitable.total)} cars
+                      </Text>
                     </View>
-                  ) : null}
-                </>
-              )}
-            </NBCard>
+                    {suitable.makes.map((mk) => (
+                      <View key={`sf-${mk.make}`} style={{ gap: 3, borderTopWidth: 1.5, borderTopColor: COLORS.borderSoft, paddingTop: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.black, flex: 1, flexShrink: 1, minWidth: 0 }} numberOfLines={1}>
+                            {mk.make}
+                          </Text>
+                          <Sticker
+                            text={SUITABLE_LABEL[mk.confidence].toUpperCase()}
+                            variant={mk.confidence === 'confirmed' ? 'lime' : 'purple'}
+                          />
+                        </View>
+                        {mk.models.map((mo) => (
+                          <View key={`sf-${mk.make}-${mo.model}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black, flex: 1, flexShrink: 1, minWidth: 0 }} numberOfLines={1}>
+                              {mo.model}
+                            </Text>
+                            <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 0 }} numberOfLines={1}>
+                              {mo.years || 'years not stated'}
+                            </Text>
+                          </View>
+                        ))}
+                        {mk.models.length < (suitable.hiddenModels || 0) ? null : null}
+                      </View>
+                    ))}
+                    {suitable.hiddenModels > 0 ? (
+                      <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>
+                        +{num(suitable.hiddenModels)} more models in this catalogue
+                      </Text>
+                    ) : null}
+                    <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>
+                      From {suitableForSourceLine(suitable) || 'the catalogue'}
+                      {crossRefVia ? ` · same code ${crossRefVia}` : ''}
+                    </Text>
+                    {suitable.confidence !== 'confirmed' ? (
+                      <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>
+                        Check the box or the old part before fitting.
+                      </Text>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <Text style={{ fontFamily: F.bodyBold, fontSize: 13, color: COLORS.black }}>{NOT_RECORDED_TEXT}</Text>
+                    {similarFit.length ? (
+                      <>
+                        <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted, marginTop: 2 }}>{SIMILAR_HAS_FITMENT_TEXT}</Text>
+                        {similarFit.map((sf) => (
+                          <Pressable
+                            key={`sfit-${sf.part.id}`}
+                            onPress={() => store.navigate('CatalogueDetail', { partId: sf.part.id })}
+                            style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 6, borderTopWidth: 1.5, borderTopColor: COLORS.borderSoft }}
+                          >
+                            <CategoryBadge category={partTypeLabel(sf.part) || 'PART'} size={34} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }} numberOfLines={1}>
+                                {rowTitle(sf.part)}
+                              </Text>
+                              <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }} numberOfLines={2}>
+                                {sf.groups.map((g) => `${g.make}: ${g.models.map((m) => m.model).join(', ')}`).join(' · ')}
+                              </Text>
+                            </View>
+                            <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.purple }}>→</Text>
+                          </Pressable>
+                        ))}
+                      </>
+                    ) : null}
+                  </>
+                )}
+              </NBCard>
+            </ErrorBoundary>
 
             {/* ── 6. Full compatibility (paged) ──────────────────────────── */}
+            {/* v1.3.0: each heavy section has its OWN boundary, so one bad
+                section shows a short line instead of taking the screen down. */}
+            <ErrorBoundary where="catalogue-detail-fitment" title="Fitment rows could not be shown" help="The rest of the part is fine.">
             <NBCard style={{ gap: 6 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>
-                COMPATIBILITY{compatTotal ? ` — ${compatTotal} ROW${compatTotal === 1 ? '' : 'S'}` : ''}
+                ALL FITMENT ROWS{compatTotal ? ` — ${compatTotal}` : ''}
               </Text>
               {compatLoading && compatRows.length === 0 ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -780,17 +810,22 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
                   ))}
                 </View>
               ) : null}
-              {!safeCompatRows.length && !compatLoading && (part.fitmentText || '').trim() && !evidence.parsed.length ? (
+              {/* v1.3.0: raw catalogue text is cleaned before display; parser
+                  notes ("No specific model parsed…"), nulls and JSON leftovers
+                  are stripped, and a line that is pure junk is not shown at all. */}
+              {!safeCompatRows.length && !compatLoading && cleanFitmentText && !evidence.parsed.length ? (
                 <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.black }}>
-                  Fitment text: “{(part.fitmentText || '').slice(0, 220)}”
+                  {cleanFitmentText.slice(0, 220)}
                 </Text>
               ) : null}
               <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted }}>
                 Fitment evidence: {fitmentLabel}{evidenceLine ? ` · ${evidenceLine}` : ''}. Variant/engine detail is not in this catalogue’s compatibility table, so it is not shown.
               </Text>
             </NBCard>
+            </ErrorBoundary>
 
             {/* ── 7. Replacements (strict) ───────────────────────────────── */}
+            <ErrorBoundary where="catalogue-detail-replacements" title="Alternates could not be shown" help="The rest of the part is fine.">
             {replacementsLoading && safeReplacements.length === 0 ? (
               <NBCard style={{ gap: 6 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>REPLACEMENTS / ALTERNATE BRANDS</Text>
@@ -857,8 +892,10 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
                 </Text>
               </NBCard>
             ) : null}
+            </ErrorBoundary>
 
             {/* ── 8. Related parts (deferred, bounded) ───────────────────── */}
+            <ErrorBoundary where="catalogue-detail-related" title="Related parts could not be shown" help="The rest of the part is fine.">
             {relatedLoading && safeSimilar.length === 0 ? (
               <NBCard style={{ gap: 6 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted, letterSpacing: 0.8 }}>RELATED PARTS</Text>
@@ -906,6 +943,7 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
                 </Text>
               </NBCard>
             ) : null}
+            </ErrorBoundary>
 
             {/* ── 9. Price compare (strict, same part across brands) ─────── */}
             {safeReplacements.length ? (() => {

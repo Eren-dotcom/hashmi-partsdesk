@@ -315,7 +315,7 @@ export function SuppliersScreen({ params }: { params: Record<string, any> }) {
             }}>
             <Text style={{ fontFamily: F.black, fontSize: 17, color: COLORS.white }}>📄 Supplier invoice → OCR → stock in</Text>
             <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.white }}>
-              Photograph the supplier bill (or pick a gallery photo) — lines are read, reviewed and stocked in with one tap. Manual entry works offline.
+              Photo supplier bill (or pick a gallery photo) — lines are read, reviewed and stocked in with one tap. Manual entry works offline.
             </Text>
           </View>
         </Pressable>

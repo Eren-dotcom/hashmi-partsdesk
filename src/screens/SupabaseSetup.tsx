@@ -12,8 +12,9 @@
 //     starts the sync, then the status line explains itself in plain words.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Share, Text, View } from 'react-native';
+import { Alert, ScrollView, Share, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { screenBottomPad, shrinkChild } from '../layout';
 import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Sticker } from '../components';
 import { APP_VERSION, COLORS } from '../constants';
 import { useStore } from '../store';
@@ -409,7 +410,17 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
           badge={<Sticker text={statuses.sync === 'done' ? 'SYNCED' : 'SETUP'} variant={statuses.sync === 'done' ? 'lime' : 'purple'} />}
         />
       </View>
-      <View style={{ flex: 1 }}>
+      {/* v1.3.1: this was a plain <View>, so on a 360×640 phone the last card
+          and its buttons fell below the fold with no way to scroll to them.
+          It is now a ScrollView with bottom padding that clears the nav bar and
+          the home indicator, and the body is allowed to grow (flexGrow: 1). */}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: screenBottomPad(insets.bottom) }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+      >
         {/* Status line — always plain English, never jargon. */}
         <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
           <View style={{
@@ -428,7 +439,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
           {SETUP_STEPS.map((s, i) => stepCard(s.id, i))}
         </View>
 
-        <View style={{ flex: 1, paddingHorizontal: 16, gap: 12, paddingBottom: insets.bottom + 12 }}>
+        <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 16, gap: 12, paddingBottom: 12 }}>
           <NBCard style={{ gap: 10 }}>
             <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>
               {step === 'connect' ? '1 · Connect your project'
@@ -459,7 +470,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                 keyboardType="url"
                 hint="It ends in .supabase.co — not the dashboard link."
               />
-              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <Chip label={showKey ? 'Hide key' : 'Show key'} small onPress={() => setShowKey((v) => !v)} />
                 <Chip
                   label="Paste help"
@@ -488,7 +499,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
               {probe ? (
                 <View style={{ gap: 4 }}>
                   {probe.steps.map((s) => (
-                    <View key={s.id} style={{ flexDirection: 'row', gap: 8 }}>
+                    <View key={s.id} style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                       <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: s.ok ? COLORS.black : COLORS.red }}>
                         {s.ok ? '✓' : '✗'}
                       </Text>
@@ -502,7 +513,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                   ) : null}
                 </View>
               ) : null}
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="Next →" variant="black" onPress={() => setStep(probe && summary?.ok ? (signedInAs ? 'profile' : 'account') : 'connect')} style={{ flex: 1 }} />
                 <NBButton title="Setup steps" variant="white" onPress={() => void shareSetupSteps()} style={{ flex: 1 }} />
               </View>
@@ -512,21 +523,21 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
           {step === 'account' ? (
             <NBCard style={{ gap: 10 }}>
               <NBInput label="Email" value={email} onChangeText={setEmail} placeholder="you@yourshop.in" autoCapitalize="none" keyboardType="email-address" />
-              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <Chip label={showPassword ? 'Hide password' : 'Show password'} small onPress={() => setShowPassword((v) => !v)} />
               </View>
               <NBInput label="Password" value={password} onChangeText={setPassword} placeholder="at least 6 characters" secureTextEntry={!showPassword} />
               <NBInput label="Confirm password (new accounts)" value={confirm} onChangeText={setConfirm} placeholder="type it again" secureTextEntry={!showPassword} />
               <NBButton title={busy === 'signin' ? 'Signing in…' : '→ Sign in'} variant="lime" loading={busy === 'signin'} onPress={() => void doSignIn()} />
               <NBButton title={busy === 'signup' ? 'Creating…' : '＋ Create shop account'} variant="white" loading={busy === 'signup'} onPress={() => void doSignUp()} />
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="Forgot password" variant="outline" loading={busy === 'reset'} onPress={() => void doForgot()} style={{ flex: 1 }} />
                 <NBButton title="Resend confirmation" variant="outline" onPress={() => void resendConfirmationEmail(email).then((r) => setMessage(r.plain))} style={{ flex: 1 }} />
               </View>
               {signedInAs ? (
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>✓ Signed in as {signedInAs}</Text>
               ) : null}
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="← Back" variant="outline" onPress={() => setStep('connect')} style={{ flex: 1 }} />
                 <NBButton title="Next →" variant="black" onPress={() => setStep('profile')} style={{ flex: 1 }} />
               </View>
@@ -549,7 +560,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
 
               <NBCard style={{ gap: 10 }}>
                 <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>OWNER · INVITE STAFF</Text>
-                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                   <Chip label="Staff" small selected={inviteRole === 'staff'} onPress={() => setInviteRole('staff')} />
                   <Chip label="Manager" small selected={inviteRole === 'manager'} onPress={() => setInviteRole('manager')} />
                 </View>
@@ -564,7 +575,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                   <View style={{ gap: 6 }}>
                     <Text style={{ fontFamily: F.bodyBlack, fontSize: 11, color: COLORS.muted }}>LINKED STAFF</Text>
                     {staff.map((m) => (
-                      <View key={m.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <View key={m.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}>
                         <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.black, flex: 1 }} numberOfLines={1}>
                           {m.name || m.id} · {roleLabel(m.role)}
                         </Text>
@@ -584,7 +595,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                 </Text>
               </NBCard>
 
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="← Back" variant="outline" onPress={() => setStep('account')} style={{ flex: 1 }} />
                 <NBButton title="Next →" variant="black" onPress={() => setStep('sync')} style={{ flex: 1 }} />
               </View>
@@ -599,7 +610,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                 Last successful sync: {store.syncStatus.lastSyncAt ? new Date(store.syncStatus.lastSyncAt).toLocaleString() : 'not yet'}.
               </Text>
               <NBButton title={busy === 'sync' ? 'Syncing…' : '⟳ Sync now'} variant="lime" loading={busy === 'sync'} onPress={() => void syncNow()} />
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton
                   title="Sign out"
                   variant="outline"
@@ -614,7 +625,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
                 />
                 <NBButton title="Copy details" variant="white" onPress={() => void copyForSupport()} style={{ flex: 1 }} />
               </View>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="← Back" variant="outline" onPress={() => setStep('profile')} style={{ flex: 1 }} />
                 <NBButton title="Done" variant="black" onPress={() => store.goBack()} style={{ flex: 1 }} />
               </View>
@@ -639,7 +650,7 @@ export function SupabaseSetupInner({ params }: { params?: { step?: SetupStepId }
             Suggested next step: {suggested === 'done' ? 'everything is set up — you can go back' : SETUP_STEPS.find((s) => s.id === suggested)?.title}. Local data stays on this phone; the cloud is a backup, and only the public anon key is ever stored.
           </Text>
         </View>
-      </View>
+      </ScrollView>
     </View>
   );
 }

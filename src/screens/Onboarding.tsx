@@ -2,8 +2,9 @@
 // Persisted via the `onboarding_seen` setting (store.completeOnboarding).
 
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { layoutFor } from '../layout';
 import { F, NBButton, Sticker } from '../components';
 import { COLORS } from '../constants';
 import { useStore } from '../store';
@@ -30,6 +31,8 @@ const SLIDES = [
 export function OnboardingScreen() {
   const store = useStore();
   const insets = useSafeAreaInsets();
+  const win = useWindowDimensions();
+  const metrics = layoutFor(win.width, win.height);
   const [index, setIndex] = useState(0);
   const slide = SLIDES[index];
   const last = index === SLIDES.length - 1;
@@ -37,7 +40,16 @@ export function OnboardingScreen() {
   const finish = () => { void store.completeOnboarding(); };
 
   return (
-    <View style={{ flex: 1, backgroundColor: COLORS.bg, paddingTop: insets.top + 14, paddingBottom: insets.bottom + 18, paddingHorizontal: 18 }}>
+    // v1.3.1: this was a fixed column, so on a 360×640 phone the headline and
+    // the NEXT button were cut off. It scrolls now, and the art size follows the
+    // window instead of a hardcoded 230.
+    <ScrollView
+      style={{ flex: 1, backgroundColor: COLORS.bg }}
+      contentContainerStyle={{
+        flexGrow: 1, paddingTop: insets.top + 14, paddingBottom: insets.bottom + 18, paddingHorizontal: 18,
+      }}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Sticker text="HASHMI" variant="lime" />
         {!last ? (
@@ -50,9 +62,12 @@ export function OnboardingScreen() {
         borderRadius: 16, padding: 20, alignItems: 'center', justifyContent: 'center', gap: 14,
         }}>
         <Sticker text={slide.sticker} variant="purple" />
-        <OnboardingArt index={index} size={230} />
-        <Text style={{ fontFamily: F.black, fontSize: 30, color: COLORS.black, textAlign: 'center' }}>{slide.title}</Text>
-        <Text style={{ fontFamily: F.body, fontSize: 15, color: COLORS.muted, textAlign: 'center', lineHeight: 22, paddingHorizontal: 6 }}>
+        <OnboardingArt index={index} size={metrics.artSize} />
+        <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}
+          style={{ fontFamily: F.black, fontSize: metrics.narrow ? 24 : 30, color: COLORS.black, textAlign: 'center', flexShrink: 1 }}>
+          {slide.title}
+        </Text>
+        <Text style={{ fontFamily: F.body, fontSize: metrics.narrow ? 14 : 15, color: COLORS.muted, textAlign: 'center', lineHeight: 21, paddingHorizontal: 6, flexShrink: 1 }}>
           {slide.body}
         </Text>
       </View>
@@ -78,6 +93,6 @@ export function OnboardingScreen() {
       <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.muted, textAlign: 'center', marginTop: 10 }}>
         Stock • Scan • Sell • Sorted · Works fully offline
       </Text>
-    </View>
+    </ScrollView>
   );
 }

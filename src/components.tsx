@@ -152,6 +152,9 @@ export function NBButton({
         height: small ? BUTTON_TOKENS.heightSmall : BUTTON_TOKENS.height,
         paddingHorizontal: small ? 14 : BUTTON_TOKENS.paddingHorizontal,
         alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8,
+        // v1.3.1: a long label ("Save backend keys") used to widen the pill past
+        // the 360dp edge on a Settings row; minWidth 0 + shrink keeps it inside.
+        minWidth: 0, flexShrink: 1, maxWidth: '100%',
         opacity: busy ? 0.45 : pressed ? 0.94 : 1,
         transform: [{ scale: pressed && !busy ? 0.97 : 1 }],
         shadowColor: COLORS.black, shadowOffset: { width: 0, height: 1 },
@@ -208,8 +211,8 @@ export function ScreenHeader({
       ) : null}
       <View style={{ flex: 1, minWidth: 0 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <Text style={{ fontFamily: F.black, fontSize: 23, color: COLORS.black, flexShrink: 1 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>{title}</Text>
-          {badge}
+          <Text style={{ fontFamily: F.black, fontSize: 23, color: COLORS.black, flexShrink: 1, minWidth: 0 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>{title}</Text>
+          {badge ? <View style={{ flexShrink: 0, maxWidth: '46%' }}>{badge}</View> : null}
         </View>
         {subtitle ? <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted, flexShrink: 1 }} numberOfLines={2}>{subtitle}</Text> : null}
       </View>

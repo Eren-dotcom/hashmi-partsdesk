@@ -14,6 +14,7 @@
 // rule can only exist in one place.
 
 import type { CataloguePart, CompatRow } from './semantic';
+import { normalizeImageList } from './imageUrl';
 
 // ── money / discount ─────────────────────────────────────────────────────────
 export interface DiscountInfo {
@@ -183,19 +184,16 @@ export const MAX_DETAIL_IMAGES = 8;
  */
 export function galleryImages(p: Partial<CataloguePart> | null | undefined): string[] {
   if (!p) return [];
-  const out: string[] = [];
-  const push = (v: unknown) => {
-    const s = clean(v);
-    if (!s) return;
-    if (!/^https?:\/\//i.test(s)) return;
-    if (out.includes(s)) return;
-    out.push(s);
-  };
-  (Array.isArray(p.images) ? p.images : []).forEach(push);
+  const raw: unknown[] = [];
+  // v1.3.1: every photo field is normalised first (trim, `//host` → https,
+  // `http` → https when safe, %20 for spaces, data:/file: kept, junk rejected).
+  // Page-link columns (source / sourceUrl / otherSourceUrl) are NEVER photos —
+  // loading one is what put a web page in the gallery.
+  (Array.isArray(p.images) ? p.images : []).forEach((v) => raw.push(v));
   const single = clean(p.imageUrl);
-  if (single && /[|,]/.test(single)) single.split(/[|,]/).forEach((x) => push(x.trim()));
-  else push(single);
-  return out.slice(0, MAX_DETAIL_IMAGES);
+  if (single && /[|,]/.test(single)) single.split(/[|,]/).forEach((x) => raw.push(x.trim()));
+  else if (single) raw.push(single);
+  return normalizeImageList(raw, MAX_DETAIL_IMAGES);
 }
 
 // ── compatibility merge / grouping (v1.2.8: 6 merged sources) ───────────────

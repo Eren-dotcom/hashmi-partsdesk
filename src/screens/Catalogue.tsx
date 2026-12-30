@@ -16,7 +16,7 @@ import { useStore } from '../store';
 import { compactCount, inr, num, resolveSellingPrice } from '../format';
 import { getInventoryMatchesForCodes, getSetting, normalizeCatalogKey as normalizeCode, setSetting } from '../db';
 import {
-  getBrowseCategories, getCatalogueFacets, getCategoryQuality, getTopChips, getCatalogueModelsForMake, searchCatalogueOnlineVector, searchCatalogueSemantic,
+  getBrowseCategories, getCatalogueFacets, getCategoryQuality, getTopChips, getCatalogueModelsForMake, searchCatalogueSemantic,
 
   type CatalogueFacets,
 } from '../catalogue';
@@ -26,12 +26,7 @@ import {
   type AppliedCatalogueFilter, type CatalogueFilterKey, type CatalogueFilters, type CataloguePart, type ScoredPart,
 } from '../semantic';
 import { defaultEmbeddingEnv, resolveSearchMode, searchModeLabel } from '../embeddings';
-import { embeddingStatusLabel, semanticRerankerFor, setEmbeddingsOptIn } from '../embeddingSearch';
-import {
-  RERANK_UNAVAILABLE_TEXT, applyRerankOutcome, canRerank, clampRerankRows, initialRerankState,
-  isCurrentGeneration, persistedValues, readPersisted, rerankBanner, withRerankTimeout,
-  type RerankState,
-} from '../rerankGuard';
+import { embeddingStatusLabel, setEmbeddingsOptIn } from '../embeddingSearch';
 import {
   applyPage, planLoadMore, windowLabel, isStaleResult, nextGeneration, dedupeById,
   ImageBudget, MAX_LIVE_IMAGES, MAX_WINDOW_ROWS, SEARCH_DEBOUNCE_MS, SEARCH_PAGE_SIZE,
@@ -39,6 +34,7 @@ import {
 } from '../searchWindow';
 import { logLocalError } from '../errorLog';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { normalizeImageUrl } from '../imageUrl';
 import { FITMENT_NOT_RECORDED } from '../catalogueTaxonomy';
 import { isSaved, getFavourites, getRecentlyViewed, toggleFavourite, clearFavourites, clearRecentlyViewed, type SavedPartRef } from '../localLists';
 import { copyAndDescribe, copyAccessibilityLabel, primaryCopyTarget } from '../copyCode';
@@ -47,27 +43,7 @@ import { BrowseEntryRow, QuickChipsRow, SavedPartsPanel, VehicleBrowser } from '
 // v1.2.5: one page is 30 rows and the screen holds at most MAX_WINDOW_ROWS
 // (120) of them — see src/searchWindow.ts. The old code requested 40 per page
 // and appended forever, which is what killed the app on a 106,227-row list.
-// Persisted "this phone cannot run the model" flag (v1.2.7).
-const RERANK_DISABLED_KEY = 'ai_rerank_auto_disabled';
 
-/**
- * Best-effort free-RAM probe (MB). The managed Expo runtime exposes no
- * cross-platform free-memory API, so an absent API returns `null` — which the
- * guard treats as UNKNOWN (permissive) rather than pretending. When a device
- * memory module *is* linked, we use it; failures are swallowed.
- */
-async function probeFreeMemMb(): Promise<number | null> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const rn = require('react-native') as { NativeModules?: Record<string, unknown> };
-    const mod = rn?.NativeModules?.DeviceMemory as { getFreeMemory?: () => Promise<number> } | undefined;
-    if (mod && typeof mod.getFreeMemory === 'function') {
-      const bytes = await mod.getFreeMemory();
-      if (typeof bytes === 'number' && bytes > 0) return Math.round(bytes / (1024 * 1024));
-    }
-  } catch { /* no memory API on this build */ }
-  return null;
-}
 
 const PAGE = SEARCH_PAGE_SIZE;
 const EMBEDDINGS_SETTING_KEY = 'search_embeddings';
@@ -128,11 +104,9 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
   const [loadingMore, setLoadingMore] = useState(false);
   // Inline page-failure state: shown rows stay on screen, footer offers retry.
   const [pageError, setPageError] = useState('');
-  const [embeddingsOn, setEmbeddingsOn] = useState(false);
   // Set once the first page has been merged, which unlocks the deferred
   // facets/chips/quality work (keeps list-open light on a 106k catalogue).
   const [firstPagePainted, setFirstPagePainted] = useState(false);
-  const [onlineHits, setOnlineHits] = useState(0);
   const [recentSearches, setRecentSearches] = useState<RecentSearchEntry[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
   // Feature: all-parts navigation (vehicle cascade / saved / popular panels).
@@ -150,15 +124,6 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
   // v1.2.7: why-matched notes from the search protocol (vehicle used as a
   // boost, type gate, empty-filter explanation). Never silent.
   const [searchNotes, setSearchNotes] = useState<string[]>([]);
-  // v1.2.7 AI re-rank guard state (opt-in → memory/busy/cooldown → timeout →
-  // auto-disable). Nothing here can throw into render.
-  const [rerankState, setRerankState] = useState<RerankState>(() => initialRerankState(false));
-  const rerankRef = useRef<RerankState>(initialRerankState(false));
-  const commitRerank = useCallback((next: RerankState) => {
-    rerankRef.current = next;
-    setRerankState(next);
-    if (next.autoDisabled) void setSetting(RERANK_DISABLED_KEY, '1').catch(() => undefined);
-  }, []);
   // Bounded remote-thumbnail budget: only a handful of rows may mount a real
   // image at once (the rest show the cheap category badge).
   const imageBudgetRef = useRef(new ImageBudget(MAX_LIVE_IMAGES));
@@ -198,50 +163,8 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
     return () => clearTimeout(t);
   }, [query]);
 
-  // AI re-rank opt-in (persisted, default OFF). While off, nothing loads the
-  // embedding model — no asset download, no catalogue stamp scan, no ONNX
-  // session, no vector maths — and search is plain SQL + Search v2 ranking.
-  useEffect(() => {
-    let alive = true;
-    void getSetting(EMBEDDINGS_SETTING_KEY, '0').then((v) => {
-      const on = v === '1';
-      setEmbeddingsOptIn(on);
-      if (alive) setEmbeddingsOn(on);
-    }).catch(() => undefined);
-    // Persisted auto-disable: a phone that failed the model twice never tries
-    // again until the user re-enables it in Settings.
-    void Promise.all([
-      getSetting(EMBEDDINGS_SETTING_KEY, '0').catch(() => '0'),
-      getSetting(RERANK_DISABLED_KEY, '0').catch(() => '0'),
-    ]).then(([optIn, disabled]) => {
-      const p = readPersisted(optIn, disabled);
-      if (!alive) return;
-      const base = initialRerankState(p.optedIn);
-      const seeded: RerankState = p.autoDisabled
-        ? { ...base, autoDisabled: true, status: 'disabled' }
-        : base;
-      rerankRef.current = seeded;
-      setRerankState(seeded);
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, []);
-  const toggleEmbeddings = useCallback(() => {
-    setEmbeddingsOn((prev) => {
-      const next = !prev;
-      setEmbeddingsOptIn(next);
-      void setSetting(EMBEDDINGS_SETTING_KEY, next ? '1' : '0').catch(() => undefined);
-      // Turning the feature back ON is an explicit retry: clear the persisted
-      // auto-disable and the session failure count.
-      const cleared = initialRerankState(next);
-      rerankRef.current = cleared;
-      setRerankState(cleared);
-      void setSetting(RERANK_DISABLED_KEY, '0').catch(() => undefined);
-      const vals = persistedValues({ optedIn: next, autoDisabled: false });
-      void setSetting(EMBEDDINGS_SETTING_KEY, vals.optIn).catch(() => undefined);
-      return next;
-    });
-  }, []);
-
+  // v1.3.0: AI re-rank (ONNX) is gone from this build — there is nothing to
+  // opt into, so search state has no model/memory coupling at all.
   // Leaving Search releases the image budget and any native session.
   useEffect(() => () => {
     imageBudgetRef.current.reset();
@@ -375,43 +298,12 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       offset = plan.nextOffset;
     }
     try {
-      // ── AI re-rank, guarded (v1.2.7) ───────────────────────────────────
-      // Opt-in only, memory-checked, single-flight, timeout-bounded, and
-      // scoped to the visible page (≤30 rows). Any failure folds into
-      // persisted auto-disable instead of a crash-loop, and the screen shows
-      // exactly “AI re-rank unavailable on this phone, normal search working”.
-      let rerank: ((r: ScoredPart[]) => ScoredPart[]) | undefined;
-      if (embeddingsOn && q.trim().length >= 2) {
-        const freeMemMb = await probeFreeMemMb();
-        const gate = canRerank({ state: rerankRef.current, freeMemMb, pageRows: 1 });
-        if (gate.allowed) {
-          commitRerank({ ...rerankRef.current, busy: true, generation: gen, status: 'loading' });
-          const attempt = await withRerankTimeout(() => semanticRerankerFor(q));
-          if (!attempt.ok) {
-            commitRerank(applyRerankOutcome(rerankRef.current, { ok: false, failure: attempt.failure }));
-          } else if (!attempt.value) {
-            // The model layer declined (no runtime / no asset / opt-in race).
-            commitRerank(applyRerankOutcome(rerankRef.current, { ok: false, failure: 'native_error' }));
-          } else {
-            const apply = attempt.value;
-            commitRerank(applyRerankOutcome(rerankRef.current, { ok: true, failure: '' }));
-            rerank = (rows) => {
-              // Stale-query cancel: a superseded query never reorders a newer list.
-              if (!isCurrentGeneration(gen, genRef.current)) return rows;
-              try { return apply(clampRerankRows(rows)); } catch { return rows; }
-            };
-          }
-        } else if (gate.reason === 'low_memory') {
-          commitRerank(applyRerankOutcome(rerankRef.current, { ok: false, failure: 'low_memory' }));
-        }
-        // not_opted_in / auto_disabled / busy / cooldown / nothing_to_rank:
-        // silently continue in plain SQL order (the banner explains any
-        // persistent state).
-      }
-      if (isStaleResult(gen, genRef.current)) {
-        if (rerankRef.current.busy) commitRerank(applyRerankOutcome(rerankRef.current, { ok: false, failure: 'stale' }));
-        return;
-      }
+      // v1.3.0: no AI re-rank / ONNX anywhere in the search path. `rerank` is
+      // always undefined, so `searchCatalogueSemantic` returns plain SQL +
+      // Search v2 ranking (tiers, why-matched, vehicle boost) — the crash the
+      // owner hit on “shock absorber” cannot happen because no model is loaded.
+      const rerank = undefined;
+      if (isStaleResult(gen, genRef.current)) return;
       const res = await searchCatalogueSemantic(q, {
         // No text → paginated SQL browse (real COUNT + LIMIT/OFFSET) of the
         // whole filtered catalogue, so the screen always shows real parts.
@@ -446,7 +338,7 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       loadingRef.current = false;
       if (!isStaleResult(gen, genRef.current)) { setLoading(false); setLoadingMore(false); }
     }
-  }, [annotateWithInventory, dismissedParsed, embeddingsOn, explicitFilters, total, win.rows.length, win.windowStart]);
+  }, [annotateWithInventory, dismissedParsed, explicitFilters, total, win.rows.length, win.windowStart]);
 
   // New query / filters / catalogue readiness → fresh window from offset 0.
   useEffect(() => {
@@ -459,14 +351,7 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
     if (skipFirstLoadRef.current && !params?.query) { skipFirstLoadRef.current = false; return; }
     skipFirstLoadRef.current = false;
     void runSearch(debounced, 'new');
-    // Optional online enhancement: opt-in only, never per keystroke, never
-    // blocking the offline results (dormant until server vectors exist).
-    if (embeddingsOn && debounced.trim()) {
-      void searchCatalogueOnlineVector(debounced)
-        .then((r) => setOnlineHits(r.length))
-        .catch(() => undefined);
-    }
-  }, [debounced, ready, runSearch, embeddingsOn]);
+  }, [debounced, ready, runSearch]);
 
   // Remember the list (query + filters + window + scroll) so tapping a part and
   // pressing Back returns to exactly this place. Bounded by the window cap.
@@ -598,7 +483,7 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
           debounce, stale responses dropped, 30-row pages, virtualised list,
           budgeted images, embeddings off) — no “Search” button to press. */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Text style={{ fontSize: 20 }}>🔍</Text>
+        <Text style={{ fontSize: 20, flexShrink: 0 }}>🔍</Text>
         <View style={{ flex: 1 }}>
           <NBInput
             value={query}
@@ -620,7 +505,7 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
           </Pressable>
         ) : null}
       </View>
-      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+      <Text numberOfLines={2} style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 1, minWidth: 0 }}>
         {restored && !query.trim() ? sessionHint : modeLabel}
       </Text>
 
@@ -632,7 +517,7 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       ) : null}
 
       {ready ? (
-        <Text style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black }}>
+        <Text numberOfLines={2} style={{ fontFamily: F.bodyBlack, fontSize: 12, color: COLORS.black, flexShrink: 1, minWidth: 0 }}>
           {loading
             ? 'Searching…'
             : totalIsPool
@@ -647,38 +532,10 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       {ready && searchNotes.length ? (
         <View style={{ gap: 2 }}>
           {searchNotes.slice(0, 3).map((n) => (
-            <Text key={`note-${n}`} style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            <Text key={`note-${n}`} numberOfLines={2} style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 1, minWidth: 0 }}>
               ℹ️ {n}
             </Text>
           ))}
-        </View>
-      ) : null}
-
-      {/* AI re-rank failed / auto-disabled: exact wording, no jargon, and the
-          rest of search keeps working. */}
-      {ready && rerankBanner(rerankState) ? (
-        <Pressable onPress={() => { setEmbeddingsOn(false); setEmbeddingsOptIn(false); void setSetting(EMBEDDINGS_SETTING_KEY, '0').catch(() => undefined); }}>
-          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>
-            {RERANK_UNAVAILABLE_TEXT}
-          </Text>
-        </Pressable>
-      ) : null}
-
-      {/* v1.2.5: AI re-rank is OPT-IN. Off by default — nothing large is
-          downloaded or decoded, and search stays plain SQL + Search v2. */}
-      {ready ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <Chip
-            label={embeddingsOn ? '✦ AI re-rank: ON' : 'AI re-rank: off'}
-            small
-            selected={embeddingsOn}
-            onPress={toggleEmbeddings}
-          />
-          <Text style={{ fontFamily: F.body, fontSize: 10, color: COLORS.muted, flexShrink: 1 }}>
-            {embeddingsOn
-              ? 'Re-orders only the current page (max 30). Slower on low-end phones.'
-              : 'Keeps search light and instant. Turn on only if you want semantic ordering.'}
-          </Text>
         </View>
       ) : null}
 
@@ -911,11 +768,6 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
         <Text style={{ fontFamily: F.black, fontSize: 16, color: COLORS.black }}>Recommended parts</Text>
       ) : null}
 
-      {ready && onlineHits > 0 ? (
-        <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-          Online catalogue also returned {onlineHits} related match(es).
-        </Text>
-      ) : null}
     </View>
   );
 
@@ -1172,7 +1024,13 @@ const CatalogueRow = memo(function CatalogueRow({ scored, onOpen, favourite, onT
   const part: CataloguePart = scored.part;
   const [imgBad, setImgBad] = useState(false);
   const [imgAllowed, setImgAllowed] = useState(false);
-  const imageUri = part.imageUrl && !isPlaceholderImageUrl(part.imageUrl) ? part.imageUrl : '';
+  // v1.3.1: normalise the row photo the same way the detail does (trim, //host
+  // → https, http → https, %20 for spaces, junk/placeholder rejected). Row
+  // images never retry (inList), so a dead URL cannot storm a scroll.
+  const imageUri = useMemo(
+    () => (part.imageUrl && !isPlaceholderImageUrl(part.imageUrl) ? normalizeImageUrl(part.imageUrl).url : ''),
+    [part.imageUrl],
+  );
   useEffect(() => {
     if (!imageUri || imgBad) { setImgAllowed(false); return; }
     // Defer slightly so a fast scroll does not queue work for rows the user

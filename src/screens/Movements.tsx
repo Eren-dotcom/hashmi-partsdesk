@@ -39,7 +39,7 @@ export function MovementsScreen() {
         keyExtractor={(r) => r.id}
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 86, gap: 8 }}
         ListEmptyComponent={loaded ? (
-          <EmptyState stickerText="NO MOVEMENTS" art="movements" title="Ledger is empty" message="Every stock IN/OUT, sale, return and transfer lands here automatically. Add a part to start the trail." />
+          <EmptyState stickerText="NO MOVEMENTS" art="movements" title="Ledger is empty" message="Stock IN/OUT, sales, returns and transfers appear here." />
         ) : <View style={{ paddingTop: 2 }}><View style={{ gap: 10, padding: 4 }}><Skeleton height={92} /><Skeleton height={92} /><Skeleton height={92} /></View></View>}
         renderItem={({ item }) => (
           <Pressable onPress={() => store.navigate('ItemDetail', { itemId: item.itemId })}>

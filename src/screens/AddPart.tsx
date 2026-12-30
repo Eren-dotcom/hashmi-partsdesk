@@ -549,7 +549,7 @@ export function AddPartScreen({ params }: { params: Record<string, any> }) {
             borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, backgroundColor: COLORS.lime, padding: 12,
           }}>
             <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>
-              Current stock: {currentQty ?? '—'} pcs (change it from Part Detail → Stock IN/OUT so the ledger stays honest)
+              Current stock: {currentQty ?? '—'} pcs
             </Text>
           </View>
         )}

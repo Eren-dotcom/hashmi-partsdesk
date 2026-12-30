@@ -27,7 +27,7 @@ export const RADIUS = { card: 16, button: 16, chip: 999, tile: 16, input: 16 } a
 export const APP_TAGLINE = 'Stock • Scan • Sell • Sorted';
 export const APP_NAME = 'Hashmi';
 export const APP_SUBTITLE = 'Mechanical & Car Spare Parts';
-export const APP_VERSION = '1.2.9';
+export const APP_VERSION = '1.3.1';
 export const PACKAGE_ID = 'com.hashmi.inventory';
 export const LOCAL_SHOP_ID = 'local-shop';
 

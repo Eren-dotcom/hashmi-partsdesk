@@ -2,8 +2,9 @@
 // cloud restore, security, danger zone. Every control does real work.
 
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, ScrollView, Text, View } from 'react-native';
+import { Alert, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ellipsizeMiddle, layoutFor, screenBottomPad } from '../layout';
 import { Chip, F, NBButton, NBCard, NBInput, ScreenHeader, Segmented, Sticker } from '../components';
 import { APP_VERSION, COLORS } from '../constants';
 import { useStore } from '../store';
@@ -12,13 +13,14 @@ import {
   importCsvRows, saveShopSettings, setLastPullMap, setSetting,
 } from '../db';
 import { getCatalogueCount } from '../catalogue';
+import { copyToClipboard } from '../copyCode';
 import { dateTimeFmt, num, rowsToCsv, todayKey } from '../format';
 import { clearLookupCache, listQueue, processLookupQueue, readCodeMap, getCachedCandidates } from '../lookup';
 import {
   currentUserEmail, getSupabaseConfig, signIn, signOut, signUp, testConnection,
 } from '../supabase';
 import { pickBackupJson, pickCsvRows, shareFile, writeExportFile } from '../services';
-import { setEmbeddingsOptIn } from '../embeddingSearch';
+import { SEARCH_MODE_LABEL } from '../embeddingSearch';
 import { RERANK_SETTING_KEYS, RERANK_UNAVAILABLE_TEXT, persistedValues, readPersisted } from '../rerankGuard';
 import type { Lang } from '../i18n';
 import { describeStatus, fixLabel } from '../supabaseSetup';
@@ -51,6 +53,8 @@ export function SettingsScreen() {
   const [backendBusy, setBackendBusy] = useState('');
   const [backendMsg, setBackendMsg] = useState('');
 
+  const win = useWindowDimensions();
+  const metrics = layoutFor(win.width, win.height);
   const [clearText, setClearText] = useState('');
   const [csvTable, setCsvTable] = useState<CsvTable>('items');
   const [busy, setBusy] = useState('');
@@ -343,7 +347,7 @@ export function SettingsScreen() {
   })();
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: screenBottomPad(insets.bottom) }}>
       <ScreenHeader title="Settings" subtitle="Shop · UPI · Backend · Backup" onBack={store.goBack} badge={<Sticker text={`v${APP_VERSION}`} variant="lime" />} />
       <View style={{ paddingHorizontal: 16, gap: 14 }}>
 
@@ -353,9 +357,9 @@ export function SettingsScreen() {
           <NBInput label="Owner name" value={ownerName} onChangeText={setOwnerName} placeholder="Shown on the dashboard greeting" />
           <NBInput label="Shop phone / WhatsApp" value={phone} onChangeText={setPhone} placeholder="10-digit mobile" keyboardType="phone-pad" />
           <NBInput label="Address" value={address} onChangeText={setAddress} placeholder="Street, area" />
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1 }}><NBInput label="City" value={city} onChangeText={setCity} placeholder="Pune" /></View>
-            <View style={{ flex: 1 }}><NBInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" /></View>
+          <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
+            <View style={{ flex: 1, minWidth: 0 }}><NBInput label="City" value={city} onChangeText={setCity} placeholder="Pune" /></View>
+            <View style={{ flex: 1, minWidth: 0 }}><NBInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" /></View>
           </View>
           <NBInput label="UPI ID (for QR payments)" value={upiId} onChangeText={setUpiId} placeholder="yourshop@okaxis" autoCapitalize="none" hint="Shows a pay-amount QR on every unpaid invoice + PDF." />
           <NBInput label="Default warehouse / site" value={defaultWarehouse} onChangeText={setDefaultWarehouse} placeholder="Main Shop" hint="Pre-filled on new parts. Locations screen manages the full tree." />
@@ -402,17 +406,37 @@ export function SettingsScreen() {
               Source: {sbSource}. Local SQLite is always the source of truth — stock quantity syncs via ledger entries only, never by overwriting qty.
             </Text>
           </View>
+          {sbUrl.trim() ? (
+            <View style={{
+              borderWidth: 1, borderColor: COLORS.borderSoft, borderRadius: 12, padding: 10,
+              flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap',
+            }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.6 }}>PROJECT</Text>
+                <Text numberOfLines={1} ellipsizeMode="middle" style={{ fontFamily: F.body, fontSize: 11, color: COLORS.black }}>
+                  {ellipsizeMiddle(sbUrl.trim(), metrics.keyChars)}
+                </Text>
+              </View>
+              <NBButton
+                title="Copy"
+                variant="white"
+                small
+                onPress={() => { void copyToClipboard(sbUrl.trim()).then((ok) => store.toast(ok ? 'Project URL copied' : 'Copy not available on this phone')); }}
+                accessibilityLabel="Copy the Supabase project URL"
+              />
+            </View>
+          ) : null}
           <NBInput label="Supabase URL (TODO-FILL until set)" value={sbUrl} onChangeText={setSbUrl} placeholder="https://YOUR-PROJECT.supabase.co" autoCapitalize="none" />
           <NBInput label="Supabase anon key (TODO-FILL until set)" value={sbKey} onChangeText={setSbKey} placeholder="eyJhbGciOi…" autoCapitalize="none" secureTextEntry hint="Or set EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_ANON_KEY as EAS secrets. See BACKEND-SETUP.md in the source." />
           <NBInput label="OCR.space API key (optional)" value={ocrKey} onChangeText={setOcrKey} placeholder="Leave blank = shared demo key (rate-limited)" autoCapitalize="none" secureTextEntry hint="Used for supplier-invoice OCR + gallery code reading. Manual entry always works offline." />
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="Test connection" variant="white" loading={backendBusy === 'test'} onPress={() => void doTest()} style={{ flex: 1 }} />
             <NBButton title="Save backend keys" loading={busy === 'shop'} onPress={() => void saveShop()} style={{ flex: 1 }} />
           </View>
           {signedEmail ? (
             <View style={{ gap: 8 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 13, color: COLORS.black }}>✓ Signed in as {shopName.trim() || signedEmail} — cloud backup is on for this shop</Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                 <NBButton title="Sync Now" loading={backendBusy === 'sync'} onPress={() => void doSync(false)} style={{ flex: 1 }} />
                 <NBButton title="Sign out" variant="black" onPress={() => void (async () => { await signOut(); setSignedEmail(null); store.toast('Signed out — sync paused, local data untouched'); })} style={{ flex: 1 }} textStyle={{ color: COLORS.lime }} />
               </View>
@@ -429,7 +453,7 @@ export function SettingsScreen() {
               </Text>
             </View>
           )}
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="⟳ Sync Now" loading={backendBusy === 'sync'} onPress={() => void doSync(false)} style={{ flex: 1 }} />
             <NBButton title="☁ Full cloud backup" variant="black" loading={backendBusy === 'backup'} onPress={() => void doSync(true)} textStyle={{ color: COLORS.lime }} style={{ flex: 1 }} />
           </View>
@@ -478,7 +502,7 @@ export function SettingsScreen() {
 
         {/* Backup */}
         <Section title="BACKUP · JSON / CSV / CLOUD">
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="⬇ Export JSON" loading={busy === 'exp'} onPress={() => void exportJson()} style={{ flex: 1 }} />
             <NBButton title="⬆ Import JSON" variant="black" loading={busy === 'imp'} onPress={() => void importJson()} textStyle={{ color: COLORS.lime }} style={{ flex: 1 }} />
           </View>
@@ -488,7 +512,7 @@ export function SettingsScreen() {
               <Chip key={tp} label={tp} selected={csvTable === tp} onPress={() => setCsvTable(tp)} small />
             ))}
           </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="Export CSV" variant="white" loading={busy === 'csv'} onPress={() => void exportCsv()} style={{ flex: 1 }} />
             <NBButton title="Import CSV" variant="white" loading={busy === 'csvimp'} onPress={() => void importCsv()} style={{ flex: 1 }} />
           </View>
@@ -496,7 +520,7 @@ export function SettingsScreen() {
             JSON backup carries every table + settings and restores exactly (round-trip tested by re-deriving quantities from the ledger).
             CSV import understands the same headers the CSV export writes (items update by SKU, quantity corrected via ledger ADJUST).
           </Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="☁ Cloud backup now" variant="purple" loading={backendBusy === 'backup'} onPress={() => void doSync(true)} style={{ flex: 1 }} />
             <NBButton title="☁ Restore from cloud" variant="white" onPress={cloudRestore} style={{ flex: 1 }} />
           </View>
@@ -510,7 +534,7 @@ export function SettingsScreen() {
               : `Staff view (${store.user?.name || 'Staff'}) — purchase prices hidden.`}
             {' '}There is no PIN when opening the app. Staff PINs only switch this phone between Owner and Staff views (owner manages them in More → Staff & PINs).
           </Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="Owner view" variant="lime" onPress={() => { store.switchToOwner(); store.toast('Owner view ✓'); }} style={{ flex: 1 }} />
             <NBButton title="Staff view →" variant="white" onPress={() => store.navigate('Staff', {})} style={{ flex: 1 }} />
           </View>
@@ -519,10 +543,10 @@ export function SettingsScreen() {
         {/* Barcode lookups — free keyless APIs (app-configured), cache, queue */}
         <Section title="BARCODE LOOKUP APIs">
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            No key needed: Hashmi looks codes up offline first — your inventory, then the offline catalogue — and only on a miss asks two completely free, keyless APIs (Open Products Facts, then the UPCitemdb free plan), both live-tested on 30 Dec 2026. Results are paced below each free limit and cached on this device. If nothing is found, or a limit is hit, you get an honest message with web links and a manual entry form — nothing is stored until you confirm it in Review.
+            No key needed. Offline first: your inventory, then the offline catalogue. On a miss it asks two free APIs (Open Products Facts, UPCitemdb) and caches the result on this device. Nothing is stored until you confirm it in Review.
           </Text>
           <LookupCacheStatus tick={queueTick} />
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="↻ Retry queued lookups" variant="white" loading={queueRetryBusy} onPress={() => void doLookupQueueRetry()} style={{ flex: 1 }} />
             <NBButton title="Clear lookup cache" variant="black" textStyle={{ color: COLORS.lime }} onPress={() => void doClearLookupCache()} style={{ flex: 1 }} />
           </View>
@@ -539,7 +563,7 @@ export function SettingsScreen() {
             phone and never syncs to Supabase. Tapping “Add to Inventory” copies ONE part into your stock (you confirm qty and price),
             and only that copy syncs.
           </Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <NBButton title="▦ Open Part Catalog" variant="white" onPress={() => store.navigate('Catalog', {})} style={{ flex: 1 }} />
             <NBButton title="🗑 Clear imported rows" variant="black" textStyle={{ color: COLORS.lime }} onPress={confirmClearCatalog} style={{ flex: 1 }} />
           </View>
@@ -549,10 +573,12 @@ export function SettingsScreen() {
           </Text>
         </Section>
 
-        {/* AI re-rank (v1.2.7): off by default, guarded, honest when the phone
-            cannot run it. */}
-        <Section title="AI SEARCH RE-RANK (OPTIONAL)">
-          <RerankSettingsPanel />
+        {/* v1.3.0: AI re-rank (ONNX) was removed from this build after it
+            force-closed phones during search. Nothing to toggle, nothing loads. */}
+        <Section title="SEARCH">
+          <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
+            {SEARCH_MODE_LABEL}. Name, OEM, part number, brand and car model work offline.
+          </Text>
         </Section>
 
         {/* Danger zone */}
@@ -625,7 +651,7 @@ function CatalogueStatePanel({ tick }: { tick: number }) {
       <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
         {ready
           ? 'Search, Part Catalog and the vehicle browse all read this same file. Nothing here is seed or sample data.'
-          : `The bundled catalogue file is missing or unreadable${st.error ? ` (${st.error})` : ''}. Part Catalog says so honestly instead of showing sample rows — install a real catalogue.db.gz before building the APK.`}
+          : `Catalogue file missing or unreadable${st.error ? ` (${st.error})` : ''}. Add a real catalogue.db.gz before building the APK.`}
       </Text>
       {!ready ? (
         <NBButton title="↻ Try loading the catalogue again" variant="lime" onPress={() => { void store.catalogueRetry(); }} />
@@ -640,51 +666,3 @@ function CatalogueStatePanel({ tick }: { tick: number }) {
  * Turning it on is an explicit opt-in; a phone that failed twice is marked
  * "unavailable" and this switch is how the owner clears that.
  */
-function RerankSettingsPanel() {
-  const [on, setOn] = useState(false);
-  const [autoDisabled, setAutoDisabled] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const load = useCallback(() => {
-    void Promise.all([
-      getSetting(RERANK_SETTING_KEYS.optIn, '0').catch(() => '0'),
-      getSetting(RERANK_SETTING_KEYS.autoDisabled, '0').catch(() => '0'),
-    ]).then(([optIn, disabled]) => {
-      const p = readPersisted(optIn, disabled);
-      setOn(p.optedIn);
-      setAutoDisabled(p.autoDisabled);
-    }).catch(() => undefined);
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  const toggle = useCallback(() => {
-    setBusy(true);
-    const next = !on;
-    const vals = persistedValues({ optedIn: next, autoDisabled: false });
-    setEmbeddingsOptIn(next);
-    void Promise.all([
-      setSetting(RERANK_SETTING_KEYS.optIn, vals.optIn),
-      setSetting(RERANK_SETTING_KEYS.autoDisabled, vals.disabled),
-    ]).then(() => { setOn(next); setAutoDisabled(false); })
-      .catch(() => undefined)
-      .finally(() => setBusy(false));
-  }, [on]);
-  return (
-    <View style={{ gap: 8 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <Chip label={on ? '✦ AI re-rank: ON' : 'AI re-rank: off'} selected={on} onPress={busy ? undefined : toggle} />
-        <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, flexShrink: 1 }}>
-          {on ? 'Re-orders only the page you are looking at (max 30 parts).' : 'Off keeps search instant and light on any phone.'}
-        </Text>
-      </View>
-      {autoDisabled ? (
-        <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black }}>
-          {RERANK_UNAVAILABLE_TEXT}
-          {' '}Normal search is unaffected. Tap the switch above to try once more.
-        </Text>
-      ) : null}
-      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-        Needs a phone with enough free memory. If the model cannot load, Hashmi turns this off on its own and keeps searching normally —
-        it never retries in a loop.
-      </Text>
-    </View>
-  );
-}

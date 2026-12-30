@@ -358,8 +358,8 @@ export function BillingScreen() {
         {lines.length === 0 ? (
           <EmptyState
             stickerText="CART EMPTY" art="cart"
-            title="Bill is empty — ₹0"
-            message="Scan a part, search the shelf, or bulk-scan a stack of boxes. Oversell is guarded: you can never bill more than stock."
+            title="Bill is empty"
+            message="Scan or search to add items."
             actionLabel="⌗ Scan & add first part"
             onAction={addByScan}
           />

@@ -242,7 +242,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
   const saveFromReview = useCallback(async () => {
     if (!review) return;
     if (!review.name.trim()) {
-      Alert.alert('Part name needed', 'Type the part name in Review — Hashmi never invents one.');
+      Alert.alert('Part name needed', 'Type the part name in Review.');
       return;
     }
     const qty = Math.max(0, parseQty(qtyStr));
@@ -543,7 +543,7 @@ export function CodeLookupScreen({ params }: { params: { code?: string } }) {
             <Sticker text="SCAN LABEL" variant="black" />
           </View>
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            Photograph the part label/box. OCR text is read with OCR.space (internet + key in Settings), candidate fields are extracted transparently below —
+            Reads the label with OCR (internet + key in Settings) and extracts candidate fields below —
             <Text style={{ fontFamily: F.bodyBold, color: COLORS.black }}> never auto-saved</Text>. Without internet, type the label out in Manual — it works fully offline.
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>

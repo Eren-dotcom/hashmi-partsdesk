@@ -550,7 +550,7 @@ async function stepOpenFoodFacts(gtin: string): Promise<{ candidate: LookupCandi
   }
   const url = `${FREE_BARCODE_APIS.openFoodFacts.endpoint}${encodeURIComponent(gtin)}?product_type=all`;
   try {
-    const { status, text } = await fetchText(url, { 'User-Agent': 'HashmiInventory/1.2.9 (offline-first barcode lookup) product-type=all' });
+    const { status, text } = await fetchText(url, { 'User-Agent': 'HashmiInventory/1.3.1 (offline-first barcode lookup) product-type=all' });
     if (status === 503) {
       noteFreeApiRateLimit('off', 60_000);
       return { candidate: null, status: 'error', detail: 'Open Products Facts: free-API rate limit reached — will retry later; offline results still work' };

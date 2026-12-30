@@ -31,7 +31,7 @@ import { availableQuickPartTypes, expandYearRanges, pruneEmpty, sortOptions, typ
 import {
   COMPAT_PAGE_SIZE, MAX_DETAIL_IMAGES, compatPageBounds, compatYearBounds, evaluateFit,
   compatYearLabel, groupCompatibility, normalizeCode, replacementVerdict, vehicleYears,
-  type Capabilities, type FitCheck, type GroupedCompat,
+  type Capabilities, type CompatGroup, type FitCheck, type GroupedCompat,
 } from './catalogueDetail';
 import {
   alternateVerdict, buildCompatibilityEvidence, checkFitWithEvidence, partMatchesTypeGate, partTypeGate, relatedVerdict,
@@ -2706,6 +2706,179 @@ export async function getCatalogueReplacements(id: string, cap: number = DETAIL_
     return [];
   }
 }
+
+// ── v1.3.0: automatic compatibility sources (owner fix) ──────────────────────
+// The part detail screen never asks the shop to choose a Make. Two extra,
+// strictly bounded sources feed the "Suitable for" card:
+//   1. cross-reference — other parts sharing this part's OEM/part number that
+//      DO have compatibility rows (index-backed normalised equality, LIMITed);
+//   2. similar parts WITH known fitment — shown only when nothing at all is
+//      recorded for this part, labelled "similar, not the same part".
+export interface CrossRefFitment {
+  /** Compatibility rows inherited from same-code parts (never marked confirmed). */
+  rows: CompatRow[];
+  /** The code(s) that matched, e.g. ["5581063J00"] — shown as the reason. */
+  codes: string[];
+  /** Up to 3 source parts, for an honest "via <brand> <part>" label. */
+  parts: Array<{ id: string; name: string; brand: string }>;
+}
+
+export const CROSS_REF_PART_CAP = 8;
+export const CROSS_REF_ROW_CAP = 60;
+
+/**
+ * Fitment inherited from parts that share this part's OEM or part number.
+ * Two indexed lookups (norm_oem / norm_partno) + one bounded compat read.
+ */
+export async function getCatalogueCrossRefFitment(
+  id: string,
+  opts: { partCap?: number; rowCap?: number } = {},
+): Promise<CrossRefFitment> {
+  const empty: CrossRefFitment = { rows: [], codes: [], parts: [] };
+  const partId = (id || '').trim();
+  if (!partId) return empty;
+  const partCap = Math.max(1, Math.min(CROSS_REF_PART_CAP, Math.floor(opts.partCap ?? CROSS_REF_PART_CAP)));
+  const rowCap = Math.max(1, Math.min(CROSS_REF_ROW_CAP, Math.floor(opts.rowCap ?? CROSS_REF_ROW_CAP)));
+  const opened = await openCatalogueDb();
+  if (!opened) return empty;
+  const { db, schema: sch } = opened;
+  if (!sch.compat.exists || !sch.compat.part || !sch.compat.vehicle || !sch.vehicles.exists) return empty;
+  const idExpr = sch.col.id ? qi(sch.col.id) : 'rowid';
+  try {
+    const base = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [partId],
+    );
+    if (!base || !base.length) return empty;
+    const part = mapPartRow(base[0]);
+
+    // Which codes can be used for a cross-reference (≥4 chars after normalising).
+    const wanted: Array<{ col: string | null; code: string }> = [];
+    const oemNorm = normalizeCode(part.oem);
+    if (oemNorm.length >= 4 && sch.col.oem) wanted.push({ col: sch.col.oem, code: oemNorm });
+    const pnNorm = normalizeCode(part.partNumber);
+    if (pnNorm.length >= 4 && pnNorm !== oemNorm && sch.col.partNumber) wanted.push({ col: sch.col.partNumber, code: pnNorm });
+    if (!wanted.length) return empty;
+
+    const otherIds: string[] = [];
+    const parts: Array<{ id: string; name: string; brand: string }> = [];
+    const codes: string[] = [];
+    for (const w of wanted) {
+      try {
+        const rows = await db.getAllAsync<{ id: string; name: string | null; brand: string | null }>(
+          `SELECT ${sch.col.id ? qi(sch.col.id) : 'rowid'} AS id, ${sch.col.name ? qi(sch.col.name) : "''"} AS name, ${sch.col.brand ? qi(sch.col.brand) : "''"} AS brand `
+          + `FROM parts WHERE ${normExpr(w.col as string)} = ? AND ${idExpr} <> ? LIMIT ${partCap}`,
+          [w.code, partId],
+        );
+        for (const r of rows || []) {
+          const pid = asStr(r.id);
+          if (!pid || otherIds.includes(pid)) continue;
+          otherIds.push(pid);
+          parts.push({ id: pid, name: asStr(r.name), brand: asStr(r.brand) });
+        }
+        if (rows && rows.length) codes.push(w.code);
+      } catch { /* best effort — a missing index only costs time, never correctness */ }
+    }
+    if (!otherIds.length) return { rows: [], codes: [], parts: [] };
+
+    // One bounded compat read for every same-code part.
+    const ids = otherIds.slice(0, partCap);
+    const placeholders = ids.map(() => '?').join(',');
+    const cs = compatSelect(sch);
+    const rows = await db.getAllAsync<RawPartRow>(
+      `${cs.sql} WHERE c.${qi(sch.compat.part)} IN (${placeholders}) LIMIT ${rowCap}`, ids,
+    );
+    const seen = new Set<string>();
+    const out: CompatRow[] = [];
+    for (const r of rows || []) {
+      const row = mapCompatRow(r);
+      if (!row.make && !row.model) continue;
+      const key = `${row.make}|${row.model}|${compatYearLabel(row)}`.toLowerCase().replace(/[^a-z0-9|]+/g, '');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(row);
+    }
+    return { rows: out, codes, parts: parts.slice(0, 3) };
+  } catch {
+    return empty;
+  }
+}
+
+export interface SimilarWithFitment {
+  part: CataloguePart;
+  /** Grouped fitment for that part (bounded). */
+  groups: CompatGroup[];
+  fitmentRows: number;
+}
+
+/**
+ * Similar parts that DO have known fitment — used only when this part has none.
+ * "Similar" = same category (or same brand when the category is unusable),
+ * excluding this part; each result carries its own cars so the shop sees why it
+ * is being suggested. Clearly labelled in the UI as similar, not the same part.
+ */
+export async function getCatalogueSimilarWithFitment(
+  id: string,
+  limit = 4,
+): Promise<SimilarWithFitment[]> {
+  const cap = Math.max(1, Math.min(6, Math.floor(Number(limit) || 4)));
+  const partId = (id || '').trim();
+  if (!partId) return [];
+  const opened = await openCatalogueDb();
+  if (!opened) return [];
+  const { db, schema: sch } = opened;
+  if (!sch.compat.exists || !sch.compat.part || !sch.compat.vehicle || !sch.vehicles.exists) return [];
+  if (!sch.col.category) return [];
+  const idExpr = sch.col.id ? qi(sch.col.id) : 'rowid';
+  try {
+    const base = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts WHERE ${idExpr} = ? LIMIT 1`, [partId],
+    );
+    if (!base || !base.length) return [];
+    const part = mapPartRow(base[0]);
+    const category = asStr(part.category);
+    if (!category) return [];
+
+    // Candidates: same category, has at least one compat row. Bounded by the
+    // category index + LIMIT — never a scan of the compat table.
+    const candRows = await db.getAllAsync<RawPartRow>(
+      `SELECT ${partSelectList(sch)} FROM parts `
+      + `WHERE parts.${qi(sch.col.category)} = ? AND ${idExpr} <> ? `
+      + `AND EXISTS (SELECT 1 FROM compat c WHERE c.${qi(sch.compat.part)} = ${idExpr}) `
+      + `ORDER BY ${idExpr} LIMIT ${cap * 3}`,
+      [category, partId],
+    );
+    const cands = (candRows || []).map(mapPartRow).filter((p) => p && p.id && p.id !== partId);
+    if (!cands.length) return [];
+
+    // One bounded read per candidate (≤6 candidates × ≤12 rows) with the part
+    // id selected alongside, so grouping happens in JS without a second query.
+    const cs = compatSelect(sch);
+    const fitByPart = new Map<string, CompatRow[]>();
+    for (const cand of cands.slice(0, cap * 2)) {
+      try {
+        const rows = await db.getAllAsync<RawPartRow>(
+          `${cs.sql} WHERE c.${qi(sch.compat.part)} = ? ORDER BY 1, 2 LIMIT 12`, [cand.id],
+        );
+        const mapped = (rows || []).map(mapCompatRow).filter((r) => r.make || r.model);
+        if (mapped.length) fitByPart.set(cand.id, mapped);
+      } catch { /* skip this candidate */ }
+    }
+
+    const out: SimilarWithFitment[] = [];
+    for (const cand of cands) {
+      if (out.length >= cap) break;
+      const list = fitByPart.get(cand.id) || [];
+      if (!list.length) continue;
+      const grouped = groupCompatibility(list, { maxGroups: 3, maxModels: 3, canonMake: canonicalMake });
+      if (!grouped.groups.length) continue;
+      out.push({ part: cand, groups: grouped.groups, fitmentRows: list.length });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 
 export interface CompatPage {
   rows: CompatRow[];

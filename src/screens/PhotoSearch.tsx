@@ -58,7 +58,7 @@ export function PhotoSearchScreen({ params = {} }: { params?: Record<string, any
   return (
     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: COLORS.bg }}
       contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 86 }}>
-      <ScreenHeader title="Photo Search" subtitle="Label photo → structured fields → honest catalogue match" onBack={store.goBack} badge={<Sticker text="OCR" variant="purple" />} />
+      <ScreenHeader title="Photo Search" subtitle="Photo → fields → match" onBack={store.goBack} badge={<Sticker text="OCR" variant="purple" />} />
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
         <NBCard style={{ gap: 10, alignItems: 'stretch' }}>
           {ocr.photoUri ? (
@@ -67,7 +67,7 @@ export function PhotoSearchScreen({ params = {} }: { params?: Record<string, any
             <View style={{ minHeight: 120, borderRadius: 16, backgroundColor: COLORS.limeSoft, borderWidth: 1, borderColor: COLORS.borderSoft, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 6 }}>
               <Text style={{ fontSize: 34 }}>📷</Text>
               <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.muted, textAlign: 'center' }}>
-                Photograph the part label — Hashmi reads the codes, brand, part name and fitment, then checks your stock and the offline catalogue. You review and confirm; nothing saves automatically.
+                Reads codes, brand, name and fitment from the label. You review before anything saves.
               </Text>
             </View>
           )}

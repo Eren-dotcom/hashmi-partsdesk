@@ -16,9 +16,10 @@ import {
 } from '../db';
 import { getCatalogueCount, getBrowseCategories, searchCatalogueSemantic } from '../catalogue';
 import { buildHomeSearch, catalogueRowsFromSearch, homeSearchNote, shouldSearchHome, type HomeSearchView } from '../homeSearch';
-import { FAST_FIND_METHODS, availableMethods, buildSuggestions, looksLikeCode, unavailableText } from '../fastFind';
+import { buildSuggestions, looksLikeCode } from '../fastFind';
 import { getRecentSearches, recentSearchOrder } from '../recentSearches';
 import { inr, num, timeFmt } from '../format';
+import { EMPTY_COPY } from '../uiCopy';
 import { BrandMark, CategoryArt } from '../art';
 import { Item } from '../types';
 
@@ -37,7 +38,6 @@ export function DashboardScreen() {
   const [homeBusy, setHomeBusy] = useState(false);
   const [recentQueries, setRecentQueries] = useState<string[]>([]);
   const [popularCats, setPopularCats] = useState<{ value: string; count: number }[]>([]);
-  const [voiceNote, setVoiceNote] = useState('');
   const [savedCars, setSavedCars] = useState<string[]>([]);
 
   const load = useCallback(async () => {
@@ -266,7 +266,7 @@ export function DashboardScreen() {
           />
         </View>
 
-        {/* As-you-type suggestions (local, debounced) — 2 taps to the part. */}
+        {/* As-you-type suggestions (local, debounced). */}
         {search.trim().length >= 1 && !homeView?.total ? (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
             {buildSuggestions({
@@ -346,37 +346,8 @@ export function DashboardScreen() {
         ) : null}
         {homeView && homeView.total === 0 ? (
           <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 8 }}>
-            {homeSearchNote(homeView)} Try the OEM/part number, or scan the box.
+            {homeSearchNote(homeView)}
           </Text>
-        ) : null}
-
-        {/* ── FASTEST WAY TO FIND (ranked, honest about missing hardware) ── */}
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-          {availableMethods(FAST_FIND_METHODS).slice(0, 7).map((m) => (
-            <Chip
-              key={`ff-${m.id}`}
-              label={`${m.taps}-tap · ${m.label.replace(' the ', ' ').replace(' your ', ' ')}`}
-              small
-              onPress={() => {
-                if (m.id === 'scan_barcode') openScanStock('IN');
-                else if (m.id === 'photo_label') setPhotoChoiceOpen(true);
-                else if (m.id === 'garage_part') store.navigate('Garage', {});
-                else if (m.id === 'category_grid') store.navigate('Catalog', {});
-                else if (m.id === 'popular') store.navigate('Catalogue', {});
-                else if (m.id === 'recent_search' && recentQueries[0]) { setSearch(recentQueries[0]); }
-                else store.navigate('Catalogue', { focus: true });
-              }}
-            />
-          ))}
-          {/* Voice: no speech module in this build — say so, offer the text path. */}
-          <Chip
-            label="Voice (not in this build)"
-            small
-            onPress={() => setVoiceNote(unavailableText(FAST_FIND_METHODS.find((m) => m.id === 'voice')!))}
-          />
-        </View>
-        {voiceNote ? (
-          <Text style={{ fontFamily: F.bodyBold, fontSize: 11, color: COLORS.black, marginTop: 6 }}>{voiceNote}</Text>
         ) : null}
       </View>
 
@@ -447,7 +418,7 @@ export function DashboardScreen() {
           <View style={{ flex: 1 }}>
             <Text style={{ fontFamily: F.black, fontSize: 15, color: COLORS.black }}>{catalogCount !== null ? `Catalogue ${num(catalogCount)} offline parts` : 'Catalogue … offline parts'}</Text>
             <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted }}>
-              Searchable offline · tap to search with the keyboard ready
+              Offline · tap to search
             </Text>
           </View>
           <Text style={{ fontFamily: F.bodyBlack, fontSize: 15, color: COLORS.purple }}>Open →</Text>
@@ -474,13 +445,9 @@ export function DashboardScreen() {
       {stats && stats.partCount === 0 ? (
         <View style={{ paddingHorizontal: 16, marginTop: 16 }}>
           <NBCard style={{ backgroundColor: COLORS.white, alignItems: 'center', gap: 8 }}>
-            <Sticker text="SHOP EMPTY" variant="purple" />
-            <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black, textAlign: 'center' }}>Nothing here yet — and that&apos;s honest.</Text>
-            <Text style={{ fontFamily: F.body, fontSize: 13, color: COLORS.muted, textAlign: 'center' }}>
-              0 parts · ₹0 sales · ₹0 udhaar. Add your first part by scanning its barcode or typing the details. No demo data, ever.
-            </Text>
-            <NBButton title="＋ Add your first part" onPress={() => store.navigate('AddPart', {})} style={{ alignSelf: 'stretch', marginTop: 4 }} />
-            <NBButton title="Scan a code to begin" variant="black" onPress={() => openScanStock('IN')} style={{ alignSelf: 'stretch' }} />
+            <Text style={{ fontFamily: F.black, fontSize: 20, color: COLORS.black, textAlign: 'center' }}>{EMPTY_COPY.parts}</Text>
+            <NBButton title={`＋ ${EMPTY_COPY.partsAction}`} onPress={() => store.navigate('AddPart', {})} style={{ alignSelf: 'stretch', marginTop: 4 }} />
+            <NBButton title={`◎ ${EMPTY_COPY.scanAction}`} variant="black" onPress={() => openScanStock('IN')} style={{ alignSelf: 'stretch' }} />
           </NBCard>
         </View>
       ) : null}
@@ -656,7 +623,7 @@ export function DashboardScreen() {
       <ModalSheet visible={photoChoiceOpen} onClose={() => setPhotoChoiceOpen(false)} title="Photo / OCR — read a part label">
         <View style={{ gap: 10 }}>
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            Photograph the label or pick a photo. Hashmi reads codes, brand, part name and fitment on-device first, checks your stock + offline catalogue, and shows a review — nothing is added to stock or billing automatically.
+            Reads codes, brand, name and fitment from the label, then checks your stock and the offline catalogue. You review before anything is added.
           </Text>
           <NBButton title="📷 Take photo" variant="lime" onPress={() => { setPhotoChoiceOpen(false); store.navigate('PhotoSearch', { autoCapture: 'camera', target: 'search' }); }} />
           <NBButton title="🖼 Choose from gallery" variant="white" onPress={() => { setPhotoChoiceOpen(false); store.navigate('PhotoSearch', { autoCapture: 'gallery', target: 'search' }); }} />
