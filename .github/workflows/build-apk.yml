@@ -22,7 +22,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Import extracted v1.2.7 source if zip uploaded (no zip in repo)
+      - name: Import extracted v1.2.9 source if zip uploaded (no zip in repo)
         run: |
           set -e
           ZIP=$(git ls-files '*.zip' | head -n 1)
@@ -43,20 +43,20 @@ jobs:
           import json, pathlib
           p=pathlib.Path('app.json'); d=json.loads(p.read_text()); e=d.get('expo', d)
           print('app version before:', e.get('version'), e.get('android',{}).get('versionCode'), e.get('icon'), e.get('android',{}).get('package'))
-          e['version']='1.2.7'
-          a=e.setdefault('android', {}); a['versionCode']=11
+          e['version']='1.2.9'
+          a=e.setdefault('android', {}); a['versionCode']=12
           p.write_text(json.dumps(d, indent=2)+'\n')
           q=pathlib.Path('package.json')
           if q.exists():
-            j=json.loads(q.read_text()); j['version']='1.2.7'; q.write_text(json.dumps(j, indent=2)+'\n')
+            j=json.loads(q.read_text()); j['version']='1.2.9'; q.write_text(json.dumps(j, indent=2)+'\n')
           print('app version after:', e['version'], a['versionCode'], e.get('icon'))
           PY
-          ls -la assets || true
+          ls -la assets || true; echo 'Catalogue/data files:'; find data assets -maxdepth 2 -type f 2>/dev/null | head -n 80; ls -lh data 2>/dev/null || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m 'Upload Hashmi v1.2.7 source (extracted, no zip) - new logo'
+            git commit -m 'Upload Hashmi v1.2.9 source (extracted, no zip)'
             git push
           else
             echo 'No source changes to commit'
@@ -121,37 +121,37 @@ jobs:
           set -e
           ls -lh android/app/build/outputs/apk/release/
           APK=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "$APK" "Hashmi-v1.2.7-arm64-release.apk"
+          cp "$APK" "Hashmi-v1.2.9-arm64-release.apk"
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -n 1)
           echo "aapt: $AAPT"
-          "$AAPT" dump badging "Hashmi-v1.2.7-arm64-release.apk" | tee /tmp/badging.txt
+          "$AAPT" dump badging "Hashmi-v1.2.9-arm64-release.apk" | tee /tmp/badging.txt
           grep -E "^package:" /tmp/badging.txt
-          grep -q "versionCode='11'" /tmp/badging.txt
-          grep -q "versionName='1.2.7'" /tmp/badging.txt
+          grep -q "versionCode='12'" /tmp/badging.txt
+          grep -q "versionName='1.2.9'" /tmp/badging.txt
           grep -E "^application-label:|^application-icon-|^native-code:" /tmp/badging.txt || true
           grep -q "arm64-v8a" /tmp/badging.txt
-          unzip -l "Hashmi-v1.2.7-arm64-release.apk" | grep -iE 'mipmap|ic_launcher|icon' | head -n 50
-          sha256sum "Hashmi-v1.2.7-arm64-release.apk" | tee "Hashmi-v1.2.7-arm64-release.apk.sha256"
-          stat -c 'APK size bytes: %s' "Hashmi-v1.2.7-arm64-release.apk"
-          ls -lh Hashmi-v1.2.7-arm64-release.apk*
+          unzip -l "Hashmi-v1.2.9-arm64-release.apk" | grep -iE 'mipmap|ic_launcher|icon' | head -n 50
+          sha256sum "Hashmi-v1.2.9-arm64-release.apk" | tee "Hashmi-v1.2.9-arm64-release.apk.sha256"
+          stat -c 'APK size bytes: %s' "Hashmi-v1.2.9-arm64-release.apk"
+          ls -lh Hashmi-v1.2.9-arm64-release.apk*
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Hashmi-v1.2.7-arm64-release-apk
+          name: Hashmi-v1.2.9-arm64-release-apk
           path: |
-            Hashmi-v1.2.7-arm64-release.apk
-            Hashmi-v1.2.7-arm64-release.apk.sha256
+            Hashmi-v1.2.9-arm64-release.apk
+            Hashmi-v1.2.9-arm64-release.apk.sha256
           retention-days: 30
 
-      - name: Publish GitHub Release v1.2.7
+      - name: Publish GitHub Release v1.2.9
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.7
-          name: Hashmi v1.2.7 (versionCode 11, arm64)
+          tag_name: v1.2.9
+          name: Hashmi v1.2.9 (versionCode 12, arm64)
           body: |
-            Hashmi v1.2.7 release APK (versionCode 11, arm64-v8a), new logo.
+            Hashmi v1.2.9 release APK (versionCode 12, arm64-v8a), new logo.
             Built automatically from visible source in this repository (no zip in repo).
             SHA-256 is in the attached .sha256 file and in the Actions log Verify step.
           files: |
-            Hashmi-v1.2.7-arm64-release.apk
-            Hashmi-v1.2.7-arm64-release.apk.sha256
+            Hashmi-v1.2.9-arm64-release.apk
+            Hashmi-v1.2.9-arm64-release.apk.sha256
