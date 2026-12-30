@@ -80,13 +80,13 @@ jobs:
           python3 - <<'PY'
           import re, pathlib
           for p in pathlib.Path('node_modules').rglob('build.gradle'):
-            if 'onnxruntime-react-native' not in str(p) and 'react-native-version-number' not in str(p): continue
+            pass # patch VersionNumber in all native libs for Gradle 9
             t=p.read_text(); orig=t
             t=re.sub(r"VersionNumber\.parse\(REACT_NATIVE_VERSION\)\.minor >= 82", 'true', t)
             t=re.sub(r"VersionNumber\.parse\(REACT_NATIVE_VERSION\)\.minor < 82", 'false', t)
             t=re.sub(r"VersionNumber\.parse\([^)]*\)\.minor >= \d+", 'true', t)
             t=re.sub(r"VersionNumber\.parse\([^)]*\)\.minor < \d+", 'false', t)
-            t=re.sub(r"VersionNumber\.parse\([^)]*\)\.minor", '82', t)
+            t=re.sub(r"VersionNumber\.parse\([^)]*\)\.minor", '88', t); t=re.sub(r"VersionNumber\.parse\([^)]*\)\.major", '0', t); t=re.sub(r'VersionNumber\.parse\([^)]*\) < VersionNumber\.parse\("[0-9.]+"\)', 'false', t); t=re.sub(r'VersionNumber\.parse\([^)]*\) >= VersionNumber\.parse\("[0-9.]+"\)', 'true', t); t=re.sub(r'VersionNumber\.parse\([^)]*\) <= VersionNumber\.parse\("[0-9.]+"\)', 'false', t); t=re.sub(r'VersionNumber\.parse\([^)]*\) > VersionNumber\.parse\("[0-9.]+"\)', 'true', t)
             if t!=orig: p.write_text(t); print('patched',p)
           PY
           grep -rn VersionNumber node_modules/onnxruntime-react-native/android/build.gradle node_modules/react-native-version-number/android/build.gradle || echo 'VersionNumber gone'
@@ -130,7 +130,7 @@ jobs:
           grep -q "versionName='1.2.9'" /tmp/badging.txt
           grep -E "^application-label:|^application-icon-|^native-code:" /tmp/badging.txt || true
           grep -q "arm64-v8a" /tmp/badging.txt
-          unzip -l "Hashmi-v1.2.9-arm64-release.apk" | grep -iE 'mipmap|ic_launcher|icon' | head -n 50; unzip -l "Hashmi-v1.2.9-arm64-release.apk" | grep -E 'assets/index.android.bundle|lib/arm64-v8a' | head -n 20; unzip -p "Hashmi-v1.2.9-arm64-release.apk" assets/index.android.bundle > /tmp/bundle.bin; ls -lh /tmp/bundle.bin; echo -n 'catalogue mentions in APK bundle: '; grep -a -i -o 'catalogue' /tmp/bundle.bin | wc -l || true
+          unzip -l "Hashmi-v1.2.9-arm64-release.apk" | grep -iE 'mipmap|ic_launcher|icon|catalogue|embeddings' | head -n 50; unzip -l "Hashmi-v1.2.9-arm64-release.apk" | grep -E 'assets/index.android.bundle|lib/arm64-v8a' | head -n 20; unzip -p "Hashmi-v1.2.9-arm64-release.apk" assets/index.android.bundle > /tmp/bundle.bin; ls -lh /tmp/bundle.bin; echo -n 'catalogue mentions in APK bundle: '; grep -a -i -o 'catalogue' /tmp/bundle.bin | wc -l || true
           sha256sum "Hashmi-v1.2.9-arm64-release.apk" | tee "Hashmi-v1.2.9-arm64-release.apk.sha256"
           stat -c 'APK size bytes: %s' "Hashmi-v1.2.9-arm64-release.apk"
           ls -lh Hashmi-v1.2.9-arm64-release.apk*
