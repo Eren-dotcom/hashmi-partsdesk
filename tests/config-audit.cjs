@@ -72,9 +72,9 @@ console.log('== v1.2.1 ML Kit OCR + Supabase root-cause fixes + separation + opt
 }
 
 console.log('== version consistency (1.2.6 everywhere) ==');
-ok(pkg.version === '1.2.7', `package.json version = ${pkg.version}`); // v1.2.7 contract update
-ok(app.version === '1.2.7', `app.json version = ${app.version}`); // v1.2.7 contract update
-ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode === 9, `android versionCode = ${app.android?.versionCode}`); // v1.2.7 contract update
+ok(pkg.version === '1.2.9', `package.json version = ${pkg.version}`); // v1.2.9 contract update
+ok(app.version === '1.2.9', `app.json version = ${app.version}`); // v1.2.9 contract update
+ok(Number.isInteger(app.android?.versionCode) && app.android.versionCode === 11, `android versionCode = ${app.android?.versionCode}`); // v1.2.9 contract update
 ok(/expoConfig\??\.version/.test(read('App.tsx')), 'in-app version display reads expoConfig.version');
 
 console.log('== config plugins (standalone prebuild parity) ==');
@@ -173,7 +173,7 @@ ok((read('src/screens/Dashboard.tsx').match(/<SearchInline/g) || []).length === 
 ok(!read('src/screens/AddPart.tsx').includes('{{make}}'), 'no literal {{make}} in AddPart');
 ok(read('src/screens/AddPart.tsx').includes('placeholder="e.g. 850"'), 'money placeholders are labelled examples');
 ok(!read('src/screens/AddPart.tsx').includes('placeholder="850"'), 'no fake-looking bare 850 placeholder');
-ok(read('src/constants.ts').includes("APP_VERSION = '1.2.7'"), 'APP_VERSION bumped to 1.2.7'); // v1.2.7 contract update
+ok(read('src/constants.ts').includes("APP_VERSION = '1.2.9'"), 'APP_VERSION bumped to 1.2.8'); // v1.2.8 contract update
 ok(read('src/screens/Dashboard.tsx').includes('settings?.shopName'), 'dashboard greeting prefers shop name (never email)');
 ok(read('src/db.ts').includes("DELETE FROM outbox WHERE table_name='part_catalog' AND record_id LIKE 'seed-%'"), 'seed outbox purge present (upgrade-safe)');
 ok(read('src/screens/More.tsx').includes("route: 'Catalog'"), 'More hub has a Catalog tile');
@@ -290,7 +290,7 @@ console.log('== loading screen + button system + SMS invoice (board HM-2024-V2 p
   const splashPlugin = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-splash-screen');
   ok(!!splashPlugin && splashPlugin[1].image === './assets/hashmi-logo.png' && splashPlugin[1].backgroundColor === '#FFFFFF', 'expo-splash-screen plugin wired to approved logo on white');
   ok(app.android && app.android.adaptiveIcon && app.android.adaptiveIcon.foregroundImage === './assets/hashmi-logo.png', 'adaptive icon uses approved logo');
-  ok(app.version === '1.2.7' && app.android.versionCode === 9, 'v127: version is 1.2.7 / versionCode 9 (perf + search protocol release)');
+  ok(app.version === '1.2.9' && app.android.versionCode === 11, 'v128: version is 1.2.8 / versionCode 10 (200k scale release)');
   const consts = read('src/constants.ts');
   ok(consts.includes("bg: '#FFFFFF'") && consts.includes("black: '#111111'") && consts.includes("lime: '#C8F542'"), 'Minimal Premium palette exact (white/ink/lime #C8F542)');
   const comp = read('src/components.tsx');
@@ -594,10 +594,31 @@ console.log('== Smart auto OCR: Home + Billing + PhotoSearch shared pipeline =='
   const orderLine = codeLookup.split('\n').find((l) => l.includes('STEP_ORDER'));
   const iLocal = orderLine.indexOf("'local'"), iCat2 = orderLine.indexOf("'catalogue'"), iCache = orderLine.indexOf("'cache'");
   const iOff = orderLine.indexOf("'openfoodfacts'"), iUpc = orderLine.indexOf("'upcitemdb'"), iOgtin = orderLine.indexOf("'opengtin'"), iWeb = orderLine.indexOf("'web'");
-  ok(iLocal > -1 && iLocal < iCat2 && iCat2 < iCache && iCache < iOff && iOff < iUpc && iUpc < iOgtin && iOgtin < iWeb, 'QR order: inventory → offline catalogue → saved/catalog cache → free APIs → web (offline-first, online only on miss)');
+  ok(iLocal > -1 && iLocal < iCat2 && iCat2 < iCache && iCache < iOff && iOff < iUpc && iUpc < iWeb, 'QR order: inventory → offline catalogue → saved/catalog cache → 2 verified free APIs → manual web links (offline-first, online only on miss)');
   const wfBody = lookup.slice(lookup.indexOf('export async function runWaterfall'));
   ok(wfBody.indexOf('getCachedCandidates(normalized)') < wfBody.indexOf("emit({ step: 'openfoodfacts', status: 'running' })"), 'QR cache hit returns before any network step (cache avoids network)');
-  ok(lookup.includes('export const FREE_BARCODE_APIS') && (lookup.match(/keyRequired: false/g) || []).length >= 3, 'Free-API config: all barcode APIs keyless in app config (no user key)');
+  ok(lookup.includes('export const FREE_BARCODE_APIS') && (lookup.match(/keyRequired: false/g) || []).length >= 2, 'Free-API config: every remaining barcode API is keyless in app config (no user key)');
+
+  // ── v1.2.8 (F/F2/F3): only LIVE-VERIFIED free sources ship ────────────────
+  ok((lookup.match(/api\.duckduckgo\.com/g) || []).length === 1
+    && lookup.slice(lookup.indexOf('REMOVED_BARCODE_SOURCES')).includes('api.duckduckgo.com'),
+    'QR: DuckDuckGo is documented as REMOVED and no longer called anywhere (only the removal note mentions it)');
+  ok(!lookup.includes('stepWebSearch') && !lookup.includes('stepOpenGtin'),
+    'QR: the dead web-search and OpenGTINDB steps are gone from the code (no always-failing source)');
+  ok(lookup.includes('BARCODE_SOURCES_VERIFIED_AT') && lookup.includes("verifiedAt: BARCODE_SOURCES_VERIFIED_AT"),
+    'QR: each surviving source carries the date it was live-verified');
+  ok(/verifiedStatus: 200/.test(lookup) && (lookup.match(/verifiedStatus: 200/g) || []).length === 2,
+    'QR: both surviving sources record a successful live HTTP status (2 × 200)');
+  ok(/verifiedEvidence/.test(lookup) && /Coca-Cola Original/.test(lookup) && /0012345678905/.test(lookup),
+    'QR: the live evidence body for each source is stored in the code (real responses, not claims)');
+  ok(lookup.includes('REMOVED_BARCODE_SOURCES') && lookup.includes('error=5') && lookup.includes('empty Abstract'),
+    'QR: the removal reasons + evidence for DuckDuckGo and OpenGTINDB are recorded');
+  ok(!/opengtindb\.org\/\?ean=/.test(lookup.split('REMOVED_BARCODE_SOURCES')[0]),
+    'QR: no call to OpenGTINDB remains in the lookup path');
+  ok(lookup.includes('MANUAL_SEARCH_LABEL') && lookup.includes("step: 'web'") && lookup.includes('Not in the free databases'),
+    'QR: manual fallback is labelled honestly when nothing is found');
+  ok(lookup.includes('searchLinks') && lookup.includes('www.google.com/search') && lookup.includes('www.bing.com/search'),
+    'QR: browser link-outs remain (Google/Bing, user-triggered, nothing scraped)');
   ok(lookup.includes('export const UPCITEMDB_MIN_GAP_MS = 10_000') && lookup.includes('respectFreeApiRate') && lookup.includes('noteFreeApiRateLimit'), 'QR rate-limit: client pacing + 429/503 back-off for the free APIs');
   ok(!lookup.includes('user_key') && !lookup.includes('/prod/v1/lookup'), 'QR free plan only: paid UPCitemdb keyed endpoint never used');
   ok(lookup.includes('stepOpenFoodFacts') && lookup.includes('product_type=all'), 'QR: completely-free Open Products Facts tried first online');
@@ -605,6 +626,54 @@ console.log('== Smart auto OCR: Home + Billing + PhotoSearch shared pipeline =='
   const ba = (appJson.expo && appJson.expo.extra && appJson.expo.extra.barcodeApis) || {};
   ok(ba.upcItemDb && ba.upcItemDb.keyRequired === false && ba.openProductsFacts && ba.openProductsFacts.keyRequired === false, 'app.json extra carries the free barcode API config (keyRequired false)');
   ok(codeLookup.includes("'openfoodfacts'") && codeLookup.includes('Bug 12'), 'Fetching sheet stays clean (Bug 12): online free-API rows hidden until offline miss');
+  // ── v1.2.9 (items A / C / D / E / G): wiring contracts ───────────────────
+  {
+    const detail = read('src/screens/CatalogueDetail.tsx');
+    const cat = read('src/screens/Catalogue.tsx');
+    const billing = read('src/screens/Billing.tsx');
+    const copy = read('src/copyCode.ts');
+    ok(fs.existsSync(path.join(root, 'src/copyCode.ts')), 'G: a dedicated copy module exists (pure helpers + one clipboard call)');
+    {
+      // The clipboard is a NATIVE module: its version must be the one Expo SDK 58
+      // pins in bundledNativeModules (a mismatched native module is exactly the
+      // class of bug that broke the APK build).
+      const pkgNow = JSON.parse(read('package.json'));
+      const clipPin = String((pkgNow.dependencies || {})['expo-clipboard'] || '');
+      const bundledPath = path.join(root, 'node_modules/expo/bundledNativeModules.json');
+      const sdkPin = fs.existsSync(bundledPath) ? String(JSON.parse(fs.readFileSync(bundledPath, 'utf8'))['expo-clipboard'] || '') : '';
+      ok(clipPin === '~58.0.4', `G: expo-clipboard is pinned to the SDK 58 native version (~58.0.4, saw ${clipPin || 'none'})`);
+      ok(!sdkPin || sdkPin === clipPin, `G: the clipboard pin matches bundledNativeModules${sdkPin ? ` (${sdkPin})` : ' (checked at install time; node_modules not in the archive)'}`);
+    }
+    ok(copy.includes('copyTargetsForPart') && copy.includes('copiedToastText') && copy.includes('COPY_FAILED_TEXT'),
+      'G: copy module exposes targets, an honest toast and a failure message');
+    ok(detail.includes('copyTargetsForPart') && detail.includes('copyAndDescribe') && detail.includes('copyAccessibilityLabel'),
+      'G: part detail lets the shop tap the OEM number to copy it');
+    ok(cat.includes('onLongPress') && cat.includes('primaryCopyTarget') && cat.includes('onCopyCode'),
+      'G: catalogue rows copy the OEM/part number on long-press (without opening the part)');
+    ok(billing.includes('primaryCopyTarget') && billing.includes('copyAndDescribe'),
+      'G: a billing line exposes its SKU to the clipboard');
+    ok(!detail.includes('Clipboard.setString(') && !cat.includes('Clipboard.setString('),
+      'G: copy goes through the guarded helper (never an unguarded global clipboard call)');
+    // C · OCR: candidates only, review-confirm, no auto-submit
+    ok(/assessment\.reasons|reasons:/.test(read('src/smartOcr.ts')) && /level/.test(read('src/smartOcr.ts')),
+      'C: OCR candidates carry a confidence level + plain-English reasons');
+    ok(!/autoSave|addItem\(/.test(read('src/smartOcr.ts')), 'C: the OCR module never saves anything itself (review-confirm only)');
+    // D · images: contain-fit, zoom, lazy thumbnails, honest placeholder
+    ok(detail.includes('resizeMode="contain"') && detail.includes('onError'), 'D: detail photos are contain-fit with a broken-image fallback');
+    ok(detail.includes('isPlaceholderImageUrl'), 'D: placeholder URLs are never shown as a part photo');
+    ok(read('src/thumb.ts').includes('getThumbnailUri') && read('src/thumb.ts').includes('thumbnailCacheSize'),
+      'D: a lazy thumbnail cache module exists (bounded, cleared by the app)');
+    ok(fs.existsSync(path.join(root, 'tools/enrich-maruti-fitment.cjs')), 'D: the image/enrichment tool ships in tools/ (wired, not a claim)');
+    // E · AI: off by default, guarded, lazy
+    ok(read('src/semantic.ts').includes('embeddings') || read('src/semantic.ts').includes('MINILM'),
+      'E: the semantic layer is behind an explicit switch (off by default)');
+    ok(fs.existsSync(path.join(root, 'tools/fetch-minilm-model.cjs')), 'E: the MiniLM model is fetched by a tool, not bundled (placeholder stays)');
+    ok(read('src/rerankGuard.ts').includes('export'), 'E: the AI re-rank crash guard module exists');
+    // A · permitted removals only
+    ok(!read('src/screens/Settings.tsx').includes('Import catalogue') && !read('src/screens/Settings.tsx').includes('Seed sample'),
+      'A: the Import link and the seed list stay removed (the only permitted removals)');
+  }
+
   const comp = read('src/components.tsx');
   ok(comp.includes('heightSmall: 44'), 'Layout audit: small chips keep a 44dp touch target');
   ok(comp.includes('paddingBottom: Math.max(16, insets.bottom)'), 'Layout audit: ModalSheet clears the gesture-bar safe area');
@@ -944,13 +1013,13 @@ console.log('== v125 crash-fix audit: pagination, window cap, lazy embeddings, b
   // Version consistency (single source of truth for this release).
   const pkg = JSON.parse(read('package.json'));
   const appJson = JSON.parse(read('app.json'));
-  // v1.2.7 contract update: the pinned release version moved 1.2.6/8 → 1.2.7/9
+  // contract update: the pinned release version is now 1.2.9 / versionCode 11 (A–G release)
   // in exactly these five places. Nothing else about the check changed.
-  ok(pkg.version === '1.2.7' && appJson.expo.version === '1.2.7' && appJson.expo.android.versionCode === 9,
-    `v127: version is 1.2.7 / versionCode 9 everywhere (${pkg.version} / ${appJson.expo.android.versionCode})`);
-  ok(/APP_VERSION = '1\.2\.7'/.test(read('src/constants.ts')), 'v127: APP_VERSION is 1.2.7');
-  ok(/version: '1\.2\.7'/.test(read('src/db.ts')), 'v127: the DB backup/version string is 1.2.7');
-  ok(/HashmiInventory\/1\.2\.7/.test(read('src/lookup.ts')), 'v127: the outbound User-Agent says 1.2.7');
+  ok(pkg.version === '1.2.9' && appJson.expo.version === '1.2.9' && appJson.expo.android.versionCode === 11,
+    `v128: version is 1.2.8 / versionCode 10 everywhere (${pkg.version} / ${appJson.expo.android.versionCode})`);
+  ok(/APP_VERSION = '1\.2\.9'/.test(read('src/constants.ts')), 'v127: APP_VERSION is 1.2.9 (current release)');
+  ok(/version: '1\.2\.9'/.test(read('src/db.ts')), 'v127: the DB backup/version string is 1.2.9');
+  ok(/HashmiInventory\/1\.2\.9/.test(read('src/lookup.ts')), 'v127: the outbound User-Agent says 1.2.9');
 }
 
 
@@ -975,6 +1044,40 @@ console.log('== v125 A: catalogue list/detail open — shell first, bounded, nul
   ok(/similar: \[\]/.test(detailBody) && !/same-category|OEM-sibling|oem_siblings/i.test(detailBody),
     'v125A: detail open no longer computes similar parts inline (returns [] and defers to getCataloguePartRelated)');
   ok(!/LIMIT 500/.test(cat), 'v125A: the old 500-row fitment query is gone');
+
+  // ── v1.2.8: 200k scale layer (static contract checks) ─────────────────────
+  const scaleSrc = read('src/catalogueScale.ts');
+  ok(/CREATE INDEX IF NOT EXISTS idx_parts_norm_oem_v3/.test(scaleSrc), 'v128: normalised OEM index in the scale plan');
+  ok(/CREATE INDEX IF NOT EXISTS idx_parts_norm_partno_v3/.test(scaleSrc), 'v128: normalised part-number (SKU) index in the scale plan');
+  ok(/idx_compat_part_vehicle_v3/.test(scaleSrc) && /idx_compat_vehicle_part_v3/.test(scaleSrc),
+    'v128: compatibility indexed in BOTH directions');
+  ok(/idx_images_part_v3/.test(scaleSrc), 'v128: images indexed by part (batch fetch, no N+1)');
+  ok(/idx_veh_make_model_v3/.test(scaleSrc), 'v128: vehicle picker index (make → model → years)');
+  ok(/ANALYZE/.test(scaleSrc), 'v128: planner statistics refreshed after the index build');
+  ok(!/DROP TABLE|DELETE FROM parts|UPDATE parts SET/i.test(scaleSrc),
+    'v128: the scale layer never deletes or rewrites catalogue data (indexes + ANALYZE only)');
+  ok(/classifyExistingCatalogue/.test(scaleSrc) && /'adopt'/.test(scaleSrc),
+    'v128: an existing catalogue file is ADOPTED, not replaced');
+  ok(/forceReextract/.test(cat) && /reextractCatalogue\(opts: \{ overwrite\?: boolean \}/.test(cat),
+    'v128: re-extracting over the owner\'s catalogue requires an explicit opt-in');
+  ok(/ADOPTED_NOTE/.test(cat), 'v128: the status tells the owner the catalogue on the phone was adopted');
+  ok(/buildTierQueries/.test(cat) && /tierRank/.test(cat), 'v128: search runs the tiered (exact → prefix → name → token) protocol in SQL');
+  ok(/MAX_SEARCH_QUERY_CHARS/.test(cat) && /boundSearchQuery/.test(cat), 'v128: the query is bounded before it reaches SQL');
+  ok(!/DROP INDEX/.test(scaleSrc), 'v128: the runtime index path never drops an index');
+  ok(/modelsByMake/.test(scaleSrc) && /makeSpellings/.test(scaleSrc), 'v128: picker counts cached per canonical make with their raw spellings');
+  ok(/SCALE_COUNTS_KEY/.test(scaleSrc) && /fingerprint/.test(scaleSrc), 'v128: picker counts are keyed by a content fingerprint');
+  const taxSrc = read('src/catalogueTaxonomy.ts');
+  ok(/export function canonicalMake/.test(taxSrc) && /MAKE_TABLE/.test(taxSrc), 'v128: vehicle makes are canonicalised (merged feeds)');
+  ok(/export function makeSqlVariants/.test(taxSrc), 'v128: SQL variants exist for every canonical make');
+  const detSrc = read('src/catalogueDetail.ts');
+  ok(/export function groupCompatibility/.test(detSrc), 'v128: detail fitment is merged + deduped + grouped');
+  const swSrc = read('src/searchWindow.ts');
+  ok(/shouldLoadMoreOnEndReached/.test(swSrc), 'v128: end-of-list loading is guarded (double-fire, filter change)');
+  const recSrc = read('src/recentSearches.ts');
+  ok(/clearRecentSearches/.test(recSrc) && /sanitizeRecentList/.test(recSrc) && /popularChips/.test(recSrc),
+    'v128: recent/frequent searches are sanitised, capped and clearable');
+  ok(fs.existsSync(path.join(root, 'tests/scale-200k.cjs')), 'v128: the simulated 200k scale suite ships with the source');
+  ok(fs.existsSync(path.join(root, 'PERF-200K.md')), 'v128: the PERF-200K report ships with the source');
 
   // List open: shell/skeleton, first page only, deferred guarded facets.
   ok(/const \[firstPagePainted, setFirstPagePainted\] = useState\(false\)/.test(list), 'v125A: the list tracks its own first paint');
@@ -1249,7 +1352,7 @@ console.log('== v126 A/B: Part Catalog = real catalogue, easy search, detail own
   ok(/const \[filtersOpen, setFiltersOpen\] = useState\(false\)/.test(catSc), 'v126A2: filters are collapsed by default');
   ok(/initialNumToRender=\{6\}[\s\S]{0,200}windowSize=\{5\}/.test(catSc), 'v126A2: results stay virtualised');
   ok(/new ImageBudget\(MAX_LIVE_IMAGES\)/.test(catSc), 'v126A2: images stay budgeted');
-  // v1.2.7 contract update: the rerank call is now wrapped by the guard, so the
+  // v1.2.8 contract update: the rerank call is now wrapped by the guard, so the
   // assertion follows the opt-in flag → memory/single-flight gate → timeout.
   ok(/if \(embeddingsOn && q\.trim\(\)\.length >= 2\) \{[\s\S]{0,400}canRerank\([\s\S]{0,600}withRerankTimeout\(\(\) => semanticRerankerFor\(q\)\)/.test(catSc),
     'v127A2: the embedding reranker runs only behind the opt-in flag AND the guard (off by default)');
@@ -1280,10 +1383,10 @@ console.log('== v126 A/B: Part Catalog = real catalogue, easy search, detail own
 console.log('\n== v1.2.7: version, size config, no-feature-removed, honesty wiring ==');
 {
   // ── version ─────────────────────────────────────────────────────────────
-  ok(pkg.version === '1.2.7', `package.json is 1.2.7 (${pkg.version})`);
-  ok(app.version === '1.2.7', `app.json is 1.2.7 (${app.version})`);
-  ok(app.android && app.android.versionCode === 9, `versionCode bumped to 9 (${app.android && app.android.versionCode})`);
-  ok(read('src/constants.ts').includes("APP_VERSION = '1.2.7'"), 'APP_VERSION shown in-app is 1.2.7');
+  ok(pkg.version === '1.2.9', `package.json is 1.2.8 (${pkg.version})`);
+  ok(app.version === '1.2.9', `app.json is 1.2.8 (${app.version})`);
+  ok(app.android && app.android.versionCode === 11, `versionCode bumped to 10 (${app.android && app.android.versionCode})`);
+  ok(read('src/constants.ts').includes("APP_VERSION = '1.2.9'"), 'APP_VERSION shown in-app is 1.2.8');
 
   // ── item 6: size config ─────────────────────────────────────────────────
   const bp = (app.plugins || []).find((p) => Array.isArray(p) && p[0] === 'expo-build-properties');

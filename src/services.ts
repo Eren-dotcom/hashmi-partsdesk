@@ -370,41 +370,10 @@ export async function searchInternet(code: string): Promise<InternetSearchResult
           url: '',
         });
       }
-    } catch { /* fall through to DuckDuckGo */ }
+    } catch { /* honest fall-through below */ }
   }
-  if (!results.length) {
-    try {
-      const j = await fetchJson(
-        `https://api.duckduckgo.com/?q=${encodeURIComponent(q + ' car spare part')}&format=json&no_html=1&skip_disambig=1`,
-      );
-      const heading = String(j?.Heading || '');
-      const abs = String(j?.AbstractText || '');
-      if (heading || abs) {
-        results.push({
-          source: 'DuckDuckGo',
-          title: heading || q,
-          brand: '',
-          price: 0,
-          sku: q,
-          url: String(j?.AbstractURL || ''),
-        });
-        void abs;
-      }
-      const rel = Array.isArray(j?.RelatedTopics) ? j.RelatedTopics : [];
-      for (const r of rel.slice(0, 4)) {
-        const txt = String(r?.Text || r?.Name || '');
-        if (txt) {
-          results.push({
-            source: 'DuckDuckGo',
-            title: txt.split(' - ')[0].slice(0, 120),
-            brand: '', price: 0, sku: q, url: String(r?.FirstURL || ''),
-          });
-        }
-      }
-    } catch (e: any) {
-      return { results, error: `Internet search failed: ${e?.message || 'network error'}`, offline: false };
-    }
-  }
+  // v1.2.8: the DuckDuckGo summary step was removed (it returned empty
+  // abstracts for real part codes). Price search is UPCitemdb-only, keyless.
   if (!results.length) {
     return { results, error: 'No internet result for this code. Enter the details manually — nothing was invented.', offline: false };
   }

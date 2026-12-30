@@ -823,6 +823,167 @@ const INVENTORY = [];
     ok(appLoaded, `App.tsx (shell + HashmiProvider wiring) compiles and loads${appErr ? ' :: ' + appErr : ''}`);
   }
 
+  // ── v1.2.8 (item G): tap-to-copy OEM / part number + copied toast ─────────
+  group('G · tap-to-copy OEM / part number (+ copied toast)');
+  {
+    const copyMod = require(path.join(H.codeDir, 'copyCode.js'));
+
+    // Pure rules first: real values only, deduped, honest labels.
+    const full = { oem: '55810-63J00', partNumber: 'BP-1001', sku: 'SKU-9' };
+    const tg = copyMod.copyTargets(full);
+    ok(tg.length === 3 && tg[0].kind === 'oem' && tg[0].value === '55810-63J00', 'G: OEM first, then part number, then SKU');
+    ok(copyMod.copyTargets({ oem: '  ', partNumber: '', sku: null }).length === 0, 'G: empty / whitespace values are never offered as copy targets');
+    ok(copyMod.copyTargets({ oem: 'ABC-1', partNumber: 'abc-1' }).length === 1, 'G: the same value is never offered twice under two labels (case-insensitive)');
+    ok(copyMod.primaryCopyTarget({ partNumber: 'BP-1001' }).kind === 'partNumber', 'G: with no OEM the part number is the long-press target');
+    ok(copyMod.primaryCopyTarget(null) === null && copyMod.primaryCopyTarget({}) === null, 'G: nothing to copy on an empty item (null-safe, no crash)');
+    ok(copyMod.copiedToastText({ kind: 'oem', label: 'OEM number', value: '55810-63J00' }) === 'OEM number copied · 55810-63J00', 'G: toast names what was copied AND the exact value');
+    ok(copyMod.copiedToastText(null) === 'Nothing to copy', 'G: toast never pretends something was copied when there is nothing');
+    ok(copyMod.copyAccessibilityLabel({ kind: 'oem', label: 'OEM number', value: 'X' }) === 'Copy OEM number X', 'G: copy controls carry a spoken label (accessibility)');
+    ok(copyMod.COPY_FAILED_TEXT.includes('Could not copy'), 'G: an honest failure message exists for when the clipboard refuses');
+    ok(copyMod.copyTargets({ name: 'a'.repeat(80) }).length === 0, 'G: a long free-text name is never copied by accident');
+
+    // Detail screen: press the OEM chip → the EXACT value reaches the clipboard.
+    let d = await H.render('CatalogueDetail', { params: { partId: '1' } });
+    const oemCtl = d.controls().find((c) => /Copy OEM number 55810-63J00/.test(c.label));
+    ok(!!oemCtl, `G: the detail OEM number is a copy control (label: Copy OEM number 55810-63J00) [labels seen: ${d.controls().map((c) => c.label).filter(Boolean).slice(0, 12).join(' | ')}]`);
+    const pnCtl = d.controls().find((c) => /Copy Part number BP-1001/.test(c.label));
+    ok(!!pnCtl, 'G: the detail part number is its own copy control');
+    io.clipboard.length = 0; io.toasts.length = 0;
+    if (oemCtl) { d.pressNode(oemCtl.node); await d.settle(30); }
+    ok(io.clipboard.length === 1 && io.clipboard[0] === '55810-63J00', `G: tapping OEM puts exactly "55810-63J00" on the clipboard (${JSON.stringify(io.clipboard)})`);
+    ok(io.toasts.some((t) => /OEM number copied · 55810-63J00/.test(String(t && (t.message || t.text || t)))), `G: a "copied" toast names the value just copied (${JSON.stringify(io.toasts).slice(0, 120)})`);
+    io.clipboard.length = 0;
+    if (pnCtl) { d.pressNode(pnCtl.node); await d.settle(30); }
+    ok(io.clipboard.length === 1 && io.clipboard[0] === 'BP-1001', 'G: tapping the part number copies its own value (no cross-wiring)');
+    ok(d.errors.length === 0, `G: the copy interactions threw nothing${d.errors.length ? ' :: ' + String(d.errors[0].error && d.errors[0].error.message).slice(0, 60) : ''}`);
+
+    // Clipboard refuses (device/module problem) → honest message, no false success.
+    io.clipboardFails = true; io.clipboard.length = 0; io.toasts.length = 0;
+    const d3 = await H.render('CatalogueDetail', { params: { partId: '1' } });
+    const oem3 = d3.controls().find((c) => /Copy OEM number 55810-63J00/.test(c.label));
+    if (oem3) { d3.pressNode(oem3.node); await d3.settle(30); }
+    ok(io.clipboard.length === 0 && io.toasts.some((t) => /Could not copy/.test(String(t && (t.message || t.text || t)))),
+      'G: when the clipboard refuses the app says “Could not copy” instead of claiming success');
+    io.clipboardFails = false;
+
+    // Catalogue list: long-press a row copies the OEM number + toast.
+    const cat = await H.render('Catalogue', {});
+    cat.type(() => true, 'BP-1001');
+    await cat.settle(120);
+    io.clipboard.length = 0; io.toasts.length = 0; io.navigations.length = 0;
+    const lp = cat.longPress(/Brake Pad Set Front/);
+    await cat.settle(40);
+    ok(lp.pressed === true, `G: catalogue rows accept a long-press (${lp.pressed ? 'fired' : lp.reason})`);
+    ok(io.clipboard.length === 1 && io.clipboard[0] === '55810-63J00', `G: long-press on a list row copies its OEM number (${JSON.stringify(io.clipboard)})`);
+    ok(io.toasts.some((t) => /OEM number copied · 55810-63J00/.test(String(t && (t.message || t.text || t)))), 'G: list long-press shows the same honest copied toast');
+    ok(io.navigations.filter((n) => n.route === 'CatalogueDetail').length === 0, 'G: a long-press copies and does NOT also open the detail screen');
+
+    // Billing: long-press the SKU line of a cart line copies that SKU.
+    const gItem = await db.addItem({ name: 'Copy Check Pad', sku: 'BP-G001', category: 'Brakes', brand: 'Bosch', purchasePrice: 500, sellingPrice: 700, mrp: 900, hsn: '8708', unit: 'set' }, 5, 'Owner');
+    store.addToCart(gItem.id, 1);
+    const bill = await H.render('Billing', {});
+    ok(bill.errors.length === 0, 'G: Billing renders for the copy check');
+    const skuCtl = bill.controls().find((c) => /BP-G001/.test(c.text) || /Copy SKU BP-G001/.test(c.label));
+    ok(!!skuCtl, 'G: the billing cart line exposes its SKU as a copy control');
+    io.clipboard.length = 0; io.toasts.length = 0;
+    if (skuCtl) { bill.longPress((c) => /BP-G001/.test(c.text) || /Copy SKU BP-G001/.test(c.label)); await bill.settle(40); }
+    ok(io.clipboard.length === 1 && io.clipboard[0] === 'BP-G001', `G: long-press on the bill's SKU line copies exactly the SKU (${JSON.stringify(io.clipboard)})`);
+    ok(io.toasts.some((t) => /SKU copied · BP-G001/.test(String(t && (t.message || t.text || t)))), 'G: billing shows “SKU copied · BP-G001” toast (copy from the bill for a supplier/WhatsApp)');
+    ok(bill.errors.length === 0, 'G: the billing copy interaction threw nothing');
+    store.removeFromCart(gItem.id);
+  }
+
+  // ── v1.2.8 (item F): QR/barcode flow, end to end, with no network ────────
+  group('F · QR scan → miss → hit / miss / rate-limit / offline → review → inventory → bill');
+  {
+    const lookup = require(path.join(H.codeDir, 'lookup.js'));
+
+    // 1 · OFFLINE CATALOGUE FIRST — a code in the bundled catalogue never
+    //     touches the network (0 fetches), even though Wi-Fi is "on".
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    // (55810-63J01 exists only in the bundled catalogue — not in inventory.)
+    const af = await lookup.runWaterfall('55810-63J01');
+    ok(io.fetches.length === 0, `F: an offline-catalogue code makes ZERO network calls (${io.fetches.length})`);
+    ok(af.steps.some((x) => x.step === 'catalogue' && x.status === 'found'), 'F: the offline catalogue step is the one that answered');
+    ok(af.candidates.length >= 1 && String(af.candidates[0].source).length > 0, 'F: the hit carries a named source (never a bare code)');
+    ok(af.candidates[0].confidence && af.candidates[0].confidenceReason, 'F: the catalogue hit states its confidence + reason');
+
+    // 2 · MISS in every source → honest "not found", manual fallback offered,
+    //     nothing invented and nothing saved.
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    io.fetchResponses.push({ status: 404, body: '{"status":0,"status_verbose":"product not found"}' });
+    io.fetchResponses.push({ status: 404, body: '{"code":"NOT_FOUND"}' });
+    const beforeCount = (await db.listItems({})).length;
+    const miss = await lookup.runWaterfall('0000000000001');
+    ok(io.fetches.length === 2, `F: a miss tries exactly the two live-verified APIs and then stops (${io.fetches.length} calls)`);
+    ok(!io.fetches.some((f) => /duckduckgo|opengtindb/i.test(f.url)), 'F: no removed source (DuckDuckGo / OpenGTINDB) is ever called');
+    // The scanned code itself is echoed as a code-only candidate (source
+    // "Scanned code") — that is honest. What must NEVER appear is a NAMED
+    // candidate invented from a miss.
+    ok(!miss.candidates.some((c) => c && c.name), `F: a total miss invents no named candidate (${JSON.stringify(miss.candidates.map((c) => c && c.name))})`);
+    ok(miss.candidates.every((c) => c && (!c.brand || c.source === 'Scanned code')), 'F: a miss never fills a brand it did not receive');
+    ok(miss.steps.some((x) => x.step === 'web' && /Not in the free databases|manual|web links/i.test(String(x.detail))), 'F: the miss says plainly to use the web links / type it manually');
+    ok((await db.listItems({})).length === beforeCount, 'F: a miss never creates an inventory row (review-confirm only)');
+
+    // 2b · PACING (client-side, below the free limits): a second lookup inside
+    //      the free window is refused with an honest message and makes NO call,
+    //      instead of hammering the API.
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    io.fetchResponses.push({ status: 200, body: JSON.stringify({ status: 1, product: { product_name: 'Paced Product' } }) });
+    const paced = await lookup.runWaterfall('4000000000001');
+    ok(io.fetches.length === 0, `F: a second lookup inside the pacing window makes NO network call (${io.fetches.length})`);
+    ok(paced.steps.some((x) => x.status === 'error' && /pace limit/i.test(String(x.detail))), 'F: the paced lookup explains it is pacing itself below the free limit');
+
+    // 3 · HIT — a real 200 from Open Products Facts becomes ONE candidate with
+    //     an honest source + confidence, and still nothing is saved.
+    lookup.__resetFreeApiRateForTests();
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    io.fetchResponses.push({ status: 200, body: JSON.stringify({ status: 1, product: { product_name: 'Coca-Cola Original', brands: 'COCA-COLA SERVICES SA/NV', quantity: '330 ml' } }) });
+    const hit = await lookup.runWaterfall('5449000000996');
+    const cand = hit.candidates.find((c) => /Coca-Cola/i.test(String(c && c.name))) || {};
+    ok(hit.candidates.filter((c) => c && c.name).length === 1, `F: a 200 produces exactly one NAMED candidate (${hit.candidates.filter((c) => c && c.name).length} of ${hit.candidates.length})`);
+    ok(/Coca-Cola/i.test(String(cand.name)), `F: the hit carries the real product name (${cand.name})`);
+    ok(String(cand.source) === 'Open Products Facts', `F: the hit is labelled with the source that answered (${cand.source})`);
+    ok(!!cand.sku && String(cand.sku).length > 0, 'F: the scanned code is kept on the candidate (nothing guessed)');
+    ok(cand.confidence && cand.confidenceReason, 'F: the hit explains its confidence (verify in Review, never auto-saved)');
+    ok((await db.listItems({})).length === beforeCount, 'F: even a confident hit does NOT auto-create a part — Review confirms first');
+
+    // 4 · RATE LIMIT — HTTP 429 is reported honestly, with the pacing note.
+    lookup.__resetFreeApiRateForTests();
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    io.fetchResponses.push({ status: 429, body: '{"code":"TOO_MANY_REQUESTS"}', headers: { 'x-ratelimit-reset': '10' } });
+    io.fetchResponses.push({ status: 429, body: '{"code":"TOO_MANY_REQUESTS"}' });
+    const rl = await lookup.runWaterfall('5449000000997');
+    const rlSteps = rl.steps.filter((x) => x.status === 'error').map((x) => String(x.detail));
+    ok(rlSteps.length >= 1, `F: a 429 surfaces as an error step, not as silence (${rlSteps.length})`);
+    ok(rlSteps.some((d) => /limit|429|too many/i.test(d)), `F: the rate-limit message says what happened (${rlSteps[0] || 'none'})`);
+    ok(!rl.candidates.some((c) => c && c.name), 'F: a rate-limited lookup invents no named candidate');
+
+    // 5 · OFFLINE — no network at all → honest offline message, queue for retry.
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    const off = await lookup.runWaterfall('5449000000998');
+    ok(!off.candidates.some((c) => c && c.name), 'F: with no canned responses (mocked offline) no named candidate is invented');
+    ok(!off.steps.some((x) => x.status === 'found' && /openfoodfacts|upcitemdb/.test(x.step)), 'F: an offline lookup never reports a false online hit');
+
+    // 6 · REVIEW → INVENTORY → BILL: the owner confirms, THEN the part exists.
+    const draft = { name: String(cand.name || 'Coca-Cola Original'), sku: '5449000000996', category: 'Other', brand: 'Coca-Cola', purchasePrice: 20, sellingPrice: 25, mrp: 30, hsn: '2202', unit: 'pc' };
+    const saved = await db.addItem(draft, 3, 'Owner');
+    ok(!!saved && !!saved.id, 'F: after Review the confirmed candidate saves as an inventory part');
+    const afterCount = (await db.listItems({})).length;
+    ok(afterCount === beforeCount + 1, `F: exactly one part was added on confirmation (${beforeCount} → ${afterCount})`);
+    store.addToCart(saved.id, 1);
+    const billScreen = await H.render('Billing');
+    ok(/Coca-Cola Original/.test(billScreen.text()), 'F: the confirmed part can be billed straight away');
+    ok(billScreen.errors.length === 0, 'F: the billing screen renders the scanned item with no error');
+    store.removeFromCart(saved.id);
+
+    // 7 · Deleted/empty code → safe, no crash, no fetch storm.
+    io.fetches.length = 0; io.fetchResponses.length = 0;
+    const empty = await lookup.runWaterfall('');
+    ok(Array.isArray(empty.candidates) && io.fetches.length === 0, 'F: an empty code returns safely without any network call');
+    io.fetchResponses.length = 0;
+  }
+
   if (process.argv.includes('--dump-inventory')) {
     fs.writeFileSync(path.join(__dirname, 'mock-controls.json'), JSON.stringify(INVENTORY, null, 2));
     console.log(`\ninventory written: tests/mock-controls.json (${INVENTORY.length} screens)`);

@@ -108,34 +108,61 @@ const FETCH_TIMEOUT_MS = 8000;
 //       keyed endpoint is deliberately NOT used. If the free plan is ever
 //       withdrawn, this step degrades to an honest error — offline catalogue
 //       and cache keep working and nothing crashes.
-//   3 · OpenGTINDB public test id 400000000 — keyless but limited (~400/day
-//       per third-party manuals; its own query ids are donation/paid, so it
-//       is a last barcode resort, never presented as fully free).
-//   4 · DuckDuckGo Instant Answer — keyless summary API (NOT a barcode
-//       database; most codes return nothing honest — browser link-outs remain).
+//
+// v1.2.8 — SOURCE CONSOLIDATION (owner instruction F/F2/F3): only sources that
+// were LIVE-VERIFIED from the build machine on 2026-12-30 are kept. Removed:
+//   * DuckDuckGo Instant Answer — answered HTTP 200 but returned an EMPTY
+//     Abstract for real part codes (`55810-63J00`); it is a summary API, not a
+//     part database, so it only ever produced noise. The DuckDuckGo browser
+//     link-out was removed with it.
+//   * OpenGTINDB public test id — answered HTTP 200 with `error=5` (the public
+//     test query id is no longer accepted; a paid id is required). Non-working
+//     for us ⇒ removed rather than shipped as a step that always fails.
+// Evidence for every remaining source is stored in FREE_BARCODE_APIS below and
+// asserted by tests/config-audit.cjs, so the app can never claim a source it
+// cannot actually reach.
 // Every online result is cached locally (see setCachedCandidates) and the
 // client paces itself below each free limit (see respectFreeApiRate).
+export const BARCODE_SOURCES_VERIFIED_AT = '2026-12-30';
+
 export const FREE_BARCODE_APIS = {
   openFoodFacts: {
     name: 'Open Products Facts',
     endpoint: 'https://world.openfoodfacts.org/api/v2/product/',
     keyRequired: false,
     limit: 'Completely free, keyless — ~15 reads/min per IP (ODbL data)',
+    verifiedAt: BARCODE_SOURCES_VERIFIED_AT,
+    verifiedStatus: 200,
+    verifiedEvidence: 'GET 5449000000996.json → HTTP 200 {"status":1,"product":{"product_name":"Coca-Cola Original","brands":"COCA-COLA SERVICES SA/NV","quantity":"330 ml"}}',
+    verifiedInMs: 445,
   },
   upcItemDb: {
     name: 'UPCitemdb free plan',
     endpoint: 'https://api.upcitemdb.com/prod/trial/lookup',
     keyRequired: false,
     limit: 'Free plan, no key — 100 requests/day per IP, burst 6/min, sustainable 1 per 10s',
-  },
-  openGtinTestId: '400000000',
-  duckDuckGo: {
-    name: 'DuckDuckGo Instant Answer',
-    endpoint: 'https://api.duckduckgo.com/',
-    keyRequired: false,
-    limit: 'Free, keyless — summaries only, no published limit (results cached)',
+    verifiedAt: BARCODE_SOURCES_VERIFIED_AT,
+    verifiedStatus: 200,
+    verifiedEvidence: 'GET ?upc=012345678905 → HTTP 200 {"code":"OK","total":1,"items":[{"ean":"0012345678905","title":"…"}]}',
+    verifiedInMs: 318,
   },
 } as const;
+
+/** Sources that were REMOVED because they did not work (kept as documentation). */
+export const REMOVED_BARCODE_SOURCES = [
+  {
+    name: 'DuckDuckGo Instant Answer',
+    endpoint: 'https://api.duckduckgo.com/',
+    removedBecause: 'HTTP 200 but returned an empty Abstract for real part codes — a summary API, not a part database (only produced noise).',
+    evidence: 'GET ?q=55810-63J00&format=json → 200 {"Abstract":"","Heading":"","RelatedTopics":[]}',
+  },
+  {
+    name: 'OpenGTINDB public test id',
+    endpoint: 'https://opengtindb.org/?ean=…&cmd=query&queryid=400000000',
+    removedBecause: 'HTTP 200 with body `error=5` — the public test query id is rejected; a paid id is required. Every lookup failed.',
+    evidence: 'GET ?ean=4000000000000&cmd=query&queryid=400000000 → 200 "error=5" (6.6 s)',
+  },
+] as const;
 
 /** UPCitemdb free-plan sustainable rate: 1 lookup per 10 seconds. */
 export const UPCITEMDB_MIN_GAP_MS = 10_000;
@@ -161,6 +188,19 @@ export function respectFreeApiRate(key: 'off' | 'upc', minGapMs: number): 'ok' |
 /** Back off after a server-side limit answer (429/503) — callers stay honest. */
 export function noteFreeApiRateLimit(key: 'off' | 'upc', backoffMs: number): void {
   freeApiDisabledUntil[key] = Date.now() + backoffMs;
+}
+
+/**
+ * Test-only: clear the client-side pacing/back-off state.
+ * The pacing is real app behaviour (a second lookup inside the free window is
+ * refused instead of hammering the API) — suite code clears it between
+ * scenarios so each one starts from a "fresh install" position.
+ */
+export function __resetFreeApiRateForTests(): void {
+  freeApiLastCall.off = 0;
+  freeApiLastCall.upc = 0;
+  freeApiDisabledUntil.off = 0;
+  freeApiDisabledUntil.upc = 0;
 }
 
 
@@ -510,7 +550,7 @@ async function stepOpenFoodFacts(gtin: string): Promise<{ candidate: LookupCandi
   }
   const url = `${FREE_BARCODE_APIS.openFoodFacts.endpoint}${encodeURIComponent(gtin)}?product_type=all`;
   try {
-    const { status, text } = await fetchText(url, { 'User-Agent': 'HashmiInventory/1.2.7 (offline-first barcode lookup) product-type=all' });
+    const { status, text } = await fetchText(url, { 'User-Agent': 'HashmiInventory/1.2.9 (offline-first barcode lookup) product-type=all' });
     if (status === 503) {
       noteFreeApiRateLimit('off', 60_000);
       return { candidate: null, status: 'error', detail: 'Open Products Facts: free-API rate limit reached — will retry later; offline results still work' };
@@ -606,128 +646,22 @@ async function stepUpcItemDb(codeOrGtin: string): Promise<{ candidate: LookupCan
   }
 }
 
-// ── Step 3b: OpenGTINDB (community EAN/GTIN database, plain text) ───────────
-// Verified endpoint (docs + live probe, Dec 2026):
-//   GET https://opengtindb.org/?ean=<gtin>&cmd=query&queryid=<id>
-// <id> is the user's OpenGTIN query id from Settings, or the public test id
-// 400000000 when no key is set. Success replies are plain-text fields;
-// failures reply `error=<n>` (probes of unlisted codes + the test id returned
-// error=5). Parsing below is deliberately generic/defensive: it harvests
-// key=value / key: value lines and only uses a name the service actually sent.
-function plainField(text: string, re: RegExp): string {
-  const m = re.exec(text);
-  return m ? m[1].trim() : '';
-}
-
-async function stepOpenGtin(gtin: string): Promise<{ candidate: LookupCandidate | null; status: 'found' | 'notfound' | 'error'; detail: string }> {
-  // Keyless: OpenGTINDB's public test id only. Its own query ids are
-  // donation/paid (see FREE_BARCODE_APIS note) — this step is a limited
-  // last resort after the completely-free Open Products Facts + UPCitemdb.
-  const queryId = FREE_BARCODE_APIS.openGtinTestId;
-  const url = `https://opengtindb.org/?ean=${encodeURIComponent(gtin)}&cmd=query&queryid=${encodeURIComponent(queryId)}`;
-  try {
-    const { status, text } = await fetchText(url);
-    if (status === 429) return { candidate: null, status: 'error', detail: 'OpenGTIN: rate limit reached on the public test id — try later' };
-    const errCode = plainField(text, /(?:^|\n)\s*error\s*[=:]\s*(\S+)/i);
-    const name = plainField(text, /(?:product\s*name|productname|name)\s*[=:]\s*([^\n]+)/i);
-    if (!name) {
-      if (errCode) {
-        return {
-          candidate: null, status: 'notfound',
-          detail: `OpenGTINDB: error=${errCode} (no entry for this GTIN, or the public test id limit was hit)`,
-        };
-      }
-      return { candidate: null, status: 'notfound', detail: 'OpenGTINDB returned no product name' };
-    }
-    const brand = plainField(text, /(?:brand|manufacturer|vendor)\s*[=:]\s*([^\n]+)/i);
-    const image = plainField(text, /(?:image|picture|photo)\s*[=:]\s*(https?:\/\/\S+)/i);
-    const echoedGtin = plainField(text, /(?:ean|gtin)\s*[=:]\s*(\d{8,14})/i);
-    return {
-      candidate: {
-        id: uidLite(),
-        source: 'OpenGTIN',
-        sourceDetail: 'opengtindb.org',
-        name: name.slice(0, 160),
-        brand: brand || undefined,
-        sku: gtin,
-        gtin: echoedGtin || gtin,
-        imageUrl: image || undefined,
-        confidence: 'Medium',
-        confidenceReason: 'Exact GTIN match in the OpenGTINDB community database — verify in Review',
-      },
-      status: 'found',
-      detail: 'Found in OpenGTINDB',
-    };
-  } catch (e: any) {
-    if (isTimeoutErr(e)) return { candidate: null, status: 'error', detail: `OpenGTIN: timed out after ${FETCH_TIMEOUT_MS / 1000}s` };
-    return { candidate: null, status: 'error', detail: `OpenGTIN: ${e?.message || 'network error'}` };
-  }
-}
-
-// ── Step 4: DuckDuckGo Instant Answer (keyless) + browser link-outs ───────────
-function domainOf(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
-}
-
+// ── Step 3: manual browser link-outs (no API, nothing scraped) ───────────────
+// v1.2.8: the keyless "web search" API step is gone (DuckDuckGo returned empty
+// abstracts for real part codes; OpenGTINDB's public test id now answers
+// `error=5`). What remains is honest and user-triggered: the shop opens a normal
+// browser search with the quoted code and types the confirmed fields into
+// Review. Nothing is claimed until the owner saves it.
 export function searchLinks(code: string): Array<{ label: string; url: string }> {
   const q = encodeURIComponent(`"${code}" OEM spare part`);
   return [
     { label: 'Google', url: `https://www.google.com/search?q=${q}` },
-    { label: 'DuckDuckGo', url: `https://html.duckduckgo.com/html/?q=${q}` },
     { label: 'Bing', url: `https://www.bing.com/search?q=${q}` },
   ];
 }
 
-async function stepWebSearch(code: string): Promise<{ candidates: LookupCandidate[]; status: 'found' | 'notfound' | 'error'; detail: string }> {
-  const q = `"${code}" OEM spare part`;
-  try {
-    const { status, text } = await fetchText(
-      `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`,
-    );
-    if (status !== 200) {
-      return { candidates: [], status: 'error', detail: `Web search: DuckDuckGo answered HTTP ${status} — use the browser links below` };
-    }
-    let j: any = null;
-    try { j = JSON.parse(text); } catch { /* ignore */ }
-    const out: LookupCandidate[] = [];
-    const codeUp = code.toUpperCase();
-    const heading = String(j?.Heading || '');
-    const abs = String(j?.AbstractText || '');
-    if (heading || abs) {
-      const inText = `${heading} ${abs}`.toUpperCase().includes(codeUp);
-      out.push({
-        id: uidLite(),
-        source: 'DuckDuckGo',
-        sourceDetail: domainOf(String(j?.AbstractURL || '')) || 'duckduckgo.com',
-        name: (heading || code).slice(0, 160),
-        sku: code,
-        confidence: inText ? 'Medium' : 'Low',
-        confidenceReason: inText ? 'Exact code appears in the result text' : 'Related result — code not confirmed in the text',
-      });
-    }
-    const rel: any[] = Array.isArray(j?.RelatedTopics) ? j.RelatedTopics : [];
-    for (const r of rel.slice(0, 5)) {
-      const txt = String(r?.Text || r?.Name || '');
-      if (!txt) continue;
-      const title = txt.split(' - ')[0].slice(0, 160);
-      const firstUrl = String(r?.FirstURL || '');
-      out.push({
-        id: uidLite(),
-        source: 'DuckDuckGo',
-        sourceDetail: domainOf(firstUrl) || 'duckduckgo.com',
-        name: title,
-        sku: code,
-        confidence: title.toUpperCase().includes(codeUp) ? 'Medium' : 'Low',
-        confidenceReason: title.toUpperCase().includes(codeUp) ? 'Exact code in result title' : 'Related result — code only in page text',
-      });
-    }
-    if (out.length) return { candidates: out, status: 'found', detail: `Found ${out.length} web result(s)` };
-    return { candidates: [], status: 'notfound', detail: 'No instant web results — try the browser links below' };
-  } catch (e: any) {
-    if (isTimeoutErr(e)) return { candidates: [], status: 'error', detail: `Web search: timed out after ${FETCH_TIMEOUT_MS / 1000}s — use the browser links below` };
-    return { candidates: [], status: 'error', detail: `Web search failed: ${e?.message || 'network error'}` };
-  }
-}
+/** Honest label for the manual step in the lookup timeline. */
+export const MANUAL_SEARCH_LABEL = 'Web links (browser, manual)';
 
 // ── Step 5: label-photo OCR (on demand, never auto-saved) ─────────────────────
 export function extractFromOcrText(rawText: string, code: string): Partial<LookupCandidate> {
@@ -1042,28 +976,23 @@ export async function runWaterfall(
       }
     }
     if (!freeHit) {
-      emit({ step: 'opengtin', status: 'running' });
-      const og = await stepOpenGtin(gtinOrCode).catch((e: any) => ({ candidate: null, status: 'error' as const, detail: `OpenGTIN: ${e?.message || 'network error'}` }));
-      if (cancelled()) return { ...base, steps: [...steps], candidates };
-      if (og.candidate) {
-        candidates.push(og.candidate);
-        emit({ step: 'opengtin', status: 'found', detail: og.detail });
-      } else {
-        emit({ step: 'opengtin', status: og.status === 'error' ? 'error' : 'notfound', detail: og.detail });
-      }
+      // v1.2.8: no third barcode API ships — OpenGTINDB's public test id answers
+      // `error=5` (verified 2026-12-30), so it was removed rather than left in
+      // the timeline as a step that always fails. The honest answer is "not in
+      // the free databases" + the manual browser links below.
+      emit({ step: 'opengtin', status: 'skipped', detail: 'No working free source left for this code — use the web links or type it manually' });
     }
   }
   if (cancelled()) return { ...base, steps: [...steps], candidates };
 
-  // 4 · WEB SEARCH (keyless Instant Answer; browser link-outs always offered)
-  if (hasNamed()) {
-    emit({ step: 'web', status: 'skipped', detail: 'Skipped — already have named details' });
-  } else {
-    emit({ step: 'web', status: 'running' });
-    const web = await stepWebSearch(code).catch((e: any) => ({ candidates: [] as LookupCandidate[], status: 'error' as const, detail: `Web search failed: ${e?.message || 'network error'}` }));
-    candidates.push(...web.candidates);
-    emit({ step: 'web', status: web.status === 'error' ? 'error' : web.status, detail: web.detail });
-  }
+  // 4 · MANUAL WEB LINKS (no API call — the shop decides)
+  emit({
+    step: 'web',
+    status: hasNamed() ? 'skipped' : 'notfound',
+    detail: hasNamed()
+      ? 'Skipped — already have named details'
+      : 'Not in the free databases — open the web links or type it manually (nothing is saved without Review)',
+  });
 
   const deduped = dedupeLookupCandidates(candidates);
   if (deduped.length) await setCachedCandidates(normalized, deduped).catch(() => undefined);

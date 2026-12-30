@@ -42,6 +42,7 @@ import { logLocalError } from '../errorLog';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { getItemByCode } from '../db';
 import { cataloguePartToDraft, compatSummary, isPlaceholderImageUrl, type CataloguePart, type CompatRow } from '../semantic';
+import { copyAndDescribe, copyAccessibilityLabel, copyTargetsForPart, type CopyTarget } from '../copyCode';
 import {
   CONFIDENCE_LABEL, evidenceSummary, groupEvidence, relatedVerdict, rowTitle, strictAlternates,
   type EvidenceGroups,
@@ -221,6 +222,8 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
   const safeBrand = (part && typeof part.brand === 'string' && part.brand) || '';
   const safeOem = (part && typeof part.oem === 'string' && part.oem) || '';
   const safePartNumber = (part && typeof part.partNumber === 'string' && part.partNumber) || '';
+  // Copy targets derived from the REAL part values (empty ones never offered).
+  const codeTargets: CopyTarget[] = part ? copyTargetsForPart(part) : [];
   const safeBarcode = (part && typeof part.barcode === 'string' && part.barcode) || '';
   const rawSimilar = Array.isArray(related) ? related.filter((r) => r && r.part) : [];
   const rawReplacements = Array.isArray(replacements) ? replacements.filter((r) => r && r.part) : [];
@@ -519,16 +522,38 @@ function CatalogueDetailInner({ params }: { params: { partId?: string } }) {
               ) : null}
 
               <View style={{ flexDirection: 'row', gap: 14, flexWrap: 'wrap' }}>
+                {/* v1.2.8 (item G): the OEM / part number is one tap to the
+                    clipboard, with a toast naming the value that was copied. */}
                 {safePartNumber ? (
-                  <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>
-                    Part no <Text style={{ fontFamily: F.bodyBlack }}>{safePartNumber}</Text>
-                    {part.partNumberType ? <Text style={{ fontFamily: F.body, color: COLORS.muted }}> · {part.partNumberType}</Text> : null}
-                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      const t = codeTargets.find((x) => x.kind === 'partNumber') || null;
+                      void copyAndDescribe(t).then((r) => store.toast(r.toast)).catch(() => undefined);
+                    }}
+                    accessibilityLabel={copyAccessibilityLabel(codeTargets.find((x) => x.kind === 'partNumber') || null)}
+                    style={{ minHeight: 32, justifyContent: 'center' }}
+                  >
+                    <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>
+                      Part no <Text style={{ fontFamily: F.bodyBlack }}>{safePartNumber}</Text>
+                      {part.partNumberType ? <Text style={{ fontFamily: F.body, color: COLORS.muted }}> · {part.partNumberType}</Text> : null}
+                      <Text style={{ fontFamily: F.body, color: COLORS.muted }}>  ⧉</Text>
+                    </Text>
+                  </Pressable>
                 ) : null}
                 {safeOem ? (
-                  <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>
-                    OEM <Text style={{ fontFamily: F.bodyBlack }}>{safeOem}</Text>
-                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      const t = codeTargets.find((x) => x.kind === 'oem') || null;
+                      void copyAndDescribe(t).then((r) => store.toast(r.toast)).catch(() => undefined);
+                    }}
+                    accessibilityLabel={copyAccessibilityLabel(codeTargets.find((x) => x.kind === 'oem') || null)}
+                    style={{ minHeight: 32, justifyContent: 'center' }}
+                  >
+                    <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>
+                      OEM <Text style={{ fontFamily: F.bodyBlack }}>{safeOem}</Text>
+                      <Text style={{ fontFamily: F.body, color: COLORS.muted }}>  ⧉</Text>
+                    </Text>
+                  </Pressable>
                 ) : null}
                 {part.position ? (
                   <Text style={{ fontFamily: F.bodyBold, fontSize: 12, color: COLORS.black }}>{part.position}</Text>

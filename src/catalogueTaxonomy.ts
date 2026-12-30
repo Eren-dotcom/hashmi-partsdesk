@@ -266,6 +266,112 @@ export function brandMatches(raw: string, filter: string): boolean {
   return a === b || norm(raw) === norm(filter);
 }
 
+// ── Vehicle makes (merged Honda / Toyota / Maruti / Mahindra / Hyundai / Tata) ─
+
+/**
+ * Canonical VEHICLE makes. The six merged feeds spell the same manufacturer
+ * several ways ("MARUTI SUZUKI", "Maruti", "Maruti Suzuki India", "MSIL").
+ * Only spelling/case/punctuation/suffix variants are merged — genuinely
+ * different manufacturers are never merged, and a supplier-sounding value
+ * ("Hyundai Mobis") is left alone because only the exact known suffixes below
+ * are stripped.
+ *
+ * Deterministic: normalise → strip legal/geo suffixes → alias table → display
+ * name. Same input always gives the same output (asserted in the tests).
+ */
+export const MAKE_SUFFIXES = [
+  'motor india', 'motors india', 'motor company', 'motors company', 'cars india',
+  'kirloskar motor', 'kirloskar motors', 'and mahindra', '& mahindra',
+  'india limited', 'india ltd', 'pvt ltd', 'private limited', 'limited', 'ltd',
+  'motors', 'motor', 'cars', 'india', 'automobiles', 'auto',
+];
+
+/** Alias keys are already normalised (lowercase, single spaces, no punctuation). */
+export const MAKE_TABLE: Array<[string, string[]]> = [
+  ['Maruti Suzuki', ['maruti', 'maruti suzuki', 'marutisuzuki', 'msil', 'maruti udyog']],
+  ['Hyundai', ['hyundai', 'hyundai motor', 'hyundai motors', 'hmi']],
+  ['Tata', ['tata', 'tata motors', 'tata motor', 'tml']],
+  ['Honda', ['honda', 'honda cars', 'honda cars india', 'hci', 'honda india', 'honda siel']],
+  ['Toyota', ['toyota', 'toyota kirloskar', 'toyota kirloskar motor', 'tkm', 'toyota india']],
+  ['Mahindra', ['mahindra', 'mahindra mahindra', 'mahindra and mahindra', 'm&m', 'mm', 'mahindra india']],
+  ['Kia', ['kia', 'kia motors', 'kia india']],
+  ['Nissan', ['nissan', 'nissan motors', 'nissan india']],
+  ['Renault', ['renault', 'renault india']],
+  ['Volkswagen', ['volkswagen', 'vw', 'vw india']],
+  ['Skoda', ['skoda', 'skoda auto']],
+  ['Ford', ['ford', 'ford india']],
+  ['Chevrolet', ['chevrolet', 'chevy', 'general motors']],
+  ['MG', ['mg', 'mg motor', 'mg motor india']],
+  ['Fiat', ['fiat', 'fiat india']],
+  ['Datsun', ['datsun']],
+  ['Jeep', ['jeep']],
+  ['Force', ['force', 'force motors']],
+  ['Isuzu', ['isuzu']],
+  ['Ashok Leyland', ['ashok leyland']],
+];
+
+function normMakeKey(raw: string): string {
+  let v = (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9&\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!v) return '';
+  // Strip one trailing known suffix at a time (never more than two, so
+  // "Hyundai Mobis" keeps "mobis" and stays distinct).
+  for (let pass = 0; pass < 2; pass++) {
+    const before = v;
+    for (const suffix of MAKE_SUFFIXES) {
+      if (v.length > suffix.length && v.endsWith(' ' + suffix)) {
+        v = v.slice(0, v.length - suffix.length - 1).trim();
+        break;
+      }
+    }
+    if (v === before) break;
+  }
+  return v;
+}
+
+/** Canonical vehicle make for grouping/counting/chips (display-ready). */
+export function canonicalMake(raw: string): string {
+  const key = normMakeKey(raw);
+  if (!key) return '';
+  for (const [name, aliases] of MAKE_TABLE) {
+    if (aliases.includes(key)) return name;
+  }
+  for (const [name, aliases] of MAKE_TABLE) {
+    if (aliases.some((a) => a === key)) return name;
+  }
+  // Unknown make: tidy title-case of the ORIGINAL value (raw data untouched).
+  return titleCaseWords(raw);
+}
+
+/** True when two raw make spellings are the same manufacturer. */
+export function sameMake(a: string, b: string): boolean {
+  const ka = normMakeKey(a);
+  const kb = normMakeKey(b);
+  if (!ka || !kb) return false;
+  return canonicalMake(a).toLowerCase() === canonicalMake(b).toLowerCase() || ka === kb;
+}
+
+/**
+ * Every raw spelling a canonical make may appear as in the merged catalogue,
+ * for SQL `IN (...)` prefilters. Deterministic order (alias order preserved).
+ */
+export function makeSqlVariants(make: string): string[] {
+  const canonical = canonicalMake(make);
+  const out: string[] = [];
+  const push = (v: string) => { if (v && !out.includes(v)) out.push(v); };
+  push(make);
+  push(canonical);
+  for (const [name, aliases] of MAKE_TABLE) {
+    if (name.toLowerCase() !== canonical.toLowerCase()) continue;
+    aliases.forEach(push);
+    aliases.forEach((a) => push(a.replace(/\b\w/g, (c) => c.toUpperCase())));
+  }
+  return out;
+}
+
 // ── Positions ───────────────────────────────────────────────────────────────
 
 export type PositionAxis = 'front' | 'rear' | '';

@@ -385,6 +385,31 @@ async function render(screenName, props) {
       try { onPress({ preventDefault() {}, nativeEvent: {} }); return { pressed: true, text: hit.text, label: hit.label }; }
       catch (e) { this.errors.push({ path: 'onPress', name: hit.text, error: e }); return { pressed: false, reason: e.message, threw: e }; }
     },
+    /** nearest ancestor (or self) that actually has an onLongPress */
+    longPressableFor(node) {
+      let cur = node;
+      let hops = 0;
+      while (cur && hops < 8) {
+        if (cur.props && typeof cur.props.onLongPress === 'function') return cur;
+        cur = cur.parent;
+        hops += 1;
+      }
+      return null;
+    },
+    /** v1.2.8 (item G): fire a long-press exactly like the OS would. */
+    longPress(matcher) {
+      const list = this.controls();
+      const m = typeof matcher === 'function' ? matcher : (c) => new RegExp(matcher, 'i').test(`${c.text} ${c.label} ${c.testID}`);
+      const hit = list.find(m);
+      if (!hit) return { pressed: false, reason: `no control matched ${matcher}` };
+      const target = this.longPressableFor(hit.node);
+      if (!target) return { pressed: false, reason: 'control has no onLongPress' };
+      this.pressLog.push({ text: hit.text, label: hit.label, long: true });
+      try {
+        target.props.onLongPress({ preventDefault() {}, nativeEvent: {} });
+        return { pressed: true, text: hit.text, label: hit.label };
+      } catch (e) { this.errors.push({ path: 'onLongPress', name: hit.text, error: e }); return { pressed: false, reason: e.message, threw: e }; }
+    },
     pressNode(node) {
       const target = this.pressableFor(node);
       if (!target) return { pressed: false, reason: 'no pressable ancestor' };

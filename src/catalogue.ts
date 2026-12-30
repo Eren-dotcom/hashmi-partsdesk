@@ -30,8 +30,8 @@ import { CatalogueStampBuilder, type CatalogueDocFields } from './vectorSidecar'
 import { availableQuickPartTypes, expandYearRanges, pruneEmpty, sortOptions, type BrowseOption } from './catalogueBrowse';
 import {
   COMPAT_PAGE_SIZE, MAX_DETAIL_IMAGES, compatPageBounds, compatYearBounds, evaluateFit,
-  normalizeCode, replacementVerdict, vehicleYears,
-  type Capabilities, type FitCheck,
+  compatYearLabel, groupCompatibility, normalizeCode, replacementVerdict, vehicleYears,
+  type Capabilities, type FitCheck, type GroupedCompat,
 } from './catalogueDetail';
 import {
   alternateVerdict, buildCompatibilityEvidence, checkFitWithEvidence, partMatchesTypeGate, partTypeGate, relatedVerdict,
@@ -39,7 +39,15 @@ import {
 } from './catalogueEvidence';
 import { clampSearchPageBounds, SEARCH_PAGE_MAX } from './searchWindow';
 import {
-  brandSqlVariants, CANONICAL_CATEGORIES, canonicalBrand, canonicalCategory, categoryQuality,
+  ADOPTED_NOTE, __resetScaleCaches, catalogueFingerprint, classifyExistingCatalogue, computeCounts,
+  buildTierQueries, ensureScaleIndexes, explainQueryPlan, getCatalogueCounts, getCountsSnapshot,
+  normCodeJs, normCodeSql, normNameSql, readCachedCounts, scaleIndexSpecs, tierRankMap,
+  warmCatalogueCounts, whyMatchedReasons,
+  type CatalogueCounts, type ScaleOption,
+} from './catalogueScale';
+import {
+  brandSqlVariants, CANONICAL_CATEGORIES, canonicalBrand, canonicalCategory, canonicalMake, categoryQuality,
+  makeSqlVariants,
   isOtherVerify, OTHER_VERIFY, topModelChips, topTypeChips, visibleCategories,
 } from './catalogueTaxonomy';
 export { cataloguePartToDraft } from './semantic';
@@ -52,6 +60,9 @@ export interface CatalogueStatus {
   count: number; // live parts count when ready
   error: string;
   marker: string;
+  /** v1.2.8: honest one-liner when an existing catalogue was adopted as-is
+   *  (e.g. the owner injected their own merged 202k database). */
+  note?: string;
 }
 let status: CatalogueStatus = { stage: 'idle', progress: 0, count: 0, error: '', marker: '' };
 const listeners = new Set<(s: CatalogueStatus) => void>();
@@ -107,10 +118,16 @@ export interface SchemaMap {
   /** Optional extra tables — a catalogue without them simply hides those
    *  sections (seller offers, price history). Nothing is ever synthesised. */
   extras: { offers: boolean; priceHistory: boolean };
+  /** v1.2.8: separate image table (the merged catalogue has ~43,781 image
+   *  rows). Absent in older catalogues → images come from the parts columns. */
+  images: { exists: boolean; table: string | null; part: string | null; url: string | null };
 }
 
 let dbHandle: CatalogueDbLike | null = null;
 let schema: SchemaMap | null = null;
+/** Result of the last v1.2.8 scale-index run (diagnostics + tests). */
+let lastIndexRun: Awaited<ReturnType<typeof ensureScaleIndexes>> | null = null;
+export function getLastIndexRun(): Awaited<ReturnType<typeof ensureScaleIndexes>> | null { return lastIndexRun; }
 let countCache: number | null = null;
 let facetsCache: CatalogueFacets | null = null;
 /** Vehicle-first cascade results, keyed by selection — invalidated whenever
@@ -179,6 +196,27 @@ function pickCol(cols: string[], aliases: string[]): string | null {
   return null;
 }
 const qi = (col: string) => `"${col.replace(/"/g, '""')}"`;
+
+/**
+ * Optional image table. The merged catalogue keeps its 43,781 image rows in a
+ * side table; older catalogues keep one URL on the part row. Both are handled —
+ * a missing table is simply `exists: false` (no invented images).
+ */
+const IMAGE_TABLE_CANDIDATES = ['part_images', 'catalogue_images', 'images', 'part_image', 'product_images'];
+async function introspectImages(
+  db: CatalogueDbLike,
+  hasTable: (t: string) => Promise<boolean>,
+  tableCols: (t: string) => Promise<string[]>,
+): Promise<SchemaMap['images']> {
+  for (const candidate of IMAGE_TABLE_CANDIDATES) {
+    if (!(await hasTable(candidate))) continue;
+    const cols = await tableCols(candidate);
+    const part = pickCol(cols, ['part_id', 'parts_id', 'part', 'catalog_id', 'product_id']);
+    const url = pickCol(cols, ['url', 'image_url', 'image', 'src', 'path', 'uri']);
+    if (part && url) return { exists: true, table: candidate, part, url };
+  }
+  return { exists: false, table: null, part: null, url: null };
+}
 
 export async function introspectCatalogueSchema(db: CatalogueDbLike): Promise<SchemaMap> {
   const tableCols = async (t: string): Promise<string[]> => {
@@ -299,6 +337,7 @@ export async function introspectCatalogueSchema(db: CatalogueDbLike): Promise<Sc
       offers: await hasTable('offers') || await hasTable('part_offers') || await hasTable('seller_offers'),
       priceHistory: await hasTable('price_history') || await hasTable('part_price_history') || await hasTable('price_history_daily'),
     },
+    images: await introspectImages(db, hasTable, tableCols),
   };
 }
 
@@ -507,16 +546,54 @@ export function ensureCatalogue(): Promise<CatalogueStatus> {
   return ensurePromise;
 }
 
-/** Clears the stored marker + cached handle so the next ensure re-extracts. */
-export async function reextractCatalogue(): Promise<CatalogueStatus> {
+/** Set only by an explicit owner request — the ONE path allowed to replace an
+ *  existing catalogue file. Everything else adopts what is on the phone. */
+let forceReextract = false;
+
+/**
+ * Re-check the catalogue on this phone.
+ *
+ * v1.2.8 — DESTRUCTIVE ONLY ON REQUEST. The owner injects their own merged
+ * catalogue.db; a retry must never re-extract over it. With no argument this
+ * re-validates the file that is already there (adopting it if it is a real
+ * catalogue) and just rebuilds the caches/indexes. Pass `{ overwrite: true }`
+ * to deliberately replace it with the bundled asset (the current file is
+ * renamed to a `.bak` copy first, never deleted).
+ */
+export async function reextractCatalogue(opts: { overwrite?: boolean } = {}): Promise<CatalogueStatus> {
   ensurePromise = null;
   dbHandle = null;
   schema = null;
   countCache = null;
+  facetsCache = null;
   browseCache = null;
-  await setSetting(MARKER_KEY, '').catch(() => undefined);
+  chipCache = null;
+  catRawCache = null;
+  if (opts.overwrite) {
+    forceReextract = true;
+    await setSetting(MARKER_KEY, '').catch(() => undefined);
+  }
   setStatus({ stage: 'idle', progress: 0, error: '' });
   return ensureCatalogue();
+}
+
+/** Probe an existing catalogue file without ever writing to it. */
+async function probeCatalogueFile(dbName: string): Promise<{ ok: boolean; parts: number; headerOk: boolean; error: string }> {
+  const v = await validateCatalogueFile(dbName);
+  return { ok: v.ok, parts: v.count, headerOk: v.ok, error: v.error };
+}
+
+/** Rename an unusable catalogue aside instead of deleting it in place. */
+async function stashUnusableCatalogue(FS: typeof import('expo-file-system'), dir: import('expo-file-system').Directory, finalFile: import('expo-file-system').File): Promise<string> {
+  const name = `catalogue.db.unusable-${Date.now()}`;
+  try {
+    const target = new FS.File(dir, name);
+    if (target.exists) target.delete();
+    finalFile.move(target);
+    return name;
+  } catch {
+    return '';
+  }
 }
 
 async function doEnsure(): Promise<CatalogueStatus> {
@@ -551,6 +628,37 @@ async function doEnsure(): Promise<CatalogueStatus> {
   const tail = await handle.readBytes(256 * 1024);
   const marker = `${gzSize}:${fnv1a(head)}:${fnv1a(tail)}`;
   const stored = await getSetting(MARKER_KEY, '').catch(() => '');
+  void stored;
+
+  // ── v1.2.8 ADOPTION GUARD — THE OWNER'S CATALOGUE IS NEVER OVERWRITTEN ────
+  // The owner injects their own merged catalogue.db (~202,918 parts) into this
+  // directory. The bundle marker is computed from the bundled asset, so after an
+  // injection it can NEVER match — the old code read that as "re-extract" and
+  // would have deleted + replaced the injected 202k database with the bundled
+  // placeholder. That is exactly what must not happen, so an existing file is
+  // probed first and ADOPTED whenever it is a readable catalogue with ≥1 part:
+  // no delete, no copy, no re-seed, no truncation, no write of any kind to it.
+  if (finalFile.exists && !forceReextract) {
+    setStatus({ stage: 'validating', progress: 1, marker });
+    const probe = await probeCatalogueFile(FINAL_NAME);
+    const decision = classifyExistingCatalogue(true, probe);
+    if (decision === 'adopt') {
+      handle.close();
+      countCache = probe.parts;
+      const adoptedMarker = `adopted:${probe.parts}:${marker}`;
+      await setSetting(MARKER_KEY, adoptedMarker).catch(() => undefined);
+      setStatus({ stage: 'ready', count: probe.parts, error: '', marker: adoptedMarker, note: ADOPTED_NOTE });
+      return status;
+    }
+    // Present but unusable: rename it aside (never delete in place) so a broken
+    // file is still recoverable, then fall through to extraction.
+    const stashed = await stashUnusableCatalogue(FS, dir, finalFile);
+    setStatus({
+      stage: 'extracting', progress: 0, marker,
+      note: stashed ? `Unreadable catalogue kept as ${stashed}` : 'Unreadable catalogue file present',
+    });
+  }
+  forceReextract = false;
 
   // Fast path: same bundle asset + extracted file present -> validate quickly.
   if (stored === marker && finalFile.exists) {
@@ -652,14 +760,36 @@ export async function openCatalogueDb(): Promise<{ db: CatalogueDbLike; schema: 
   try {
     const raw = await SQLite.openDatabaseAsync(FINAL_NAME, { useNewConnection: true });
     schema = await ensureSchema(raw as unknown as CatalogueDbLike);
-    // One-time index build on the extracted copy (89k rows: brand/category/
-    // type/oem/part-no/barcode + vehicle/compat lookups). Guarded — on a
-    // read-only filesystem or tiny placeholder DB this is a harmless no-op.
+    // One-time index build on the extracted copy (brand/category/type/oem/
+    // part-no/barcode + vehicle/compat lookups). Guarded — on a read-only
+    // filesystem or tiny placeholder DB this is a harmless no-op.
     await ensureCatalogueIndexes(schema, st.marker).catch(() => undefined);
+    // v1.2.8 SCALE LAYER (200k merged catalogue): normalised-code / name-prefix
+    // / category+id / compat composites / images-by-part indexes plus planner
+    // statistics. Additive only (CREATE INDEX IF NOT EXISTS + ANALYZE), guarded
+    // by SCALE_INDEX_VERSION and the catalogue's content fingerprint, so it
+    // re-runs automatically after the owner injects a new database and NEVER
+    // writes/deletes a part row. All failures are swallowed: a catalogue
+    // without them still works, just slower.
+    try {
+      lastIndexRun = await ensureScaleIndexes(raw as unknown as Parameters<typeof ensureScaleIndexes>[0], schema)
+        .catch(() => null);
+    } catch { lastIndexRun = null; }
     // Read-tuned session pragmas (safe under query_only): bigger page cache
     // for repeated filtered scans over 89k rows, temp tables in RAM.
     await raw.execAsync('PRAGMA query_only = ON; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;').catch(() => undefined);
     dbHandle = raw as unknown as CatalogueDbLike;
+    // Picker counts (vehicle / category / brand): restore from the persisted
+    // fingerprint-keyed cache immediately, otherwise compute in the background
+    // so the first paint is never blocked. Fire-and-forget by design.
+    void readCachedCounts().then((cached) => {
+      if (cached) return;
+      void warmCatalogueCounts(dbHandle as unknown as Parameters<typeof warmCatalogueCounts>[0], schema as unknown as Parameters<typeof warmCatalogueCounts>[1], {
+        canonCategory: canonicalCategory,
+        canonBrand: canonicalBrand,
+        canonMake: canonicalMake,
+      });
+    }).catch(() => undefined);
     return { db: dbHandle, schema };
   } catch {
     return null;
@@ -727,6 +857,51 @@ export async function getCatalogueCount(): Promise<number> {
   return countCache;
 }
 
+// ── v1.2.8 scale API (counts + plan inspection for screens and tests) ───────
+/**
+ * Picker counts (vehicle makes/models, canonical categories, brands) with the
+ * persisted fingerprint-keyed cache. First call after a catalogue change
+ * computes them (index-only GROUP BYs); every later call is a memory read.
+ * A screen may call `getCatalogueCountsSnapshot()` first and paint placeholders
+ * while the background warm-up finishes.
+ */
+export async function getCatalogueScaleCounts(opts: { force?: boolean } = {}): Promise<CatalogueCounts | null> {
+  const opened = await openCatalogueDb();
+  if (!opened) return null;
+  try {
+    if (opts.force) await invalidateScaleCounts();
+    return await getCatalogueCounts(opened.db, opened.schema, {
+      canonCategory: canonicalCategory, canonBrand: canonicalBrand, canonMake: canonicalMake,
+    });
+  } catch { return null; }
+}
+
+/** Placeholder-friendly snapshot: `state` is idle | computing | ready. */
+export function getCatalogueCountsSnapshot(): { state: 'idle' | 'computing' | 'ready'; counts: CatalogueCounts | null } {
+  return getCountsSnapshot();
+}
+
+/** Drop the cached counts (memory + disk) — used by tests and the owner. */
+export async function invalidateScaleCounts(): Promise<void> {
+  const { invalidateCounts } = await import('./catalogueScale');
+  await invalidateCounts();
+  browseCache = null;
+  chipCache = null;
+}
+
+/** EXPLAIN QUERY PLAN for a catalogue query (tests + the audit report). */
+export async function explainCataloguePlan(sql: string, params: unknown[] = []): Promise<string[]> {
+  const opened = await openCatalogueDb();
+  if (!opened) return ['catalogue not ready'];
+  return explainQueryPlan(opened.db, sql, params);
+}
+
+/** The index plan this catalogue would use (column-guarded). */
+export function catalogueIndexPlan(): Array<{ name: string; table: string; purpose: string }> {
+  if (!schema) return [];
+  return scaleIndexSpecs(schema).map((s) => ({ name: s.name, table: s.table, purpose: s.purpose }));
+}
+
 /** Test hook: inject a DB handle (better-sqlite3 shim in the harness). */
 export function __setCatalogueDbForTests(db: CatalogueDbLike | null): void {
   dbHandle = db;
@@ -736,6 +911,8 @@ export function __setCatalogueDbForTests(db: CatalogueDbLike | null): void {
   browseCache = null;
   chipCache = null;
   catRawCache = null;
+  lastIndexRun = null;
+  __resetScaleCaches();
 }
 export function __resetCatalogueForTests(): void {
   dbHandle = null;
@@ -746,6 +923,8 @@ export function __resetCatalogueForTests(): void {
   chipCache = null;
   catRawCache = null;
   ensurePromise = null;
+  lastIndexRun = null;
+  __resetScaleCaches();
   setStatus({ stage: 'idle', progress: 0, count: 0, error: '', marker: '' });
 }
 
@@ -1085,7 +1264,22 @@ function buildYearSqlCondition(sch: SchemaMap, range: YearRange): { sql: string;
   return { sql: `(${orParts.join(' OR ')})`, params };
 }
 
+/** Longest query the search path will look at (see boundSearchQuery). */
+export const MAX_SEARCH_QUERY_CHARS = 160;
+
+/**
+ * v1.2.8: bound the query before it reaches SQL. A 5,000-character paste, a
+ * barcode scanner misfire or a `%`-laden string must never become seven
+ * `LIKE '%…%'` scans over 202,918 rows. Real part queries are far shorter than
+ * the cap, so behaviour for the shop is unchanged.
+ */
+export function boundSearchQuery(raw: string): string {
+  return String(raw === null || raw === undefined ? '' : raw).trim().slice(0, MAX_SEARCH_QUERY_CHARS);
+}
+
 export async function searchCatalogueSemantic(query: string, opts: CatalogueSearchOptions = {}): Promise<CatalogueSearchResult> {
+  // Bounded before ANY parsing or SQL (punctuation/unicode/length safe).
+  query = boundSearchQuery(query);
   const rawParsed = parseCatalogueQuery(query);
   const opened = await openCatalogueDb();
   if (!opened) return { total: 0, items: [], parsed: rawParsed, appliedFilters: {}, chips: [] };
@@ -1143,7 +1337,12 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
         const conds: string[] = [];
         const cp: unknown[] = [];
         if (explicit.model && sch.vehicles.model) { conds.push(`v.${qi(sch.vehicles.model)} = ? COLLATE NOCASE`); cp.push(explicit.model); }
-        if (explicit.vehicleBrand && sch.vehicles.make) { conds.push(`v.${qi(sch.vehicles.make)} = ? COLLATE NOCASE`); cp.push(explicit.vehicleBrand); }
+        if (explicit.vehicleBrand && sch.vehicles.make) {
+          // All raw spellings of the canonical make (Hyundai / HYUNDAI / …).
+          const mv = await makeVariantsInFor(db, sch, `v.${qi(sch.vehicles.make)}`, explicit.vehicleBrand);
+          conds.push(mv.sql);
+          cp.push(...mv.params);
+        }
         if (conds.length) {
           const vid = sch.vehicles.id || 'rowid';
           vParts.push(`EXISTS (SELECT 1 FROM compat c JOIN vehicles v ON v.${qi(vid)} = c.${qi(sch.compat.vehicle as string)} WHERE c.${qi(sch.compat.part as string)} = parts.${qi(sch.col.id as string)} AND (${conds.join(' AND ')}))`);
@@ -1161,9 +1360,10 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       let knownMake = false;
       if (explicit.vehicleBrand && sch.vehicles.exists && sch.vehicles.make) {
         try {
+          const mv = await makeVariantsInFor(db, sch, qi(sch.vehicles.make), explicit.vehicleBrand);
           const hit = await db.getFirstAsync<{ x: number }>(
-            `SELECT 1 AS x FROM vehicles WHERE ${qi(sch.vehicles.make)} = ? COLLATE NOCASE LIMIT 1`,
-            [explicit.vehicleBrand],
+            `SELECT 1 AS x FROM vehicles WHERE ${mv.sql} LIMIT 1`,
+            mv.params,
           );
           knownMake = !!hit;
         } catch { knownMake = false; }
@@ -1234,7 +1434,40 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       if (page) return page;
     }
 
+    // ── v1.2.8 TIERED, INDEX-DRIVEN SEARCH (200k catalogue) ────────────────
+    // Before touching FTS/LIKE, try the B-tree tiers: exact code → code prefix
+    // → normalised name prefix → name token. Each is an indexed RANGE (see
+    // buildTierQueries) so a typed code, a half-typed code and a word search
+    // all answer without scanning 202k rows. Tiers are evaluated in order and
+    // the resulting rank map is what the page ordering uses, so an exact hit
+    // can never be pushed below a fuzzy one.
     let rows: RawPartRow[] = [];
+    const tierRank = new Map<string, number>();
+    const codeText = normCodeJs((query || '').trim());
+    if ((query || '').trim().length >= 2) {
+      try {
+        const tiers = buildTierQueries(sch, query, partSelectList(sch), CANDIDATE_CAP);
+        const tierRows: Array<{ tier: number; ids: string[] }> = [];
+        const seenRow = new Set<string>();
+        const idCol = sch.col.id ? qi(sch.col.id) : 'rowid';
+        for (const t of tiers) {
+          if (tierRows.length && t.tier >= 3 && tierRows.some((r) => r.ids.length >= CANDIDATE_CAP)) break;
+          try {
+            const tr = await db.getAllAsync<RawPartRow>(t.sql, t.params);
+            const ids: string[] = [];
+            for (const r of tr || []) {
+              const id = asStr(r.id) || asStr(r[idCol as keyof RawPartRow] as unknown);
+              if (!id) continue;
+              ids.push(id);
+              if (!seenRow.has(id) && rows.length < CANDIDATE_CAP) { rows.push(r); seenRow.add(id); }
+            }
+            if (ids.length) tierRows.push({ tier: t.tier, ids });
+          } catch { /* a tier that fails just does not contribute */ }
+        }
+        for (const [id, tier] of tierRankMap(tierRows)) tierRank.set(id, tier);
+      } catch { /* tiered search is best-effort; the FTS/LIKE path still runs */ }
+    }
+
     const ftsQuery = sch.hasFts ? buildFtsQuery(parsed) : '';
     if (sch.hasFts && ftsQuery) {
       const ftsJoin = sch.ftsIdColumn
@@ -1243,9 +1476,20 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       const sql = `SELECT ${partSelectList(sch)} FROM parts_fts JOIN parts ON ${ftsJoin}` +
         ` WHERE parts_fts MATCH ?${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY rank LIMIT ${CANDIDATE_CAP}`;
       try {
-        rows = await db.getAllAsync<RawPartRow>(sql, [ftsQuery, ...params]);
+        const ftsRows = await db.getAllAsync<RawPartRow>(sql, [ftsQuery, ...params]);
+        // Keep the tiered rows first (exact code hits must never be displaced),
+        // then append FTS rows that the tiers did not already return.
+        if (rows.length) {
+          const seen = new Set(rows.map((r) => asStr(r.id)));
+          for (const r of ftsRows || []) {
+            const id = asStr(r.id);
+            if (id && !seen.has(id) && rows.length < CANDIDATE_CAP) { rows.push(r); seen.add(id); }
+          }
+        } else {
+          rows = ftsRows || [];
+        }
       } catch {
-        rows = [];
+        if (!rows.length) rows = [];
       }
     }
     if (!rows.length) {
@@ -1257,7 +1501,8 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       // ~24.7% of parts, so a "Swift pad" query MUST be able to match a pad
       // whose vehicle is written in its fitment text and nowhere else.
       const searchCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode, sch.col.hindiAlias, sch.col.fitmentText].filter(Boolean) as string[];
-      const tokens = parsed.partTokens.length ? parsed.partTokens : tokenizeText(query);
+      // Bounded token count: three words is what a counter query ever needs.
+      const tokens = (parsed.partTokens.length ? parsed.partTokens : tokenizeText(query)).slice(0, 4);
       for (const t of tokens) {
         if (searchCols.length) {
           likeWhere.push(`(${searchCols.map((c) => `${qi(c)} LIKE ?`).join(' OR ')})`);
@@ -1281,7 +1526,7 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
       const poolClauses: string[] = [];
       const poolParams: unknown[] = [];
       const poolCols = [sch.col.name, sch.col.brand, sch.col.oem, sch.col.partNumber, sch.col.barcode, sch.col.fitmentText].filter(Boolean) as string[];
-      for (const t of parsed.partTokens) {
+      for (const t of parsed.partTokens.slice(0, 3)) {
         if (t.length < 3 || !poolCols.length) continue;
         poolClauses.push(`(${poolCols.map((c) => `${qi(c)} LIKE ?`).join(' OR ')})`);
         poolCols.forEach(() => poolParams.push(`%${t}%`));
@@ -1344,6 +1589,17 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     let ranked = rankCatalogueParts(parsed, parts, { exactCode, inStockKeys: opts.inStockKeys, vehicleModel: filters.model || parsed.vehicleModel, vehicleMake: filters.vehicleBrand || parsed.vehicleMake });
     // Browse mode (filters only, no text): ranking has nothing to score —
     // return the filtered rows as-is instead of an empty result.
+    // Tier hits must survive ranking: when SQL found rows by an indexed tier the
+    // ranker cannot score (a half-typed code, for example), show them in tier
+    // order instead of dropping the page.
+    if (!ranked.length && parts.length && tierRank.size) {
+      ranked = parts.map((part) => ({
+        part,
+        score: 1,
+        reasons: whyMatchedReasons({ prefixCode: tierRank.get(part.id) === 1 || tierRank.get(part.id) === 2 ? codeText : undefined }),
+        inStockLabel: opts.inStockKeys && [part.oem, part.partNumber, part.barcode].map(normalizePartCode).some((k) => k && opts.inStockKeys!.has(k)) ? 'In stock' : null,
+      }));
+    }
     if (!parsed.partTokens.length && !exactCode && !ranked.length && parts.length) {
       ranked = parts.map((part) => ({
         part,
@@ -1397,6 +1653,14 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     // remaining work — embedding rerank + shop-price annotation — on that page
     // only. Previously the rerank hook and the annotation loop ran over the
     // whole 400-row candidate pool on every keystroke.
+    // Tier ordering (exact code > code prefix > name prefix > token > fuzzy):
+    // a stable sort on the tier the row actually came from, so the page order
+    // is the documented protocol even when several tiers matched one row.
+    if (tierRank.size) {
+      const withTier = ranked.map((r, i) => ({ r, i, tier: tierRank.get(r.part.id) ?? 9 }));
+      withTier.sort((a, b) => a.tier - b.tier || a.i - b.i);
+      ranked = withTier.map((x) => x.r);
+    }
     let pageItems: ScoredPart[] = ranked.slice(offset, offset + limit);
     // Feature 6 rerank hook (best-effort): embeddings reorder only within
     // Search v2 buckets; any failure keeps the Search v2 order.
@@ -1409,6 +1673,17 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
     // price in every UI that shows both).
     if (opts.inventoryByCode && opts.inventoryByCode.size) {
       for (const r of pageItems) {
+        // v1.2.8: every row explains itself from the ACTUAL match. `reasons` is
+        // always an array (audit regression: a row without reasons crashed the
+        // list) and the tier that produced the row is stated plainly.
+        const tier = tierRank.get(r.part.id);
+        r.reasons = whyMatchedReasons({
+          exactCode: tier === 1 ? codeText : undefined,
+          prefixCode: tier === 2 ? codeText : undefined,
+          nameToken: tier === 4 ? (query || '').trim().split(/\s+/).find((t) => t.length >= 3) : undefined,
+          category: tier === 3 ? r.part.category || undefined : undefined,
+          existing: Array.isArray(r.reasons) ? r.reasons : [],
+        });
         const codes = [r.part.oem, r.part.partNumber, r.part.barcode].map(normalizePartCode).filter(Boolean);
         for (const c of codes) {
           const hit = opts.inventoryByCode.get(c);
@@ -1437,6 +1712,8 @@ export async function searchCatalogueSemantic(query: string, opts: CatalogueSear
 }
 
 let catRawCache: Map<string, string[]> | null = null;
+/** Hard cap on distinct raw spellings read for the canonical-category map. */
+export const CATEGORY_SPELLING_CAP = 400;
 
 /** Raw category spellings per canonical bucket (cached; cleared on swap). */
 async function rawCategoriesByCanonical(db: CatalogueDbLike, sch: SchemaMap): Promise<Map<string, string[]>> {
@@ -1446,7 +1723,9 @@ async function rawCategoriesByCanonical(db: CatalogueDbLike, sch: SchemaMap): Pr
   try {
     const col = qi(sch.col.category);
     const rows = await db.getAllAsync<{ v: string | null }>(
-      `SELECT DISTINCT ${col} AS v FROM parts WHERE ${col} IS NOT NULL AND ${col} <> ''`,
+      // Bounded: a merged 202k catalogue has a few hundred distinct category
+      // spellings at most; the cap keeps this off the "unbounded read" path.
+      `SELECT DISTINCT ${col} AS v FROM parts WHERE ${col} IS NOT NULL AND ${col} <> '' LIMIT ${CATEGORY_SPELLING_CAP}`,
     );
     for (const r of rows || []) {
       const raw = asStr(r.v);
@@ -1649,6 +1928,39 @@ export function clearBrowseCache(): void {
   browseCache = null;
 }
 
+/**
+ * v1.2.8: a canonical make must match every raw spelling the six merged feeds
+ * use ("Hyundai", "HYUNDAI", "Hyundai Motor India"). The static alias table is
+ * extended with the RAW spellings that actually exist in this catalogue (taken
+ * from the fingerprint-keyed counts cache, so it is free after the first open),
+ * giving an exact parameterised `IN (…)` list — no LIKE scan, no over-matching.
+ */
+function makeVariantsIn(colExpr: string, make: string): { sql: string; params: string[] } {
+  const list = (makeSqlVariants(make).length ? makeSqlVariants(make) : [make]).filter(Boolean);
+  // COLLATE goes on the COLUMN, not after the IN list (SQLite syntax).
+  return { sql: `${colExpr} COLLATE NOCASE IN (${list.map(() => '?').join(',')})`, params: list };
+}
+
+/** Same as makeVariantsIn, but covers the raw spellings present in THIS DB. */
+async function makeVariantsInFor(
+  db: CatalogueDbLike,
+  sch: SchemaMap,
+  colExpr: string,
+  make: string,
+): Promise<{ sql: string; params: string[] }> {
+  const base = makeVariantsIn(colExpr, make).params;
+  const merged = [...base];
+  try {
+    const counts = getCountsSnapshot().counts || await getCatalogueCounts(db, sch, {
+      canonCategory: canonicalCategory, canonBrand: canonicalBrand, canonMake: canonicalMake,
+    });
+    const canon = canonicalMake(make);
+    const raw = counts && counts.makeSpellings ? counts.makeSpellings[canon] || [] : [];
+    for (const r of raw) if (r && !merged.includes(r)) merged.push(r);
+  } catch { /* static variants still work */ }
+  return { sql: `${colExpr} COLLATE NOCASE IN (${merged.map(() => '?').join(',')})`, params: merged };
+}
+
 async function cascadeReady(): Promise<{ db: CatalogueDbLike; sch: SchemaMap } | null> {
   const opened = await openCatalogueDb();
   if (!opened) return null;
@@ -1664,6 +1976,17 @@ export async function getBrowseMakes(): Promise<BrowseOption[]> {
   if (hit) return hit;
   const opened = await cascadeReady();
   if (!opened) return [];
+  // v1.2.8: the picker opens instantly from the fingerprint-keyed counts cache
+  // (computed once, in the background, on first open) instead of re-running the
+  // compat→vehicles GROUP BY over 85,959 rows on every open.
+  try {
+    const cached = await getCatalogueCounts(opened.db, opened.sch, {
+      canonCategory: canonicalCategory, canonBrand: canonicalBrand, canonMake: canonicalMake,
+    });
+    if (cached && cached.makes && cached.makes.length) {
+      return browseStore(key, sortOptions(pruneEmpty(cached.makes.map((m) => ({ value: m.value, count: m.count })))));
+    }
+  } catch { /* fall through to the live query */ }
   const { db, sch } = opened;
   const makeCol = qi(sch.vehicles.make as string);
   const partCol = qi(sch.compat.part as string);
@@ -1674,7 +1997,15 @@ export async function getBrowseMakes(): Promise<BrowseOption[]> {
       + `FROM vehicles v JOIN compat c ON c.${vehCol} = v.${qi(sch.vehicles.id || 'id')} `
       + `WHERE v.${makeCol} IS NOT NULL AND TRIM(v.${makeCol}) <> '' GROUP BY v.${makeCol}`,
     );
-    return browseStore(key, sortOptions(pruneEmpty((rows || []).map((r) => ({ value: asStr(r.value), count: Number(r.n) || 0 })))));
+    // Fold every raw spelling into its canonical make (one chip per real make).
+    const folded = new Map<string, number>();
+    for (const r of rows || []) {
+      const raw = asStr(r.value);
+      if (!raw) continue;
+      const c = canonicalMake(raw) || raw;
+      folded.set(c, (folded.get(c) || 0) + (Number(r.n) || 0));
+    }
+    return browseStore(key, sortOptions(pruneEmpty([...folded.entries()].map(([value, count]) => ({ value, count })))));
   } catch {
     return [];
   }
@@ -1690,6 +2021,19 @@ export async function getBrowseModels(make: string, year?: number): Promise<Brow
   if (hit) return hit;
   const opened = await cascadeReady();
   if (!opened) return [];
+  // v1.2.8: an unfiltered model list comes straight from the counts cache.
+  if (yr === null) {
+    try {
+      const cached = await getCatalogueCounts(opened.db, opened.sch, {
+        canonCategory: canonicalCategory, canonBrand: canonicalBrand, canonMake: canonicalMake,
+      });
+      const canon = canonicalMake(m);
+      const models = cached && cached.modelsByMake ? cached.modelsByMake[canon] || cached.modelsByMake[m] : null;
+      if (models && models.length) {
+        return browseStore(key, sortOptions(pruneEmpty(models.map((x) => ({ value: x.value, count: x.count })))));
+      }
+    } catch { /* fall through to the live query */ }
+  }
   const { db, sch } = opened;
   const makeCol = qi(sch.vehicles.make as string);
   const modelCol = qi(sch.vehicles.model as string);
@@ -1700,11 +2044,12 @@ export async function getBrowseModels(make: string, year?: number): Promise<Brow
       + `AND (v.${qi(sch.vehicles.yearTo)} IS NULL OR v.${qi(sch.vehicles.yearTo)} = 0 OR v.${qi(sch.vehicles.yearTo)} >= ?)))`
     : '';
   try {
+    const mv = await makeVariantsInFor(db, sch, `v.${makeCol}`, m);
     const sql = `SELECT v.${modelCol} AS value, COUNT(DISTINCT c.${partCol}) AS n `
       + `FROM vehicles v JOIN compat c ON c.${vehCol} = v.${qi(sch.vehicles.id || 'id')} `
-      + `WHERE v.${makeCol} = ? AND v.${modelCol} IS NOT NULL AND TRIM(v.${modelCol}) <> ''${datePred} `
+      + `WHERE ${mv.sql} AND v.${modelCol} IS NOT NULL AND TRIM(v.${modelCol}) <> ''${datePred} `
       + `GROUP BY v.${modelCol}`;
-    const params: Array<string | number | null> = datePred ? [m, yr, yr, yr] : [m];
+    const params: Array<string | number | null> = datePred ? [...mv.params, yr, yr, yr] : [...mv.params];
     const rows = await db.getAllAsync<{ value: string | null; n: number }>(sql, params);
     return browseStore(key, sortOptions(pruneEmpty((rows || []).map((r) => ({ value: asStr(r.value), count: Number(r.n) || 0 })))));
   } catch {
@@ -1732,11 +2077,12 @@ export async function getBrowseYears(make: string, model?: string): Promise<Brow
   const partCol = qi(sch.compat.part as string);
   const vehCol = qi(sch.compat.vehicle as string);
   try {
+    const mv = await makeVariantsInFor(db, sch, `v.${makeCol}`, m);
     const sql = `SELECT v.${yf} AS f, v.${yt} AS t FROM vehicles v `
-      + `WHERE v.${makeCol} = ?${md ? ` AND v.${modelCol} = ?` : ''} `
+      + `WHERE ${mv.sql}${md ? ` AND v.${modelCol} = ?` : ''} `
       + `AND EXISTS (SELECT 1 FROM compat c WHERE c.${vehCol} = v.${qi(sch.vehicles.id || 'id')}) `
       + `AND v.${yf} IS NOT NULL AND v.${yt} IS NOT NULL AND v.${yf} > 0 AND v.${yt} >= v.${yf} `;
-    const rows = await db.getAllAsync<{ f: number; t: number }>(sql, md ? [m, md] : [m]);
+    const rows = await db.getAllAsync<{ f: number; t: number }>(sql, md ? [...mv.params, md] : [...mv.params]);
     const years = expandYearRanges((rows || []).map((r) => ({ from: Number(r.f), to: Number(r.t) })));
     return browseStore(key, years.map((y) => ({ value: String(y), count: 0 })));
   } catch {
@@ -1767,7 +2113,12 @@ export async function getBrowseCategories(sel: BrowseSelection = {}): Promise<Br
   const where: string[] = [];
   const params: Array<string | number> = [];
   if (datePred) { params.push(yr as number, yr as number); }
-  if (make) { where.push(`v.${qi(sch.vehicles.make as string)} = ?`); params.push(make); }
+  if (make) {
+    // Every raw spelling of the canonical make (merged feeds).
+    const mv = await makeVariantsInFor(db, sch, `v.${qi(sch.vehicles.make as string)}`, make);
+    where.push(mv.sql);
+    params.push(...mv.params);
+  }
   if (model) { where.push(`v.${qi(sch.vehicles.model as string)} = ?`); params.push(model); }
   const sql = `SELECT p.${qi(catCol)} AS value, COUNT(DISTINCT p.${partIdCol}) AS n `
     + `FROM parts p JOIN compat c ON c.${partCol} = p.${partIdCol} `
@@ -1812,11 +2163,17 @@ export async function getCatalogueFacets(): Promise<CatalogueFacets> {
   // Keyed by bundle marker + row count so a swapped asset recomputes.
   try {
     const st0 = getCatalogueStatus();
-    if (st0.marker) {
+    const openedForFp = st0.stage === 'ready' ? await openCatalogueDb() : null;
+    const fp = openedForFp ? await catalogueFingerprint(openedForFp.db, openedForFp.schema).catch(() => '') : '';
+    if (fp || st0.marker) {
       const saved = await getSetting(FACETS_PERSIST_KEY, '').catch(() => '');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && parsed.marker === st0.marker && parsed.count === st0.count && parsed.facets) {
+        // v1.2.8: the persisted facets are keyed by the CONTENT fingerprint, so
+        // injecting a different catalogue (same file marker, different rows)
+        // can never restore the old chips/counts.
+        const fpOk = fp ? parsed && parsed.fp === fp : parsed && parsed.marker === st0.marker && parsed.count === st0.count;
+        if (parsed && fpOk && parsed.facets) {
           facetsCache = parsed.facets as CatalogueFacets;
           return facetsCache;
         }
@@ -1904,8 +2261,9 @@ export async function getCatalogueFacets(): Promise<CatalogueFacets> {
   facetsCache = out;
   try {
     const st1 = getCatalogueStatus();
-    if (st1.marker) {
-      await setSetting(FACETS_PERSIST_KEY, JSON.stringify({ marker: st1.marker, count: st1.count, facets: out })).catch(() => undefined);
+    const fp1 = await catalogueFingerprint(db, sch).catch(() => '');
+    if (fp1 || st1.marker) {
+      await setSetting(FACETS_PERSIST_KEY, JSON.stringify({ marker: st1.marker, count: st1.count, fp: fp1, facets: out })).catch(() => undefined);
     }
   } catch { /* in-memory cache still serves this session */ }
   return out;
@@ -1962,6 +2320,18 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
     if (!rows || !rows.length) return null;
     const part = mapPartRow(rows[0]);
 
+    // v1.2.8: total fitment count for THIS part (one indexed COUNT), shown as
+    // "12 of 340 fitments" so a capped list never pretends to be complete.
+    let compatTotal = 0;
+    if (sch.compat.exists && sch.compat.part) {
+      try {
+        const crow = await db.getFirstAsync<{ n?: number }>(
+          `SELECT COUNT(*) AS n FROM compat WHERE ${qi(sch.compat.part)} = ? LIMIT 1`, [partId],
+        );
+        compatTotal = Math.max(0, Number(crow?.n || 0));
+      } catch { compatTotal = 0; }
+    }
+    detailCompatTotal = compatTotal;
     // Fitment rows (bounded): a part with 500 compat rows renders 20 and says so.
     if (sch.compat.exists && sch.compat.part && sch.compat.vehicle && sch.vehicles.exists) {
       const vid = sch.vehicles.id || 'rowid';
@@ -1974,13 +2344,25 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
            WHERE c.${qi(sch.compat.part)} = ? ORDER BY 1, 2 LIMIT ${DETAIL_COMPAT_LIMIT}`,
           [partId],
         );
-        part.compat = (crows || []).map((r) => ({
-          make: asStr(r.make), model: asStr(r.model),
-          year: asStr(r.year) || asStr(r.cyear),
-          engine: asStr(r.engine), fuel: asStr(r.fuel),
-          yearFrom: asStr(r.year_from) || asStr(r.cyear_from) || undefined,
-          yearTo: asStr(r.year_to) || asStr(r.cyear_to) || undefined,
-        }));
+        // Dedupe identical fitments (the six merged feeds repeat them) while
+        // keeping the richest engine/fuel value for each make·model·years.
+        const seenFit = new Set<string>();
+        const deduped: CompatRow[] = [];
+        for (const r of crows || []) {
+          const row: CompatRow = {
+            make: asStr(r.make), model: asStr(r.model),
+            year: asStr(r.year) || asStr(r.cyear),
+            engine: asStr(r.engine), fuel: asStr(r.fuel),
+            yearFrom: asStr(r.year_from) || asStr(r.cyear_from) || undefined,
+            yearTo: asStr(r.year_to) || asStr(r.cyear_to) || undefined,
+          };
+          const key = `${row.make}|${row.model}|${compatYearLabel(row)}`;
+          const k = key.toLowerCase().replace(/[^a-z0-9|]+/g, '');
+          if (seenFit.has(k)) continue;
+          seenFit.add(k);
+          deduped.push(row);
+        }
+        part.compat = deduped;
         for (const c of part.compat) {
           if (c.model && !part.fitModels.includes(c.model)) part.fitModels.push(c.model);
           if (c.make && !part.fitMakes.includes(c.make)) part.fitMakes.push(c.make);
@@ -1999,6 +2381,62 @@ export async function getCataloguePartDetail(id: string): Promise<CatalogueDetai
  * (after the detail paints). Bounded: ≤20 same-category rows + ≤8 same-OEM
  * rows, merged and sliced to DETAIL_RELATED_LIMIT (12).
  */
+/** Fitment row total for the part opened last (honest "n of N"). */
+let detailCompatTotal = 0;
+export function getLastDetailCompatTotal(): number { return detailCompatTotal; }
+
+/**
+ * Detail compatibility MERGED across every merged source and grouped
+ * make → model → years, deduped, sorted, capped — two bounded queries for a
+ * part that may have thousands of compat rows:
+ *   1. `COUNT(*)` for the honest total,
+ *   2. one grouped `GROUP BY make, model` read (composite index) capped by SQL.
+ * Nothing here loads 85,959 compat rows into JS.
+ */
+export async function getCatalogueCompatibilityGrouped(
+  id: string,
+  opts: { maxGroups?: number; maxModels?: number } = {},
+): Promise<GroupedCompat & { total: number }> {
+  const empty: GroupedCompat & { total: number } = { groups: [], shown: 0, hiddenGroups: 0, hiddenModels: 0, total: 0 };
+  const partId = (id || '').trim();
+  if (!partId) return empty;
+  const opened = await openCatalogueDb();
+  if (!opened) return empty;
+  const { db } = opened;
+  const sch = opened.schema;
+  if (!sch.compat.exists || !sch.compat.part || !sch.compat.vehicle || !sch.vehicles.exists) return empty;
+  try {
+    const cp = qi(sch.compat.part);
+    const vid = sch.vehicles.id || 'rowid';
+    const mk = sch.vehicles.make ? `v.${qi(sch.vehicles.make)}` : "''";
+    const md = sch.vehicles.model ? `v.${qi(sch.vehicles.model)}` : "''";
+    const yf = sch.vehicles.yearFrom ? `v.${qi(sch.vehicles.yearFrom)}` : (sch.compat.yearFrom ? `c.${qi(sch.compat.yearFrom)}` : "''");
+    const yt = sch.vehicles.yearTo ? `v.${qi(sch.vehicles.yearTo)}` : (sch.compat.yearTo ? `c.${qi(sch.compat.yearTo)}` : "''");
+    const yr = sch.vehicles.year ? `v.${qi(sch.vehicles.year)}` : "''";
+    const totalRow = await db.getFirstAsync<{ n?: number }>(`SELECT COUNT(*) AS n FROM compat WHERE ${cp} = ? LIMIT 1`, [partId]);
+    const total = Math.max(0, Number(totalRow?.n || 0));
+    if (!total) return { ...empty, total: 0 };
+    const rows = await db.getAllAsync<{ make: string | null; model: string | null; year: string | null; yf: string | null; yt: string | null; n: number }>(
+      `SELECT ${mk} AS make, ${md} AS model, ${yr} AS year, ${yf} AS yf, ${yt} AS yt, COUNT(*) AS n `
+      + `FROM compat c JOIN vehicles v ON v.${qi(vid)} = c.${qi(sch.compat.vehicle)} `
+      + `WHERE c.${cp} = ? GROUP BY ${mk}, ${md}, ${yr}, ${yf}, ${yt} `
+      + `ORDER BY make COLLATE NOCASE, model COLLATE NOCASE LIMIT 200`,
+      [partId],
+    );
+    const compatRows: CompatRow[] = (rows || []).map((r) => ({
+      make: asStr(r.make), model: asStr(r.model), year: asStr(r.year),
+      engine: '', fuel: '',
+      yearFrom: asStr(r.yf) || undefined, yearTo: asStr(r.yt) || undefined,
+    }));
+    const grouped = groupCompatibility(compatRows, {
+      maxGroups: opts.maxGroups ?? 8, maxModels: opts.maxModels ?? 6, canonMake: canonicalMake,
+    });
+    return { ...grouped, total };
+  } catch {
+    return empty;
+  }
+}
+
 export async function getCataloguePartRelated(id: string, limit: number = DETAIL_RELATED_LIMIT): Promise<CatalogueSimilar[]> {
   const partId = (id || '').trim();
   const cap = Math.max(1, Math.min(DETAIL_RELATED_LIMIT, Math.floor(Number(limit) || DETAIL_RELATED_LIMIT)));

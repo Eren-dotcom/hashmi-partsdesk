@@ -673,7 +673,7 @@ console.log('== Phone-fix regressions: price resolver (Bug 4) + candidate dedupe
   const codeOnly = { source: 'Scanned code', gtin: '8901234567890' };
   const codeBatch = { source: 'Scanned code', batch: 'B-77' };
   const codeNamed = { source: 'Scanned code', name: 'QR Bundle Name', gtin: '8901234567890' };
-  const webNamed = { source: 'DuckDuckGo', name: 'Web Part' };
+  const webNamed = { source: 'Web link (manual)', name: 'Web Part' };
   ok(dd([cat, codeOnly]).length === 1 && dd([cat, codeOnly])[0] === cat, 'Bug7 catalogue match + code-only -> code-only suppressed');
   ok(dd([catSaved, codeBatch]).length === 1, 'Bug7 saved-catalog match + code-only(batch) -> suppressed');
   ok(dd([codeOnly]).length === 1, 'Bug7 code-only alone -> KEPT (genuinely no catalogue match)');

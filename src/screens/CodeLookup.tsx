@@ -27,8 +27,8 @@ const STEP_LABELS: Record<StepKey, string> = {
   payload: 'Code payload (QR / GS1)',
   openfoodfacts: 'Open Products Facts',
   upcitemdb: 'UPCitemdb (free plan)',
-  opengtin: 'OpenGTIN',
-  web: 'Web search (DuckDuckGo)',
+  opengtin: 'No free source left',
+  web: 'Web links (browser, manual)',
 };
 const STEP_ORDER: StepKey[] = ['local', 'catalogue', 'catalog', 'cache', 'payload', 'openfoodfacts', 'upcitemdb', 'opengtin', 'web'];
 const pendingSteps = (): LookupStepResult[] => STEP_ORDER.map((step) => ({ step, status: 'pending' }));

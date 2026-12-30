@@ -519,7 +519,7 @@ export function SettingsScreen() {
         {/* Barcode lookups — free keyless APIs (app-configured), cache, queue */}
         <Section title="BARCODE LOOKUP APIs">
           <Text style={{ fontFamily: F.body, fontSize: 12, color: COLORS.muted }}>
-            No key needed: Hashmi looks codes up with completely free, keyless APIs built into the app — Open Products Facts first, then the UPCitemdb free plan, then OpenGTIN's public test id (DuckDuckGo summaries last). Your inventory and the offline catalogue are always checked first, online only runs on a miss, and results are paced + cached on this device. If a free limit is reached you get an honest message and can retry or type details manually.
+            No key needed: Hashmi looks codes up offline first — your inventory, then the offline catalogue — and only on a miss asks two completely free, keyless APIs (Open Products Facts, then the UPCitemdb free plan), both live-tested on 30 Dec 2026. Results are paced below each free limit and cached on this device. If nothing is found, or a limit is hit, you get an honest message with web links and a manual entry form — nothing is stored until you confirm it in Review.
           </Text>
           <LookupCacheStatus tick={queueTick} />
           <View style={{ flexDirection: 'row', gap: 8 }}>

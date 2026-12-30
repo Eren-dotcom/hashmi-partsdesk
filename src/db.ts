@@ -2223,7 +2223,7 @@ export async function exportAllData(): Promise<Record<string, any>> {
   return {
     app: 'Hashmi',
     format: 'hashmi-backup-v1',
-    version: '1.2.7',
+    version: '1.2.9',
     exportedAt: Date.now(),
     tables,
     settings,

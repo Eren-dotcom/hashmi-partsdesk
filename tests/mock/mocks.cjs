@@ -18,6 +18,7 @@ const io = {
   alerts: [],
   links: [],            // Linking.openURL / expo-sharing / sms / whatsapp / upi
   shares: [],
+  clipboard: [],        // v1.2.8 (item G): expo-clipboard setStringAsync values
   prints: [],
   files: new Map(),     // path -> content (fake filesystem)
   permissions: {},      // name -> 'granted' | 'denied' | 'blocked'
@@ -25,11 +26,12 @@ const io = {
   cameraPermission: 'granted',
   mlkitLinked: true,
   fetches: [],
+  fetchResponses: [],   // canned {status, body, headers} queue for the online steps
   reset() {
     this.navigations = []; this.toasts = []; this.alerts = []; this.links = [];
-    this.shares = []; this.prints = []; this.files = new Map();
+    this.shares = []; this.prints = []; this.files = new Map(); this.clipboard = []; this.clipboardFails = false;
     this.permissions = {}; this.pickerResult = null; this.cameraPermission = 'granted';
-    this.fetches = []; this.servicesCalls = []; this.mlkitLinked = true;
+    this.fetches = []; this.fetchResponses = []; this.servicesCalls = []; this.mlkitLinked = true;
   },
 };
 
@@ -368,6 +370,17 @@ const MOCKS = {
   'expo-status-bar': { StatusBar: HOST('StatusBar'), setStatusBarStyle: statusBar.setStatusBarStyle },
   'expo-splash-screen': splash,
   'expo-haptics': haptics,
+  // v1.2.8 (item G): tap-to-copy. Records every copied value so a test can
+  // assert the EXACT string that reached the clipboard. `io.clipboardFails`
+  // simulates a device where the copy refuses (the app must say so honestly).
+  'expo-clipboard': {
+    setStringAsync: async (value) => {
+      if (io.clipboardFails) throw new Error('clipboard unavailable');
+      io.clipboard.push(String(value));
+      return true;
+    },
+    getStringAsync: async () => io.clipboard[io.clipboard.length - 1] || '',
+  },
   'expo-font': { loadAsync: async () => {}, isLoaded: () => true, useFonts: () => [true, null] },
   'expo-secure-store': {
     getItemAsync: async (k) => io.files.get(`secure:${k}`) || null,
@@ -393,6 +406,21 @@ function install() {
   if (!realFetch) realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) => {
     io.fetches.push({ url: String(url), method: (opts && opts.method) || 'GET' });
+    // v1.2.8 (item F): a test may enqueue canned responses so the barcode/QR
+    // waterfall can be driven through hit / miss / rate-limit without ever
+    // touching the network. Anything not enqueued still fails as offline.
+    if (io.fetchResponses.length) {
+      const next = io.fetchResponses.shift();
+      const status = next.status === undefined ? 200 : next.status;
+      const body = next.body === undefined ? '' : next.body;
+      return {
+        ok: status >= 200 && status < 300, status, statusText: next.statusText || `mock ${status}`,
+        headers: { get: (k) => (next.headers ? next.headers[k] || next.headers[String(k).toLowerCase()] || null : null) },
+        json: async () => { try { return JSON.parse(body); } catch { return {}; } },
+        text: async () => body,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    }
     return {
       ok: false, status: 0, statusText: 'offline (mock harness)',
       headers: { get: () => null },

@@ -102,6 +102,54 @@ export function planLoadMore(state: LoadMoreState): LoadMorePlan {
   return { action: 'replace', nextOffset, heldAfter, reason: `window cap ${cap} reached — replacing the window from row ${nextOffset + 1}` };
 }
 
+/**
+ * v1.2.8: end-of-list guard. `onEndReached` is notorious for firing several
+ * times in one scroll, during a load, or with a stale filter set (the user
+ * changed the vehicle mid-fling). Every one of those would either duplicate a
+ * page or append the wrong list, so the decision is made here, purely:
+ *
+ *   * ignore while a page is loading                     (double-fire)
+ *   * ignore a second fire < MIN_END_REACHED_GAP_MS later (momentum burst)
+ *   * ignore when the filters changed after this page loaded (stale list)
+ *   * ignore when the list is already complete            (no wasted query)
+ *   * ignore when the caller reports it is far from the end
+ */
+export const MIN_END_REACHED_GAP_MS = 250;
+
+export interface EndReachedInput {
+  loading?: boolean;
+  shown: number;
+  total: number;
+  /** Incremented whenever query/filters change. */
+  filtersVersion?: number;
+  /** The version the currently-shown page was loaded with. */
+  loadedFiltersVersion?: number;
+  lastFireAt?: number;
+  now?: number;
+  distanceFromEnd?: number;
+  threshold?: number;
+}
+
+export function shouldLoadMoreOnEndReached(input: EndReachedInput): boolean {
+  if (!input) return false;
+  if (input.loading) return false;
+  const shown = Math.max(0, Math.floor(Number(input.shown) || 0));
+  const total = Math.max(0, Math.floor(Number(input.total) || 0));
+  if (total > 0 && shown >= total) return false;
+  if (input.filtersVersion !== undefined && input.loadedFiltersVersion !== undefined
+    && input.filtersVersion !== input.loadedFiltersVersion) return false;
+  const now = Number.isFinite(input.now as number) ? (input.now as number) : Date.now();
+  const last = Number(input.lastFireAt) || 0;
+  if (last && now - last < MIN_END_REACHED_GAP_MS) return false;
+  const dist = Number(input.distanceFromEnd);
+  const threshold = Number.isFinite(input.threshold as number) ? (input.threshold as number) : END_REACHED_THRESHOLD;
+  if (Number.isFinite(dist) && dist > threshold * 10) {
+    // distanceFromEnd is in pixels for RN; a huge value means "nowhere near".
+    if (dist > 1000) return false;
+  }
+  return true;
+}
+
 /** Merge one page into the window, de-duplicating by part id and hard-capping. */
 export function applyPage<T extends RowLike>(
   prev: WindowState<T>,

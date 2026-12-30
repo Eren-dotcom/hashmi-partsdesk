@@ -1599,7 +1599,7 @@
   },
   {
     "screen": "Billing",
-    "controlCount": 20,
+    "controlCount": 21,
     "controls": [
       {
         "label": "Change",
@@ -1634,7 +1634,13 @@
         "effects": []
       },
       {
-        "label": "control#5",
+        "label": "BP-1001 · ₹850 · 7 in stock",
+        "touched": false,
+        "nested": 0,
+        "effects": []
+      },
+      {
+        "label": "control#6",
         "touched": false,
         "nested": 0,
         "effects": []
@@ -1669,7 +1675,7 @@
         "result": "control disappeared on re-render"
       },
       {
-        "label": "control#12",
+        "label": "control#13",
         "result": "control disappeared on re-render"
       },
       {
@@ -1693,7 +1699,7 @@
         "result": "control disappeared on re-render"
       },
       {
-        "label": "control#18",
+        "label": "control#19",
         "result": "control disappeared on re-render"
       },
       {
@@ -3159,7 +3165,7 @@
   },
   {
     "screen": "CatalogueDetail",
-    "controlCount": 11,
+    "controlCount": 13,
     "controls": [
       {
         "label": "←",
@@ -3180,6 +3186,22 @@
         "touched": true,
         "nested": 1,
         "effects": []
+      },
+      {
+        "label": "Part no BP-1001 ⧉",
+        "touched": true,
+        "nested": 0,
+        "effects": [
+          "toast:Part number copied · BP-1001"
+        ]
+      },
+      {
+        "label": "OEM 55810-63J00 ⧉",
+        "touched": true,
+        "nested": 0,
+        "effects": [
+          "toast:OEM number copied · 55810-63J00"
+        ]
       },
       {
         "label": "＋ Add to Inventory →",
@@ -3342,7 +3364,7 @@
         "effects": []
       },
       {
-        "label": "TestMotors",
+        "label": "Testmotors",
         "touched": true,
         "nested": 3,
         "effects": []
@@ -3639,7 +3661,7 @@
         "effects": []
       },
       {
-        "label": "-2 Brake Pad Set Front Sold · BP-1001 · 30 Dec 2026 · 08:17 Sold HSH-0002 · by Hashmi → 5",
+        "label": "-2 Brake Pad Set Front Sold · BP-1001 · 30 Dec 2026 · 12:27 Sold HSH-0002 · by Hashmi → 5",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3647,7 +3669,7 @@
         ]
       },
       {
-        "label": "+ 1 Brake Pad Set Front Stock IN · BP-1001 · 30 Dec 2026 · 08:16 Stock in from part detail",
+        "label": "+ 1 Brake Pad Set Front Stock IN · BP-1001 · 30 Dec 2026 · 12:27 Stock in from part detail",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3655,7 +3677,7 @@
         ]
       },
       {
-        "label": "+ 2 Brake Pad Set Front Stock IN · BP-1001 · 30 Dec 2026 · 08:16 Stock in from part detail",
+        "label": "+ 2 Brake Pad Set Front Stock IN · BP-1001 · 30 Dec 2026 · 12:27 Stock in from part detail",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3663,7 +3685,7 @@
         ]
       },
       {
-        "label": "-1 Brake Pad Set Front Stock OUT · BP-1001 · 30 Dec 2026 · 08:16 Stock out from part detai",
+        "label": "-1 Brake Pad Set Front Stock OUT · BP-1001 · 30 Dec 2026 · 12:27 Stock out from part detai",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3671,7 +3693,7 @@
         ]
       },
       {
-        "label": "-1 Brake Pad Set Front Sold · BP-1001 · 30 Dec 2026 · 08:16 Sold HSH-0001 · by Owner → 5",
+        "label": "-1 Brake Pad Set Front Sold · BP-1001 · 30 Dec 2026 · 12:27 Sold HSH-0001 · by Owner → 5",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3679,7 +3701,7 @@
         ]
       },
       {
-        "label": "+ 2 Engine Oil 5W-30 Opening stock · OIL-1 · 30 Dec 2026 · 08:16 Opening stock · by Owner ",
+        "label": "+ 2 Engine Oil 5W-30 Opening stock · OIL-1 · 30 Dec 2026 · 12:27 Opening stock · by Owner ",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -3687,7 +3709,7 @@
         ]
       },
       {
-        "label": "+ 6 Brake Pad Set Front Opening stock · BP-1001 · 30 Dec 2026 · 08:16 Opening stock · by O",
+        "label": "+ 6 Brake Pad Set Front Opening stock · BP-1001 · 30 Dec 2026 · 12:27 Opening stock · by O",
         "touched": true,
         "nested": 0,
         "effects": [
@@ -4587,7 +4609,7 @@
         "effects": []
       },
       {
-        "label": "TestMotors · 1",
+        "label": "Testmotors · 1",
         "touched": true,
         "nested": 0,
         "effects": []

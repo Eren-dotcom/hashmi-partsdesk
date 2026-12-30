@@ -198,6 +198,94 @@ export function galleryImages(p: Partial<CataloguePart> | null | undefined): str
   return out.slice(0, MAX_DETAIL_IMAGES);
 }
 
+// ── compatibility merge / grouping (v1.2.8: 6 merged sources) ───────────────
+// The merged catalogue (Honda / Toyota / Maruti / Mahindra / Hyundai / Tata)
+// describes the same fitment up to six times: different case, different year
+// column, sometimes engine/fuel present, sometimes not. The detail screen must
+// show ONE line per real fitment, grouped make → model → years, with an honest
+// total — and it must never render thousands of rows on open.
+
+export interface CompatGroupModel { model: string; years: string; count: number }
+export interface CompatGroup { make: string; count: number; models: CompatGroupModel[] }
+export interface GroupedCompat {
+  groups: CompatGroup[];
+  /** Distinct fitments after dedupe. */
+  shown: number;
+  /** Groups held back by the cap (never silently dropped — the UI expands). */
+  hiddenGroups: number;
+  hiddenModels: number;
+}
+
+/** Case/punctuation-insensitive key for a make or model word. */
+function fitKey(v: unknown): string {
+  return String(v ?? '').toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, ' ').trim();
+}
+
+/** "2015-2020" · "2019" · "" — from the year columns or the year text. */
+export function compatYearLabel(row: { year?: unknown; yearFrom?: unknown; yearTo?: unknown }): string {
+  const f = String(row.yearFrom ?? '').trim();
+  const t = String(row.yearTo ?? '').trim();
+  if (f && t && f !== t) return `${f}-${t}`;
+  if (f || t) return f || t;
+  const text = String(row.year ?? '').trim();
+  return text;
+}
+
+/**
+ * Dedupe + group compatibility rows. Deterministic: makes and models are sorted
+ * by part count then alphabetically, years collapse to a range string.
+ * `maxGroups` / `maxModels` cap what is returned (the screen expands on tap).
+ */
+export function groupCompatibility(
+  rows: CompatRow[] | null | undefined,
+  opts: { maxGroups?: number; maxModels?: number; canonMake?: (raw: string) => string } = {},
+): GroupedCompat {
+  const maxGroups = Math.max(1, Math.min(50, Math.floor(opts.maxGroups ?? 8)));
+  const maxModels = Math.max(1, Math.min(50, Math.floor(opts.maxModels ?? 6)));
+  const canon = opts.canonMake || ((v: string) => String(v || '').trim());
+  const seen = new Set<string>();
+  const groups = new Map<string, { display: string; models: Map<string, { display: string; years: Set<string>; count: number }> }>();
+  let distinct = 0;
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r) continue;
+    const makeRaw = String(r.make || '').trim();
+    const modelRaw = String(r.model || '').trim();
+    const years = compatYearLabel(r);
+    const key = `${fitKey(makeRaw)}|${fitKey(modelRaw)}|${fitKey(years)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    distinct += 1;
+    const makeKey = fitKey(makeRaw) || fitKey(canon(makeRaw)) || 'unknown';
+    const g = groups.get(makeKey) || { display: canon(makeRaw) || makeRaw || 'Make not recorded', models: new Map() };
+    const modelKey = fitKey(modelRaw) || 'unspecified';
+    const m = g.models.get(modelKey) || { display: modelRaw || 'Model not recorded', years: new Set<string>(), count: 0 };
+    if (years) m.years.add(years);
+    m.count += 1;
+    g.models.set(modelKey, m);
+    groups.set(makeKey, g);
+  }
+  const all: CompatGroup[] = [...groups.values()].map((g) => {
+    const models: CompatGroupModel[] = [...g.models.values()]
+      .map((m) => ({ model: m.display, years: [...m.years].sort().join(', '), count: m.count }))
+      .sort((a, b) => b.count - a.count || a.model.localeCompare(b.model));
+    return {
+      make: g.display,
+      count: models.reduce((n, m) => n + m.count, 0),
+      models,
+    };
+  }).sort((a, b) => b.count - a.count || a.make.localeCompare(b.make));
+
+  let shown = 0;
+  let hiddenModels = 0;
+  for (const g of all) {
+    shown += Math.min(g.models.length, maxModels);
+    hiddenModels += Math.max(0, g.models.length - maxModels);
+  }
+  const capped = all.slice(0, maxGroups).map((g) => ({ ...g, models: g.models.slice(0, maxModels) }));
+  const hiddenGroups = Math.max(0, all.length - maxGroups);
+  return { groups: capped, shown: distinct, hiddenGroups, hiddenModels };
+}
+
 // ── compatibility paging ─────────────────────────────────────────────────────
 export const COMPAT_PAGE_SIZE = 20;
 export const COMPAT_PAGE_MAX = 40;

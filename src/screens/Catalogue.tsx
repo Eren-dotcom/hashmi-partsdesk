@@ -20,7 +20,7 @@ import {
 
   type CatalogueFacets,
 } from '../catalogue';
-import { getRecentSearches, popularSearchOrder, recentSearchOrder, recordSearch, type RecentSearchEntry } from '../recentSearches';
+import { clearRecentSearches, getRecentSearches, popularChips, popularSearchOrder, recentChips, recentSearchOrder, recordSearch, type RecentSearchEntry } from '../recentSearches';
 import {
   ALL_CATALOGUE_FILTER_KEYS, cataloguePartType, compatSummary, describeCatalogueEmptySearch, extractCatalogueTextFilters, isPlaceholderImageUrl, resolveCatalogueFilters, suggestQueryAlternatives,
   type AppliedCatalogueFilter, type CatalogueFilterKey, type CatalogueFilters, type CataloguePart, type ScoredPart,
@@ -35,12 +35,13 @@ import {
 import {
   applyPage, planLoadMore, windowLabel, isStaleResult, nextGeneration, dedupeById,
   ImageBudget, MAX_LIVE_IMAGES, MAX_WINDOW_ROWS, SEARCH_DEBOUNCE_MS, SEARCH_PAGE_SIZE,
-  END_REACHED_THRESHOLD, type WindowState,
+  END_REACHED_THRESHOLD, shouldLoadMoreOnEndReached, type WindowState,
 } from '../searchWindow';
 import { logLocalError } from '../errorLog';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { FITMENT_NOT_RECORDED } from '../catalogueTaxonomy';
 import { isSaved, getFavourites, getRecentlyViewed, toggleFavourite, clearFavourites, clearRecentlyViewed, type SavedPartRef } from '../localLists';
+import { copyAndDescribe, copyAccessibilityLabel, primaryCopyTarget } from '../copyCode';
 import { BrowseEntryRow, QuickChipsRow, SavedPartsPanel, VehicleBrowser } from './CatalogueBrowsePanel';
 
 // v1.2.5: one page is 30 rows and the screen holds at most MAX_WINDOW_ROWS
@@ -165,6 +166,11 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
   const genRef = useRef(0);
   // Guards duplicate/concurrent load-more (onEndReached can fire repeatedly).
   const loadingRef = useRef(false);
+  // v1.2.8 end-of-list guard state: a momentum burst or a filter change during
+  // the fling must never append a page from the previous list.
+  const endReachedAtRef = useRef(0);
+  const filtersVersionRef = useRef(0);
+  const loadedFiltersVersionRef = useRef(0);
   const lastRecordedRef = useRef('');
   // Restored session → do NOT re-run page 1 (that is what jumped the user back
   // to the top of a fresh list). One skipped load only.
@@ -350,6 +356,9 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
     const gen = nextGeneration(genRef.current);
     genRef.current = gen;
     loadingRef.current = true;
+    // The page is being requested with the CURRENT query/filter version; the
+    // end-of-list guard compares this to the live version before appending.
+    if (action === 'new') { loadedFiltersVersionRef.current = filtersVersionRef.current; }
     setPageError('');
     if (action === 'new') setLoading(true); else setLoadingMore(true);
     let offset = 0;
@@ -442,6 +451,9 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
   // New query / filters / catalogue readiness → fresh window from offset 0.
   useEffect(() => {
     if (!ready) return;
+    // Any change here invalidates the in-flight/queued list: bump the version
+    // so a momentum-scroll onEndReached from the previous query cannot append.
+    filtersVersionRef.current += 1;
     // v1.2.6: coming back from a part detail restores the exact list the user
     // left — the restored rows stay, no re-query, no jump to the top.
     if (skipFirstLoadRef.current && !params?.query) { skipFirstLoadRef.current = false; return; }
@@ -774,18 +786,30 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       {(searchFocused || !query.trim()) && recentSearches.length ? (
         <View style={{ gap: 8 }}>
           <View style={{ gap: 5 }}>
-            <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8 }}>RECENT SEARCHES</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8 }}>RECENT SEARCHES</Text>
+              {/* v1.2.8: history is clearable (and clearing is honest — it wipes
+                  the stored list, not just the chips on screen). */}
+              <Pressable
+                onPress={() => { void clearRecentSearches().then((empty) => setRecentSearches(empty)).catch(() => undefined); }}
+                accessibilityLabel="Clear recent searches"
+                hitSlop={8}
+                style={{ paddingHorizontal: 8, paddingVertical: 2 }}
+              >
+                <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted }}>Clear</Text>
+              </Pressable>
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {recentSearchOrder(recentSearches).slice(0, 5).map((rq) => (
+              {recentChips(recentSearches).map((rq) => (
                 <Chip key={`r-${rq}`} label={rq} small onPress={() => setQuery(rq)} />
               ))}
             </View>
           </View>
-          {recentSearches.some((e) => e.n >= 2) ? (
+          {popularChips(recentSearches).length ? (
             <View style={{ gap: 5 }}>
               <Text style={{ fontFamily: F.bodyBlack, fontSize: 10, color: COLORS.muted, letterSpacing: 0.8 }}>POPULAR</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {popularSearchOrder(recentSearches).slice(0, 5).map((pq) => (
+                {popularChips(recentSearches).map((pq) => (
                   <Chip key={`p-${pq}`} label={pq} small onPress={() => setQuery(pq)} />
                 ))}
               </View>
@@ -974,6 +998,12 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
     toggleFav({ id: part.id, name: part.name || part.partNumber || part.id });
   }, []);
   const budget = imageBudgetRef.current;
+  // v1.2.8 (item G): long-press on a catalogue row copies its OEM number (or
+  // the part number when there is no OEM) and says exactly what was copied.
+  const copyRowCode = useCallback((part: CataloguePart) => {
+    const target = primaryCopyTarget({ oem: part.oem, partNumber: part.partNumber, barcode: part.barcode });
+    void copyAndDescribe(target).then((r) => store.toast(r.toast)).catch(() => undefined);
+  }, []);
   const renderRow = useCallback(({ item }: { item: ScoredPart }) => (
     <CatalogueRow
       scored={item}
@@ -981,8 +1011,9 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
       onToggleFavourite={toggleFavouritePart}
       onOpen={openPart}
       imageBudget={budget}
+      onCopyCode={copyRowCode}
     />
-  ), [budget, favouriteIds, openPart, toggleFavouritePart]);
+  ), [budget, copyRowCode, favouriteIds, openPart, toggleFavouritePart]);
   const keyOf = useCallback((it: ScoredPart) => it.part.id, []);
 
   return (
@@ -1026,7 +1057,20 @@ function CatalogueScreenInner({ params }: { params?: { query?: string; focus?: b
         removeClippedSubviews
         extraData={favouriteIds}
         // Paging: one guarded request per end-of-list, never concurrent.
-        onEndReached={() => {
+        onEndReached={(info?: { distanceFromEnd?: number }) => {
+          // v1.2.8: one guard for every way this can misfire — a page already
+          // loading, a momentum burst, a filter change mid-fling, or the list
+          // already complete. No duplicate pages, no stale-list append.
+          if (!shouldLoadMoreOnEndReached({
+            loading: loadingMore || loadingRef.current,
+            shown: results.length,
+            total,
+            filtersVersion: filtersVersionRef.current,
+            loadedFiltersVersion: loadedFiltersVersionRef.current,
+            lastFireAt: endReachedAtRef.current,
+            distanceFromEnd: info && typeof info.distanceFromEnd === 'number' ? info.distanceFromEnd : undefined,
+          })) return;
+          endReachedAtRef.current = Date.now();
           if (nextPlan.action === 'append') loadMore();
         }}
         onEndReachedThreshold={END_REACHED_THRESHOLD}
@@ -1116,12 +1160,14 @@ function YearFilterRow({ years, value, onSelect }: { years: number[]; value: Cat
  * must never start 120 decodes at once. The image is decoded to 64 px
  * (resizeMethod + fixed style), never at full resolution.
  */
-const CatalogueRow = memo(function CatalogueRow({ scored, onOpen, favourite, onToggleFavourite, imageBudget }: {
+const CatalogueRow = memo(function CatalogueRow({ scored, onOpen, favourite, onToggleFavourite, imageBudget, onCopyCode }: {
   scored: ScoredPart;
   onOpen: (part: CataloguePart) => void;
   favourite?: boolean;
   onToggleFavourite?: (part: CataloguePart) => void;
   imageBudget: ImageBudget;
+  /** v1.2.8 (item G): long-press copies the OEM / part number + toast. */
+  onCopyCode?: (part: CataloguePart) => void;
 }) {
   const part: CataloguePart = scored.part;
   const [imgBad, setImgBad] = useState(false);
@@ -1150,7 +1196,18 @@ const CatalogueRow = memo(function CatalogueRow({ scored, onOpen, favourite, onT
   const gen = generationTitle(part);
   const cardDiscount = discountInfo(Number(part.price) || 0, Number(part.mrp) || 0);
   return (
-    <Pressable onPress={() => onOpen(part)} style={{ paddingHorizontal: 16 }} accessibilityLabel={`Catalogue part ${part.name}`}>
+    <Pressable
+      onPress={() => onOpen(part)}
+      onLongPress={() => { if (onCopyCode) onCopyCode(part); }}
+      delayLongPress={400}
+      style={{ paddingHorizontal: 16 }}
+      accessibilityLabel={`Catalogue part ${part.name}`}
+      accessibilityHint={
+        primaryCopyTarget({ oem: part.oem, partNumber: part.partNumber, barcode: part.barcode })
+          ? `Long-press to copy ${copyAccessibilityLabel(primaryCopyTarget({ oem: part.oem, partNumber: part.partNumber, barcode: part.barcode })).replace(/^Copy /, '')}`
+          : undefined
+      }
+    >
       <NBCard style={{ gap: 10, padding: 12 }}>
         <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
           {shownImage ? (

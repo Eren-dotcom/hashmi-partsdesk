@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hashmi",
     "slug": "hashmi-inventory",
-    "version": "1.2.7",
+    "version": "1.2.9",
     "orientation": "portrait",
     "icon": "./assets/hashmi-logo.png",
     "userInterfaceStyle": "light",
@@ -25,7 +25,7 @@
     },
     "android": {
       "package": "com.hashmi.inventory",
-      "versionCode": 11,
+      "versionCode": 12,
       "adaptiveIcon": {
         "foregroundImage": "./assets/hashmi-logo.png",
         "backgroundColor": "#FFFFFF"

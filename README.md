@@ -2,7 +2,7 @@
 
 **Stock. Scan. Sell. Sorted.**
 
-Android app (`com.hashmi.inventory`, v1.1.0) for an Indian car-spare-parts shop:
+Android app (`com.hashmi.inventory`, v1.2.9) for an Indian car-spare-parts shop:
 inventory with photos, barcode/QR scanning everywhere, fast GST billing, udhaar
 (khata) ledger, suppliers + purchase orders, returns/warranty, staff PIN roles,
 owner earnings, Hindi voice, QR shelf labels, and offline-first Supabase sync.
@@ -17,6 +17,75 @@ Design: GEN-Z neo-brutalism from the reference boards — lime `#C8FF00` / black
 `#0A0A0A` / white / electric purple `#7B2FFF` on off-white `#F2F2ED`, thick
 borders, hard shadows, sticker badges, floating pill nav with a centre SCAN
 button, lime splash with the H logo + "HASHMI".
+
+---
+
+## v1.2.9 — A–G release: tap-to-copy codes, honest barcode sources
+
+Small, sharp release on top of v1.2.8 (which keeps its 202,918-part scale work).
+
+* **Tap-to-copy (G).** Tap the `OEM …` or `Part no …` chip on a part to copy it;
+  **long-press** a catalogue row to copy its OEM number (or the part number when
+  there is no OEM); **long-press a bill line's SKU** to copy the SKU. Every copy
+  confirms with a toast that names the value (`OEM number copied · 55810-63J00`).
+  If the clipboard is unavailable the app says “Could not copy …” rather than
+  pretending. Uses Expo SDK 58's bundled `expo-clipboard`, imported lazily.
+* **Barcode sources consolidated (F/F2/F3).** Only sources that were
+  live-verified on 30 Dec 2026 ship: **Open Products Facts** (real hit for
+  `5449000000996`, honest 404 for `8901058002274`) and the **UPCitemdb free
+  plan** (200 on a UPC). **DuckDuckGo** (answered 200 with an empty Abstract for
+  real part codes) and **OpenGTINDB's public test id** (answered 200 with
+  `error=5`) were **removed**, with their evidence recorded in the code. Order
+  stays offline-first: inventory → offline catalogue → cache → the two free APIs
+  → Google/Bing links + manual entry. Pacing (Open Products Facts 1/4 s,
+  UPCitemdb 1/10 s) is enforced client-side, and nothing is saved without Review.
+* Section-by-section evidence for A–G (per-issue table, removals list, live QR
+  evidence, full mock flow) lives in **`TEST-MATRIX-v128.md`**.
+
+| Suite | Before A–G | Now |
+|---|---|---|
+| `tests/mock-runner.cjs` | 287 | **341** (new F + G groups) |
+| `tests/config-audit.cjs` | 849 | **876** (A/C/D/E/G + QR source + native-pin contracts) |
+| all suites together | 2 914 | **2 984 assertions, 0 failures** |
+
+---
+
+## v1.2.8 — 202,918-part catalogue: polish, compatibility, speed
+
+The merged catalogue (Honda / Toyota / Maruti / Mahindra / Hyundai / Tata) is
+**202,918 parts · 85,959 compatibility rows · 43,781 images**. Everything below
+was built and measured against a deterministic simulated database of that size
+(`node tests/scale-200k.cjs` — generated in the test, deleted afterwards, never
+shipped).
+
+**Your injected catalogue is never touched.** A readable catalogue file on the
+phone is **adopted**, not replaced: no delete, no re-extract, no re-seed, no
+truncate. Only an explicit `reextractCatalogue({ overwrite: true })` may replace
+it, and an unreadable file is renamed aside rather than deleted. The scale
+migration itself is `CREATE INDEX IF NOT EXISTS` + one guarded `ANALYZE` — it
+never writes a part row (row counts are asserted unchanged by the test suite).
+
+| What | v1.2.7 | v1.2.8 |
+|---|---|---|
+| Exact code / OEM / SKU lookup | expression evaluated per row (202k scan) | indexed normalised expression → B-tree probe |
+| Name search | `LIKE '%word%'` over 7 columns | tiered: exact code → code prefix → normalised name → name token, all indexed ranges |
+| Picker counts (make / model / category / brand) | `GROUP BY` on every open | computed once, cached by **content fingerprint** (memory + settings), warmed in the background, placeholders while computing |
+| Vehicle filter | exact raw spelling only | every raw spelling of the canonical make (`HYUNDAI`, `Hyundai Motor India` → `Hyundai`), exact `IN (…)`, index-driven |
+| Detail fitment | ≤ 20 rows, duplicates possible | merged across all six feeds, deduped, grouped make → model → years, honest total, expandable |
+| Recent searches | recent + popular chips | sanitised/repairable, capped, **Clear** control |
+| End-of-list load | guard against double-fire | also ignores a momentum burst and a stale filter version |
+| Search input | parameterised | also bounded (160 chars, capped tokens) — a 5,000-char paste cannot become seven table scans |
+
+Measured on this machine (median / p95, 7 reps, 202,930-part simulation):
+exact part number **20.2 / 25.1 ms**, code prefix **18.8 / 23.0 ms**, token search
+**51.3 / 67.8 ms**, search + vehicle filter **68.6 / 82.2 ms**, category browse
+**39.5 / 43.8 ms**, deep page (offset 3000) **50.5 / 62.5 ms**, picker counts
+**182 ms cold → ~0 ms cached**, vehicle → parts join **6 ms → 0 ms cached**,
+part → vehicles detail **11.3 ms**. Full method and caveats: `PERF-200K.md`.
+
+Nothing was removed: page size stays **≤ 30**, the in-memory window stays
+**≤ 120 rows**, embeddings stay **off by default**, every screen and cap from
+1.2.7 is intact.
 
 ---
 

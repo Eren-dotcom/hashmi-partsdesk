@@ -9,6 +9,7 @@ import {
   QtyStepper, ScreenHeader, Segmented, Sticker,
 } from '../components';
 import { COLORS } from '../constants';
+import { copyAndDescribe, primaryCopyTarget } from '../copyCode';
 import { useStore } from '../store';
 import {
   addItem, createCustomer, createInvoice, getItem, getItemByCode, listCustomers, searchItemsSimple,
@@ -378,9 +379,20 @@ export function BillingScreen() {
                   <ItemPhoto item={l.item} size={56} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontFamily: F.bodyBlack, fontSize: 14, color: COLORS.black }}>{l.item.name}</Text>
-                    <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
-                      {l.item.sku} · {inr(rate)} · {l.item.qty} in stock
-                    </Text>
+                    {/* v1.2.8 (item G): long-press the SKU line to copy it, with a
+                        toast naming the value (paste into WhatsApp / supplier site). */}
+                    <Pressable
+                      onLongPress={() => {
+                        const target = primaryCopyTarget({ sku: l.item.sku });
+                        void copyAndDescribe(target).then((r) => store.toast(r.toast)).catch(() => undefined);
+                      }}
+                      delayLongPress={400}
+                      accessibilityLabel={`Copy SKU ${l.item.sku || ''}`.trim()}
+                    >
+                      <Text style={{ fontFamily: F.body, fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
+                        {l.item.sku} · {inr(rate)} · {l.item.qty} in stock
+                      </Text>
+                    </Pressable>
                     <Text style={{ fontFamily: F.black, fontSize: 14, color: COLORS.black, marginTop: 2 }}>{inr(rate * l.qty)}</Text>
                   </View>
                 </View>
